@@ -247,6 +247,7 @@ func runDaemon(cfgPath string, self updates.Process) error {
 	// start that is cut short must not count as one that failed.
 	stopped := sync.OnceFunc(func() { updatesDir().Stopped(version) })
 	context.AfterFunc(ctx, stopped)
+	m.Until(ctx)
 
 	var restarting, interrupt atomic.Bool
 	closeWeb := func() {}
@@ -356,9 +357,7 @@ func runDaemon(cfgPath string, self updates.Process) error {
 		go bot.Run(ctx)
 	}
 	log.Info("media-ripper started", "version", version, "output", cfg.Output.Path, "drives", cfg.Drives)
-	if err = ctx.Err(); err == nil { // else told to stop already
-		err = m.Run(ctx)
-	}
+	err = m.Run(ctx)
 	if errors.Is(err, context.Canceled) {
 		stopped()
 		if restarting.Load() {

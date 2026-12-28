@@ -1,6 +1,8 @@
 package pipeline
 
 import (
+	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -127,5 +129,36 @@ func TestLibraryThatDoesNotAnswer(t *testing.T) {
 	e.m.setStorage(StorageStatus{State: "error"})
 	if !look() {
 		t.Error("no look at a library with another problem")
+	}
+}
+
+// The web UI is up before Run: an import that a person starts there ends when
+// the service is told to stop, and Run waits for it.
+func TestImportBeforeRun(t *testing.T) {
+	e := setup(t, movieInfo, fakeProvider{matrix()})
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	e.m.Until(ctx)
+	importing, end, err := e.m.startImport()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	if importing.Err() == nil {
+		t.Error("import goes on")
+	}
+	if _, _, err := e.m.startImport(); err == nil {
+		t.Error("import begun while stopping")
+	}
+	ran := make(chan error, 1)
+	go func() { ran <- e.m.Run(ctx) }()
+	select {
+	case <-ran:
+		t.Error("Run did not wait for the import")
+	case <-time.After(50 * time.Millisecond):
+	}
+	end()
+	if err := <-ran; !errors.Is(err, context.Canceled) {
+		t.Error(err)
 	}
 }
