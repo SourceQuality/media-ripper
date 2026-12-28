@@ -431,7 +431,7 @@ func TestExtraNotPlacedThenRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := e.waitDone(t)
-	if !importFailed(done) || !strings.HasPrefix(done.Outputs[0].Import, "not placed: media-ripper may not write") || len(done.Warnings) != 1 {
+	if !importFailed(done) || !strings.HasPrefix(done.Outputs[0].Import, "not placed: no write permission") || len(done.Warnings) != 1 {
 		t.Fatalf("outputs=%+v warnings=%v", done.Outputs, done.Warnings)
 	}
 	if _, err := os.Stat(done.Outputs[0].Path); err != nil {
