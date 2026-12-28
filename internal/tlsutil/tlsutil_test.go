@@ -3,10 +3,14 @@ package tlsutil
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -91,5 +95,45 @@ func TestSplitServesBoth(t *testing.T) {
 	resp.Body.Close()
 	if string(body) != "secure" || resp.TLS == nil {
 		t.Fatalf("tls: %q", body)
+	}
+}
+
+// flakyListener cannot accept the first connections.
+type flakyListener struct {
+	net.Listener
+	fails atomic.Int32
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if l.fails.Add(-1) >= 0 {
+		return nil, &net.OpError{Op: "accept", Err: os.NewSyscallError("accept4", syscall.EMFILE)}
+	}
+	return l.Listener.Accept()
+}
+
+func TestSplitOutlastsAcceptErrors(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	flaky := &flakyListener{Listener: inner}
+	flaky.fails.Store(2)
+	_, plainL := Split(flaky)
+	go func() {
+		if c, err := net.Dial("tcp", inner.Addr().String()); err == nil {
+			defer c.Close()
+			_, _ = c.Write([]byte("GET / HTTP/1.1\r\n"))
+		}
+	}()
+	c, err := plainL.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if err := plainL.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plainL.Accept(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("after closing: %v", err)
 	}
 }

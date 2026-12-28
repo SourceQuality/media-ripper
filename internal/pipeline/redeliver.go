@@ -51,9 +51,23 @@ func (m *Manager) redeliverable(s Job) (string, error) {
 	return dir, nil
 }
 
-// CanRetryDelivery reports whether a failed job can be finished without
-// its disc right now, for the UI.
-func (m *Manager) CanRetryDelivery(s Job) bool {
+// RetryDeliveries returns the ids of the failed jobs that can be finished
+// without their disc right now, for the UI.
+func (m *Manager) RetryDeliveries(failed []Job) map[string]bool {
+	can := map[string]bool{}
+	if len(failed) > 0 && !m.lookAtLibrary(func() {
+		for _, s := range failed {
+			if m.canRetryDelivery(s) {
+				can[s.ID] = true
+			}
+		}
+	}) {
+		return nil
+	}
+	return can
+}
+
+func (m *Manager) canRetryDelivery(s Job) bool {
 	if _, err := m.redeliverable(s); err != nil {
 		return false
 	}
@@ -98,13 +112,12 @@ func (m *Manager) claimRedelivery(id string) (*Job, *resume, Job, error) {
 	if !known {
 		job = new(Job)
 		*job = s
-		job.mu = &sync.Mutex{}
+		job.mu, job.rt = &sync.Mutex{}, rt
 		if st, ok := readResumeState(dir); ok {
 			job.titleChange = st.TitleChange
 		}
 	}
-	job.set(func(j *Job) { j.rt, j.Ejected = rt, true })
-	if m.needsOCR(job) {
+	if needsOCR(rt, job.Snapshot()) {
 		return nil, nil, Job{}, errors.New("title card OCR needs the disc, reinsert it")
 	}
 	m.mu.Lock()
@@ -129,7 +142,8 @@ func (m *Manager) claimRedelivery(id string) (*Job, *resume, Job, error) {
 	if !known {
 		m.remember(job)
 	}
-	job.set(func(j *Job) {
+	job.set(func(j *Job) { // only now: an earlier attempt has used it until here
+		j.rt, j.Ejected = rt, true
 		j.Outputs, j.Activities, j.Error = nil, nil, ""
 		j.Stage = StageDelivering
 	})
@@ -240,7 +254,7 @@ func (m *Manager) warnExpiringRips(ctx context.Context, warned map[string]bool, 
 		ev := notify.Event{Type: "expiring", JobID: st.JobID, Label: st.Label,
 			Summary: fmt.Sprintf("Not copied to the library. Will be deleted after %s.", st.Updated.Add(cfg.Output.ResumeMaxAge.D()).Format("Jan 2 15:04 MST"))}
 		if s, ok := m.Record(st.JobID); ok {
-			ev.Title, ev.RetryDelivery = displayTitleSnap(s), m.CanRetryDelivery(s)
+			ev.Title, ev.RetryDelivery = displayTitleSnap(s), m.canRetryDelivery(s)
 		}
 		m.rt.Load().notifier.Send(context.WithoutCancel(ctx), ev)
 	}

@@ -315,10 +315,9 @@ func (m *Manager) DiscFolderStatus(id string) (DiscFolder, error) {
 	if _, err := os.Stat(m.logFile(id)); err == nil {
 		st.Log = true
 	}
-	if p := m.nasFolder(j); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			st.NAS = p
-		}
+	copied := false
+	if p := m.nasFolder(j); m.lookAtLibrary(func() { _, err := os.Stat(p); copied = err == nil }) && copied {
+		st.NAS = p
 	}
 	m.mu.Lock()
 	for _, r := range m.folderWanted {

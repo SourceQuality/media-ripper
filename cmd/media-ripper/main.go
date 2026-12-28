@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -156,6 +157,30 @@ var errRestart = errors.New("restarting to update")
 // restartLimit is how long the daemon may take to wind down for an update.
 const restartLimit = 90 * time.Second
 
+// checkLimit is how long the start waits for the check of the tools, and
+// libraryLimit how long for the library, which can be on a share that is down.
+const (
+	checkLimit   = 40 * time.Second
+	libraryLimit = 3 * time.Second
+)
+
+var stuckThreads = updates.Stuck // tests
+
+// waitForThreads waits, for a while, for a drive or share that does not
+// respond. A restart cannot get past it, and would hang with the web UI gone.
+func waitForThreads(log *slog.Logger) {
+	if stuckThreads() == 0 {
+		return
+	}
+	log.Warn("restart waits for a drive or share that is not responding")
+	for end := time.Now().Add(5 * time.Minute); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if stuckThreads() == 0 {
+			return
+		}
+	}
+	log.Error("drive or share still not responding; restarting anyway")
+}
+
 func newLogger(cfg *config.Config) *slog.Logger {
 	var level slog.Level
 	switch strings.ToLower(cfg.Log.Level) {
@@ -215,21 +240,23 @@ func runDaemon(cfgPath string, self updates.Process) error {
 	if err != nil {
 		return err
 	}
-	if err := checkTools(cfg, log); err != nil {
-		log.Error("startup check failed", "err", err)
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Noted at once: winding down can take longer than systemd waits, and a
+	// start that is cut short must not count as one that failed.
+	stopped := sync.OnceFunc(func() { updatesDir().Stopped(version) })
+	context.AfterFunc(ctx, stopped)
+
 	var restarting, interrupt atomic.Bool
-	webDown := make(chan struct{})
+	closeWeb := func() {}
 	restart := func(now bool) {
 		interrupt.Store(now)
 		restarting.Store(true)
 		stop()
 		time.AfterFunc(restartLimit, func() {
 			log.Error("still stopping; restarting anyway")
-			updatesDir().Stopped(version)
+			waitForThreads(log)
 			log.Error("restart", "err", self.Restart())
 			os.Exit(1)
 		})
@@ -245,16 +272,15 @@ func runDaemon(cfgPath string, self updates.Process) error {
 		Restart: func() { restart(false) }}
 	go watcher.Run(ctx)
 
-	if !cfg.Web.Enabled {
-		close(webDown)
-	} else {
+	if cfg.Web.Enabled {
 		srv := &web.Server{Manager: m, Store: st, Version: version, Logger: log, Updates: watcher,
 			Restart: func(now bool) {
 				log.Info("restarting")
 				watcher.UseReady()
 				restart(now)
 			},
-			CanStart: ready}
+			CanStart: ready,
+			Stopping: func() bool { return ctx.Err() != nil }}
 		hs := &http.Server{Addr: cfg.Web.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		ln, err := net.Listen("tcp", cfg.Web.Listen)
 		if err != nil {
@@ -283,15 +309,34 @@ func runDaemon(cfgPath string, self updates.Process) error {
 			go serve(redirect, plainL, log)
 			log.Info("web ui", "listen", cfg.Web.Listen, "tls", cfg.Web.TLS, "fingerprint", srv.TLS.Fingerprint, "expires", srv.TLS.Expires.Format("2006-01-02"))
 		}
-		go func() {
-			defer close(webDown)
-			<-ctx.Done()
+		closeWeb = func() {
 			sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			for _, s := range servers {
 				_ = s.Shutdown(sctx)
 			}
+		}
+		go func() {
+			// For a restart it stays up until the rest has wound down.
+			if <-ctx.Done(); !restarting.Load() {
+				closeWeb()
+			}
 		}()
+	}
+	// After the web UI has started: what hangs here must not keep it away.
+	checkLibrary(cfg, log)
+	checked := make(chan struct{})
+	go func() {
+		defer close(checked)
+		if err := checkTools(ctx, cfg, log); err != nil {
+			log.Error("startup check failed", "err", err)
+		}
+	}()
+	select {
+	case <-checked:
+	case <-ctx.Done():
+	case <-time.After(checkLimit):
+		log.Error("startup check failed", "err", "MakeMKV is not responding")
 	}
 	// Buttons on Discord messages arrive over the bot's Gateway connection.
 	if d := cfg.Notify.Discord; d.Buttons && d.BotToken != "" {
@@ -311,14 +356,17 @@ func runDaemon(cfgPath string, self updates.Process) error {
 		go bot.Run(ctx)
 	}
 	log.Info("media-ripper started", "version", version, "output", cfg.Output.Path, "drives", cfg.Drives)
-	err = m.Run(ctx)
+	if err = ctx.Err(); err == nil { // else told to stop already
+		err = m.Run(ctx)
+	}
 	if errors.Is(err, context.Canceled) {
-		updatesDir().Stopped(version)
+		stopped()
 		if restarting.Load() {
-			<-webDown
 			if !interrupt.Load() {
 				m.Finish()
 			}
+			waitForThreads(log)
+			closeWeb()
 			return errRestart
 		}
 		log.Info("stopped")
@@ -401,7 +449,7 @@ func listeners(port int) (n int) {
 	return n
 }
 
-func checkTools(cfg *config.Config, log *slog.Logger) error {
+func checkTools(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	var errs []error
 	if _, err := exec.LookPath(cfg.MakeMKV.Binary); err != nil {
 		errs = append(errs, fmt.Errorf("%s not found", cfg.MakeMKV.Binary))
@@ -412,7 +460,7 @@ func checkTools(cfg *config.Config, log *slog.Logger) error {
 				log.Warn("write makemkv settings", "err", err)
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		version, err := (&makemkv.Client{Binary: cfg.MakeMKV.Binary}).Probe(ctx)
 		cancel()
 		if err != nil {
@@ -428,13 +476,28 @@ func checkTools(cfg *config.Config, log *slog.Logger) error {
 			log.Warn("postprocess.mode is remux but neither mkvmerge nor ffmpeg is installed; files will be delivered as MakeMKV wrote them")
 		}
 	}
-	if st, err := os.Stat(cfg.Output.Path); err != nil || !st.IsDir() {
-		log.Warn("output.path is not an existing directory yet", "path", cfg.Output.Path)
-	}
 	if err := os.MkdirAll(cfg.Workspace, 0o775); err != nil {
 		errs = append(errs, fmt.Errorf("workspace: %w", err))
 	}
 	return errors.Join(errs...)
+}
+
+// checkLibrary warns when output.path is not there. It is only waited for so
+// long: looking at a network share that is down blocks until it is back.
+func checkLibrary(cfg *config.Config, log *slog.Logger) {
+	found := make(chan bool, 1)
+	go func() {
+		st, err := os.Stat(cfg.Output.Path)
+		found <- err == nil && st.IsDir()
+	}()
+	select {
+	case ok := <-found:
+		if !ok {
+			log.Warn("output.path is not an existing directory yet", "path", cfg.Output.Path)
+		}
+	case <-time.After(libraryLimit):
+		log.Warn("output.path is not responding", "path", cfg.Output.Path)
+	}
 }
 
 func runCheck(cfgPath string) error {
@@ -442,9 +505,10 @@ func runCheck(cfgPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := checkTools(cfg, log); err != nil {
+	if err := checkTools(context.Background(), cfg, log); err != nil {
 		return err
 	}
+	checkLibrary(cfg, log)
 	drives := cfg.Drives
 	if len(drives) == 0 {
 		drives = drive.Discover()

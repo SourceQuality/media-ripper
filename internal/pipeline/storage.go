@@ -52,6 +52,29 @@ func (s *storageMonitor) get() StorageStatus {
 	return s.status
 }
 
+// libraryWait is how long a web page waits for a look at the library.
+var libraryWait = 2 * time.Second
+
+// lookAtLibrary runs a look at files in the library for the web UI and
+// reports whether it ended. On a network share that is down it would only end
+// when the share is back; the page does without what it found then.
+func (m *Manager) lookAtLibrary(look func()) bool {
+	if m.storage.get().State == "unreachable" {
+		return false
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		look()
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(libraryWait):
+		return false
+	}
+}
+
 func (m *Manager) watchStorage(ctx context.Context) {
 	t := time.NewTicker(storageInterval)
 	defer t.Stop()
