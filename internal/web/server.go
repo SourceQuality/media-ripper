@@ -258,12 +258,12 @@ func (s *Server) clearHistory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("ids required"))
 		return
 	}
-	n, err := s.Manager.ClearRecords(in.IDs)
+	cleared, kept, err := s.Manager.ClearRecords(in.IDs)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"cleared": n})
+	writeJSON(w, http.StatusOK, map[string]int{"cleared": cleared, "kept": kept})
 }
 
 func (s *Server) series(w http.ResponseWriter, r *http.Request) {

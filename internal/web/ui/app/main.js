@@ -108,20 +108,22 @@ const loadList = async fresh => {
   draw();
 };
 
-// A finished disc is loaded once; one being worked on is kept current.
-let detailAt = 0;
+// A finished disc is loaded again when the history changes: its record may be
+// gone. One being worked on is kept current.
+let detailAt = 0, detailOf = '';
 const loadDetail = async force => {
   const id = page.id, j = detail?.id === id && detail.job;
   const live = j && (!terminal(j.stage) || detail.folder?.waiting || detail.folder?.reading);
-  if (j && !force && !live) return;
-  if (j && !force && Date.now() - detailAt < 3000) return;
+  const history = s.status.history;
+  if (j && !force && !live && history === detailOf) return;
+  if (live && !force && Date.now() - detailAt < 3000) return;
   detailAt = Date.now();
   try {
     const d = await discPage.load(id);
-    if (page.id === id) detail = d;
+    if (page.id === id) { detail = d; detailOf = history; }
   } catch (e) {
     if (e.offline) throw e;
-    if (page.id === id && !j) detail = { id, error: e.message };
+    if (page.id === id && (!j || e.status === 404)) detail = { id, error: e.message };
   }
 };
 

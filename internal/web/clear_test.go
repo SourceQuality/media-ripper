@@ -21,7 +21,7 @@ func TestClearHistory(t *testing.T) {
 			t.Fatalf("%q: %d %s", body, code, out)
 		}
 	}
-	if code, body := do("POST", "/api/history/clear", `{"ids":["bad","good","nope"]}`); code != 200 || !strings.Contains(body, `"cleared": 1`) {
+	if code, body := do("POST", "/api/history/clear", `{"ids":["bad","good","nope"]}`); code != 200 || !strings.Contains(body, `"cleared": 1`) || !strings.Contains(body, `"kept": 1`) {
 		t.Fatalf("clear: %d %s", code, body)
 	}
 	if _, body := do("GET", "/api/history", ""); strings.Contains(body, `"bad"`) || !strings.Contains(body, `"good"`) {

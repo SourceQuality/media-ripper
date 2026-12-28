@@ -52,7 +52,7 @@ const season = (p, s, names, redraw) => {
   }
   const cells = Array.from({ length: Math.min(200, Math.max(counts[key] || 0, top, next || 0)) }, (_, i) => i + 1);
   return `<form class="season" data-key="${esc(key)}" data-season data-series="${esc(p.series)}" data-n="${p.season}">
-    <div class="pagehead start"><h3>${esc(show?.title || p.series)}, season ${p.season}</h3><span class="soft">Last disc: ${p.last_disc ? `disc ${p.last_disc}, ` : ''}${esc(low(fmtWhen(p.updated_at)))}</span></div>
+    <div class="pagehead start"><h3>${esc(show?.title || p.title || p.series)}, season ${p.season}</h3><span class="soft">Last disc: ${p.last_disc ? `disc ${p.last_disc}, ` : ''}${esc(low(fmtWhen(p.updated_at)))}</span></div>
     <div class="cells">${cells.map(n => `<button type="button" data-do="season-pick" data-ep="${n}" class="${got.has(n) ? 'in' : ''}" aria-pressed="${n === next}" aria-label="Episode ${n}${got.has(n) ? ', ripped' : ''}${n === next ? ', next disc starts here' : ''}">${n}</button>`).join('')}</div>
     <div class="actions"><label class="next">Next disc starts at episode <input type="number" min="1" value="${p.next_episode}"></label>
       ${next !== p.next_episode && next > 0 ? '<button type="submit" class="primary">Save</button>' : ''}${p.next_episode > 1 ? '<button type="button" class="plain" data-do="season-reset">Reset to 1</button>' : ''}</div></form>`;

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -81,6 +82,7 @@ type DiscMatch struct {
 // SeriesProgress remembers where the next disc of a season starts.
 type SeriesProgress struct {
 	Series      string    `json:"series"`
+	Title       string    `json:"title,omitempty"` // once no disc in the history has it
 	Season      int       `json:"season"`
 	NextEpisode int       `json:"next_episode"`
 	LastDisc    int       `json:"last_disc,omitempty"`
@@ -165,6 +167,27 @@ func atomicWrite(path string, data []byte) error {
 	return os.Rename(tmp, path)
 }
 
+// atomicWriteSynced also survives a power cut right after it: without the
+// sync, some filesystems can then be left with an empty file.
+func atomicWriteSynced(path string, data []byte) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
 func seriesKey(series string, season int) string {
 	return fmt.Sprintf("%s|s%02d", strings.ToLower(strings.TrimSpace(series)), season)
 }
@@ -184,6 +207,19 @@ func (s *Store) SetNextEpisode(series string, season, next, disc int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.series[seriesKey(series, season)] = SeriesProgress{Series: series, Season: season, NextEpisode: next, LastDisc: disc, UpdatedAt: time.Now()}
+	return s.saveJSON("series.json", s.series)
+}
+
+// NameSeries keeps the titles of shows, by series, with their progress.
+func (s *Store) NameSeries(titles map[string]string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, p := range s.series {
+		if title := titles[p.Series]; title != "" {
+			p.Title = title
+			s.series[k] = p
+		}
+	}
 	return s.saveJSON("series.json", s.series)
 }
 
@@ -230,11 +266,13 @@ func (s *Store) MarkDisc(r DiscRecord) error {
 	return s.saveJSON("discs.json", s.discs)
 }
 
-// ForgetDisc allows a disc to be ripped again.
-func (s *Store) ForgetDisc(fp string) error {
+// ForgetDisc allows discs to be ripped again.
+func (s *Store) ForgetDisc(fps ...string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.discs, fp)
+	for _, fp := range fps {
+		delete(s.discs, fp)
+	}
 	return s.saveJSON("discs.json", s.discs)
 }
 
@@ -367,11 +405,35 @@ func (s *Store) RemoveHistory(drop func(id string, newest json.RawMessage) bool)
 			keep = append(keep, line...)
 		}
 	}
-	if err := atomicWrite(path, keep); err != nil {
+	if err := atomicWriteSynced(path, keep); err != nil {
 		return nil, err
 	}
+	s.unlinkBoxSets(newest)
 	sort.Strings(gone)
 	return gone, nil
+}
+
+// unlinkBoxSets keeps the discs of removed jobs in their box sets, without a
+// link to a page that is gone.
+func (s *Store) unlinkBoxSets(gone map[string]json.RawMessage) {
+	changed := false
+	for key, set := range s.sets {
+		ripped := maps.Clone(set.Ripped) // BoxSets hands out the map itself
+		cut := false
+		for slug, d := range ripped {
+			if _, ok := gone[d.JobID]; ok {
+				d.JobID, cut = "", true
+				ripped[slug] = d
+			}
+		}
+		if cut {
+			set.Ripped, changed = ripped, true
+			s.sets[key] = set
+		}
+	}
+	if changed {
+		_ = s.saveJSON("boxsets.json", s.sets)
+	}
 }
 
 // SetImportPending marks (or clears) a job whose Radarr/Sonarr import has

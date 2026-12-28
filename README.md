@@ -388,10 +388,11 @@ made there is no picture, and the rip goes on as if nobody had asked.
 scan and what was saved for TheDiscDB. It never deletes a ripped file. After a
 failed copy, put the disc back in to finish it from the titles that were kept.
 After a failed import, the files stay in the staging folder and are no longer
-offered for a retry, which is why Clear failed asks about those separately.
-Discs that were imported, wait for a review, belong to an unfinished movie or
-are being worked on are never cleared. `POST /api/history/clear` with
-`{"ids":["20261228-181401-123"]}` does the same and answers how many went.
+offered for a retry, which is why Clear failed asks about those separately; the
+disc is ripped again when it goes back in. Discs with anything imported, that
+wait for a review, belong to an unfinished movie or are being worked on are
+never cleared. `POST /api/history/clear` with `{"ids":["20261228-181401-123"]}`
+does the same and answers how many went and how many were kept.
 
 `GET /api/status`, `/api/history`, `/api/series`, `/api/film-sets` and
 `/api/config` give the same as JSON (`PUT /api/config` saves);
