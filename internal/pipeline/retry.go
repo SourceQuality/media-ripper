@@ -34,6 +34,11 @@ func (m *Manager) RetryImport(ctx context.Context, id string) (Job, error) {
 // retryImport runs a finished disc's import again. A failure is announced
 // only when announce is set: background retries stay quiet until they work.
 func (m *Manager) retryImport(ctx context.Context, id string, announce bool) (Job, error) {
+	done, err := m.work(id)
+	if err != nil {
+		return Job{}, err
+	}
+	defer done()
 	reviewMu.Lock() // imports and approvals share the staging area
 	defer reviewMu.Unlock()
 	rt := m.rt.Load()

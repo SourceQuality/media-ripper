@@ -351,11 +351,14 @@ The web UI on port 8080 has three pages:
 
 - **Drives** shows each drive as a disc player: what it is doing, a picture
   from the rip, and when the disc is done. Discs that need labels or a review,
-  failed copies and failed imports are listed under **Needs attention**. Set
-  `drive_names` to name the drives.
+  failed copies and failed imports are listed under **Needs attention**; more
+  than three failures of a kind take one line. Set `drive_names` to name the
+  drives.
 - **Shelf** lists every disc, with search. A disc's page has its titles, files
   and log, and its actions: review, change title, retry import or copy, allow
-  re-rip, submit to TheDiscDB. **Sets** has multi-disc movies, box sets and the
+  re-rip, submit to TheDiscDB, clear. The **Failed** filter lists failed rips,
+  copies and imports, and **Clear failed** removes their records (see below).
+  **Sets** has multi-disc movies, box sets and the
   next episode of each TV season. **Checklist** compares your own list of
   discs with what is ripped (see above).
 - **Settings** opens on the setup check and edits every key in the config
@@ -380,6 +383,16 @@ title being ripped, about every ten seconds. It never reads the disc: it is
 taken from the last few megabytes of the file MakeMKV is writing, at the lowest
 priority, and only while the page is open in front of someone. If it cannot be
 made there is no picture, and the rip goes on as if nobody had asked.
+
+**Clearing failed discs.** Clear removes a disc's record, with its log, its
+scan and what was saved for TheDiscDB. It never deletes a ripped file. After a
+failed copy, put the disc back in to finish it from the titles that were kept.
+After a failed import, the files stay in the staging folder and are no longer
+offered for a retry, which is why Clear failed asks about those separately; the
+disc is ripped again when it goes back in. Discs with anything imported, that
+wait for a review, belong to an unfinished movie or are being worked on are
+never cleared. `POST /api/history/clear` with `{"ids":["20261228-181401-123"]}`
+does the same and answers how many went and how many were kept.
 
 `GET /api/status`, `/api/history`, `/api/series`, `/api/film-sets` and
 `/api/config` give the same as JSON (`PUT /api/config` saves);
