@@ -445,7 +445,7 @@ func TestScanFailureEjectsAndRecords(t *testing.T) {
 	go e.m.Run(ctx)
 	e.drv.insert("fp-bad", "BAD")
 	j := e.waitDone(t)
-	if j.Stage != StageFailed || !strings.Contains(j.Error, "Failed to open disc") {
+	if j.Stage != StageFailed || !strings.Contains(j.Error, "MakeMKV could not open the disc") {
 		t.Fatalf("job = %+v", j)
 	}
 	e.waitEject(t, 1)

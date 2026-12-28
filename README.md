@@ -134,10 +134,15 @@ need the disc. A kept rip is removed at the first start after
 Copies run one at a time, and only a little is held in the kernel's write
 cache, so a slow share does not delay other work or a restart for long.
 
-**A drive that drops out** (USB drives can) is handled the same way: a job it
-fails runs again when the disc is back, reusing what was already ripped, up to
-3 times per disc. An eject that failed is tried again when the drive returns.
-A drive gone for over 30 seconds is reported, and again when it is back.
+**A drive that disconnects** (USB drives can) is handled the same way: when a
+disc could not be read and the drive disconnected meanwhile, the job runs again
+once the disc is back, reusing what was already ripped, up to 3 times in a row.
+After that the job fails and the disc is ejected. The drive may be at fault
+(power, cable, USB adapter) or the disc: some drives reset on a disc they cannot
+read. If other discs rip fine, suspect the disc. The service log has the times:
+`journalctl -u media-ripper | grep -iE "drive|scan failed|rip failed"`. An eject
+that failed is tried again when the drive returns. A drive gone for over 30
+seconds is reported, and again when it is back.
 
 **When someone else feeds the drive,** set `notify.discord.owner_channel_id`
 or `owner_webhook_url`: technical events and failure details go there, and

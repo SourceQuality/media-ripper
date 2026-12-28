@@ -158,10 +158,22 @@ func (c *Client) Info(ctx context.Context, device string) (*Disc, error) {
 		return disc, fmt.Errorf("makemkvcon info: %w%s", err, summarizeErrors(disc.Messages))
 	}
 	if disc.TitleCount == 0 && len(disc.Titles) == 0 {
+		var other []Message
+		for _, m := range disc.Messages {
+			if m.Code != msgOpenFailed {
+				other = append(other, m)
+			}
+		}
+		if len(other) < len(disc.Messages) { // it never got to look for titles
+			return disc, fmt.Errorf("MakeMKV could not open the disc%s", summarizeErrors(other))
+		}
 		return disc, fmt.Errorf("no titles found%s", summarizeErrors(disc.Messages))
 	}
 	return disc, nil
 }
+
+// msgOpenFailed is the code of MakeMKV's "Failed to open disc".
+const msgOpenFailed = 5010
 
 // ScanLog runs the scan TheDiscDB asks contributors for (makemkvcon
 // --minlength=0 --robot info) and returns its output as it was printed:

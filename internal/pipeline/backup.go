@@ -24,6 +24,7 @@ func (m *Manager) backupDisc(ctx context.Context, job *Job) error {
 	if err := mkdirAll(root, os.FileMode(cfg.Output.DirMode)); err != nil {
 		return err
 	}
+	job.startReading()
 	var total int64
 	job.mu.Lock()
 	for _, f := range job.discFiles {
@@ -50,7 +51,7 @@ func (m *Manager) backupDisc(ctx context.Context, job *Job) error {
 	job.untrack("backup")
 	if err != nil {
 		_ = os.RemoveAll(part)
-		return err
+		return readError{err}
 	}
 	if err := os.Rename(part, dest); err != nil {
 		return fmt.Errorf("finish backup: %w", err)

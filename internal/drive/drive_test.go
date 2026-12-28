@@ -3,6 +3,7 @@ package drive
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -164,6 +165,17 @@ func TestPortFromSysfs(t *testing.T) {
 	block := filepath.Join(sys, "block")
 	a, b := portFrom(block, "/dev/sr0"), portFrom(block, "/dev/sr1")
 	if a == "" || a != b || filepath.Base(a) != "2-1.3:1.0" {
+		t.Fatalf("ports %q %q", a, b)
+	}
+	// Two drives on one SCSI adapter are not on the same port.
+	for i, n := range []string{"sr2", "sr3"} {
+		dev := filepath.Join(sys, "devices", "pci0000:00", "0000:03:00.0", "host6", "target"+n, "lun")
+		if err := errors.Join(os.MkdirAll(dev, 0o755), os.MkdirAll(filepath.Join(sys, "block", n), 0o755),
+			os.Symlink(dev, filepath.Join(sys, "block", n, "device"))); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	if a, b := portFrom(block, "/dev/sr2"), portFrom(block, "/dev/sr3"); a == "" || a == b {
 		t.Fatalf("ports %q %q", a, b)
 	}
 	if got := portFrom(block, "/dev/sr9"); got != "" {
