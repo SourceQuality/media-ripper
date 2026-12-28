@@ -426,6 +426,9 @@ func TestStuck(t *testing.T) {
 			t.Errorf("%q: stuck in a wait that can be ended", stat)
 		}
 	}
+	if !stuck("12 (media-ripper) S 1 12", "request_wait_answer") {
+		t.Error("a FUSE file system that does not answer is missed")
+	}
 	for try := 0; Stuck() != 0; try++ { // reading a file can take a moment
 		if try == 100 {
 			t.Fatal("this test is stuck")

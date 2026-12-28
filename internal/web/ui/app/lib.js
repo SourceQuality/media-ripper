@@ -55,6 +55,8 @@ export const api = async (method, url, body, signal) => {
   if (!r.ok) throw Object.assign(new Error((j && j.error) || `Error ${r.status} ${r.statusText}`), { status: r.status });
   return j;
 };
+// limit gives up on a request after ms; older browsers wait.
+export const limit = ms => AbortSignal.timeout?.(ms);
 export const get = (url, signal) => api('GET', url, undefined, signal);
 export const post = (url, body) => api('POST', url, body);
 // untilDone starts something that may take minutes and waits for how it ends.

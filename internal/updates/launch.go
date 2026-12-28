@@ -78,7 +78,9 @@ func Stuck() (n int) {
 
 // stuck reads the state in "123 (name) D 1 …", whatever the name contains.
 // where is the kernel function the thread waits in: those of NFS that a
-// restart can end, like rpc_wait_bit_killable, say so.
+// restart can end, like rpc_wait_bit_killable, say so. A request that a FUSE
+// file system has begun has no end either, but its state does not tell.
 func stuck(stat, where string) bool {
-	return strings.HasPrefix(stat[strings.LastIndex(stat, ")")+1:], " D ") && !strings.Contains(where, "killable")
+	return strings.HasPrefix(stat[strings.LastIndex(stat, ")")+1:], " D ") && !strings.Contains(where, "killable") ||
+		strings.Contains(where, "request_wait_answer")
 }

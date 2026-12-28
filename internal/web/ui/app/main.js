@@ -1,5 +1,5 @@
 // Starts the page: routes, the loop that keeps it current, and the buttons.
-import { $, $$, esc, api, get, post, untilDone, jobURL, morph, toast, ask, during, terminal, shareOf, heading, importing, plural, fmtBytes } from './lib.js';
+import { $, $$, esc, api, get, limit, post, untilDone, jobURL, morph, toast, ask, during, terminal, shareOf, heading, importing, plural, fmtBytes } from './lib.js';
 import * as now from './now.js';
 import * as discs from './discs.js';
 import * as sets from './sets.js';
@@ -63,7 +63,7 @@ const refresh = async force => {
   running = true;
   clearTimeout(timer);
   try {
-    const st = await get('/api/status?lean=1', AbortSignal.timeout(15000));
+    const st = await get('/api/status?lean=1', limit(15000));
     s.status = st;
     started ||= st.started;
     if (started !== st.started && !editing()) { location.reload(); return; }
@@ -79,7 +79,10 @@ const refresh = async force => {
     }
     // The sheet and the libraries can take a while; the page does not wait.
     if (page.name === 'checklist' && (force || Date.now() - listAt > 60000)) loadList().catch(e => { s.checklistError = e.message; draw(); });
-    misses = 0; $('#offline').hidden = true;
+    misses = 0;
+    const ending = [st.restart, st.update].some(x => x?.state === 'restarting');
+    if (ending) morph($('#offline'), '<span>Restarting…</span>');
+    $('#offline').hidden = !ending;
   } catch (e) {
     if (++misses > 1) {
       // Saved settings can give the page another address, from the next restart on.
@@ -101,7 +104,7 @@ if (location.protocol === 'http:' && location.search === '?http') {
   fetch('/', { cache: 'reload' }).then(() => history.replaceState(null, '', '/' + location.hash), () => {});
 }
 const reload = () => refresh(true);
-const answers = url => fetch(url, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(2000) }).then(() => true, () => false);
+const answers = url => fetch(url, { mode: 'no-cors', cache: 'no-store', signal: limit(2000) }).then(() => true, () => false);
 // After a restart the page is loaded again, but not under a person's hands.
 let started = '';
 const editing = () => settings.dirty() || (page.name === 'discs' && page.id) || sets.unsaved(s)

@@ -3,6 +3,8 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -102,15 +104,43 @@ func TestEjectThatDoesNotEnd(t *testing.T) {
 	e.waitEject(t, 1)
 }
 
+// A drive that is slow to answer is shown as it was at its last answer, and
+// with its tray open once a job has ejected the disc.
+func TestDriveThatAnswersLate(t *testing.T) {
+	was := trayWait
+	trayWait = 20 * time.Millisecond
+	t.Cleanup(func() { trayWait = was })
+	drv := &fakeDrive{}
+	drv.setStatus(drive.DiscOK)
+	d := stuckDrive{drv, &atomic.Bool{}, &atomic.Bool{}, &atomic.Int32{}, make(chan struct{})}
+	job := &Job{mu: &sync.Mutex{}, ID: "1", Stage: StageDelivering}
+	r := &runner{drv: d, job: job}
+	want := func(want string) {
+		t.Helper()
+		if got := r.status().Status; got != want {
+			t.Fatalf("status %s, want %s", got, want)
+		}
+	}
+	want("disc-ok")
+	d.stuck.Store(true)
+	want("disc-ok")
+	job.set(func(j *Job) { j.Ejected = true })
+	want("tray-open")
+	drv.setStatus(drive.NoDisc)
+	d.answer <- struct{}{}
+	eventually(t, "the late answer", func() bool { return r.status().Status == "no-disc" })
+	d.stuck.Store(false)
+	close(d.answer)
+}
+
 // A web page does not wait for a library that does not answer, and does not
-// ask it at all while it is known to be away.
+// ask it again before it has.
 func TestLibraryThatDoesNotAnswer(t *testing.T) {
 	was := libraryWait
 	libraryWait = 20 * time.Millisecond
 	t.Cleanup(func() { libraryWait = was })
 	e := setup(t, movieInfo, fakeProvider{matrix()})
 	back := make(chan struct{})
-	defer close(back)
 	answers(t, "a look at the library", func() {
 		if e.m.lookAtLibrary(func() { <-back }) {
 			t.Error("ended without an answer")
@@ -118,17 +148,45 @@ func TestLibraryThatDoesNotAnswer(t *testing.T) {
 	})
 	looked := false
 	look := func() bool { return e.m.lookAtLibrary(func() { looked = true }) }
-	if !look() || !looked {
+	if look() || looked {
+		t.Error("asked a library that does not answer")
+	}
+	close(back)
+	eventually(t, "the library to be back", look)
+	// A probe that takes long says so too, with a library that is fine.
+	e.m.setStorage(StorageStatus{State: "unreachable"})
+	if !look() {
 		t.Error("no look at a library that answers")
 	}
-	e.m.setStorage(StorageStatus{State: "unreachable"})
-	looked = false
-	if look() || looked {
-		t.Error("asked a library that is away")
+}
+
+// A failed copy stays one while the library does not answer: as a failed rip,
+// its record would be cleared with the others.
+func TestFailedCopyWhileLibraryDoesNotAnswer(t *testing.T) {
+	e := setup(t, movieInfo, fakeProvider{matrix()})
+	stop := e.start(t)
+	j, unblock := failedCopy(t, e)
+	defer unblock()
+	stop()
+	offered := func() bool { return e.m.RetryDeliveries([]Job{j})[j.ID] }
+	e.m.storage.hanging.Add(1)
+	if !offered() {
+		t.Error("not offered without the library")
 	}
-	e.m.setStorage(StorageStatus{State: "error"})
-	if !look() {
-		t.Error("no look at a library with another problem")
+	// The same with a title that was copied before.
+	dir := filepath.Join(e.cfg.RipDir(), "fp-matrix")
+	rs := openResume(dir, &j, true)
+	for _, p := range j.Selection.Picks {
+		if err := rs.markDelivered(p.Title.ID, Output{Path: filepath.Join(e.cfg.Output.Path, "gone.mkv"), Size: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !offered() {
+		t.Error("not offered with a copied title and without the library")
+	}
+	e.m.storage.hanging.Add(-1)
+	if offered() {
+		t.Error("offered although the copied title is gone")
 	}
 }
 

@@ -79,7 +79,7 @@ func (m *Manager) ClearRecords(ids []string) (cleared, kept int, err error) {
 		// A disc counts as ripped once its files are in staging. Its page had
 		// the button to rip it again, and a kept rip is only picked up when
 		// the disc is not turned away.
-		_, noRip := m.redeliverable(j)
+		_, noRip := m.keptRip(j, (*resume).recorded)
 		if noRip == nil || (j.Stage == StageDone || j.Stage == StageReview) && !ripped[j.Fingerprint] {
 			again = append(again, j.Fingerprint)
 		}

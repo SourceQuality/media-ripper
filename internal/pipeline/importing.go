@@ -212,7 +212,7 @@ func (r *runner) release(job *Job) {
 	defer r.mu.Unlock()
 	if r.job == job {
 		r.job, r.handled = nil, ""
-		r.lastState, r.lastLabel = drive.TrayOpen, ""
+		r.lastState, r.tray, r.lastLabel = drive.TrayOpen, drive.TrayOpen, ""
 	}
 }
 
