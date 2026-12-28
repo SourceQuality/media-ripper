@@ -166,6 +166,9 @@ need the disc. A kept rip is removed at the first start after
 Copies run one at a time, and only a little is held in the kernel's write
 cache, so a slow share does not delay other work or a restart for long.
 
+The web UI also works while the share is not responding. It shows "Library
+folder unavailable" until the share is back.
+
 **A drive that disconnects** (USB drives can) is handled the same way: when a
 disc could not be read and the drive disconnected meanwhile, the job runs again
 once the disc is back, reusing what was already ripped, up to 3 times in a row.

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // program is what a build does here: it says its version.
@@ -410,5 +411,25 @@ func TestNewerRan(t *testing.T) {
 	}
 	if !d.NewerRan("v1.0.0") {
 		t.Fatal("it cannot be known, so the config file must be read leniently")
+	}
+}
+
+func TestStuck(t *testing.T) {
+	for stat, want := range map[string]bool{
+		"": false, "12 (media-ripper) S 1 12": false, "12 (media-ripper) D 1 12": true,
+		"12 (a) D 1) R 1 12": false, "12 (a) S 1) D 1 12": true,
+	} {
+		if stuck(stat, "blk_execute_rq") != want {
+			t.Errorf("%q: %v", stat, !want)
+		}
+		if stuck(stat, "rpc_wait_bit_killable") {
+			t.Errorf("%q: stuck in a wait that can be ended", stat)
+		}
+	}
+	for try := 0; Stuck() != 0; try++ { // reading a file can take a moment
+		if try == 100 {
+			t.Fatal("this test is stuck")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

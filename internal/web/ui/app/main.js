@@ -64,7 +64,7 @@ const refresh = async force => {
   running = true;
   clearTimeout(timer);
   try {
-    const st = await get('/api/status?lean=1');
+    const st = await get('/api/status?lean=1', AbortSignal.timeout(15000));
     s.status = st;
     started ||= st.started;
     if (started !== st.started && !editing()) { location.reload(); return; }

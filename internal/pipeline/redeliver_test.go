@@ -84,7 +84,7 @@ func TestRetryDeliveryFinishesWithoutDisc(t *testing.T) {
 	j, unblock := failedCopy(t, e)
 	e.waitEject(t, 1)
 	ejects := e.drv.ejectCount()
-	if !e.m.CanRetryDelivery(j) {
+	if !e.m.RetryDeliveries([]Job{j})[j.ID] {
 		t.Fatal("a complete rip should be deliverable")
 	}
 	unblock()
@@ -155,7 +155,7 @@ func TestRetryDeliveryNamesWhatIsMissing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if e.m.CanRetryDelivery(j) {
+	if e.m.RetryDeliveries([]Job{j})[j.ID] {
 		t.Fatal("offered a retry without the rip")
 	}
 	if _, err := e.m.RetryDelivery(j.ID); err == nil || !strings.Contains(err.Error(), "insert the disc") {

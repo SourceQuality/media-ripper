@@ -41,6 +41,9 @@ type Server struct {
 	Restart func(now bool)
 	// CanStart says why the app would not start with the saved settings.
 	CanStart func() error
+	// Stopping reports that the app is about to stop or restart: the page is
+	// still served, but nothing new is started.
+	Stopping func() bool
 
 	// What a person started and may ask for again.
 	importCheck, stagedDelete task
@@ -138,7 +141,12 @@ func (s *Server) count(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		restarts := r.URL.Path == "/api/restart" || strings.HasPrefix(r.URL.Path, "/api/update/")
 		// Anyone can keep a request to a public path open.
-		if !restarts && !publicPaths[r.URL.Path] && (r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, ".zip")) {
+		counts := !publicPaths[r.URL.Path] && (r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, ".zip"))
+		if counts && s.Stopping != nil && s.Stopping() {
+			writeErr(w, http.StatusServiceUnavailable, errors.New("Media Ripper is restarting"))
+			return
+		}
+		if counts && !restarts {
 			defer s.Manager.Begin()()
 		}
 		h.ServeHTTP(w, r)
@@ -248,9 +256,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 	if h == nil {
 		h = []json.RawMessage{}
 	}
-	for i, raw := range h {
-		h[i] = s.markRetryDelivery(raw)
-	}
+	s.markRetryDelivery(h)
 	writeJSON(w, http.StatusOK, h)
 }
 
@@ -766,23 +772,27 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request, t *task, fn fun
 	t.answer(w, r)
 }
 
-// markRetryDelivery flags a failed job that can be delivered without its
-// disc, which depends on what is in the workspace now, not when it failed.
-func (s *Server) markRetryDelivery(raw json.RawMessage) json.RawMessage {
-	var j pipeline.Job
-	if json.Unmarshal(raw, &j) != nil || j.Stage != pipeline.StageFailed || !s.Manager.CanRetryDelivery(j) {
-		return raw
+// markRetryDelivery flags the failed jobs that can be delivered without their
+// disc, which depends on what is in the workspace now, not when they failed.
+func (s *Server) markRetryDelivery(history []json.RawMessage) {
+	failed, at := []pipeline.Job{}, []int{}
+	for i, raw := range history {
+		var j pipeline.Job
+		if json.Unmarshal(raw, &j) == nil && j.Stage == pipeline.StageFailed {
+			failed, at = append(failed, j), append(at, i)
+		}
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
-		return raw
+	can := s.Manager.RetryDeliveries(failed)
+	for n, i := range at {
+		var fields map[string]json.RawMessage
+		if !can[failed[n].ID] || json.Unmarshal(history[i], &fields) != nil {
+			continue
+		}
+		fields["retry_delivery"] = json.RawMessage("true")
+		if out, err := json.Marshal(fields); err == nil {
+			history[i] = out
+		}
 	}
-	fields["retry_delivery"] = json.RawMessage("true")
-	out, err := json.Marshal(fields)
-	if err != nil {
-		return raw
-	}
-	return out
 }
 
 // retryDelivery finishes a failed job from its kept rip, in the background.

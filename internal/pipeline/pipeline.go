@@ -600,6 +600,8 @@ type runner struct {
 	// the job ejects part-way through.
 	drv   drive.Drive
 	model string
+	// asking is held while the web UI's question to the drive is open.
+	asking sync.Mutex
 	// port is where the drive is attached (drive.Port), once it is there;
 	// stop ends this runner when its drive has come back under another name.
 	port string
@@ -632,7 +634,6 @@ func (r *runner) force() {
 
 func (r *runner) status() DriveStatus {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	s := DriveStatus{Path: r.path, Model: r.model, Status: r.lastState.String(), LastError: r.lastErr, Label: r.lastLabel, Ignored: r.ignored, NextDisc: r.next}
 	// The job first, then the tray: a job marks itself ejected only after
 	// the eject, so the two never disagree.
@@ -642,12 +643,44 @@ func (r *runner) status() DriveStatus {
 	}
 	// A drive that is being read has its disc in, and is not asked: the web
 	// UI looks every two seconds, and USB bridges are fragile.
-	if r.job != nil && r.drv != nil && !s.Job.reading() {
-		if st, err := r.drv.Status(); err == nil {
+	d, ask := r.drv, r.job != nil && r.drv != nil && !s.Job.reading()
+	r.mu.Unlock()
+	if ask {
+		if st, ok := r.askTray(d); ok {
 			s.Status = st.String()
 		}
 	}
 	return s
+}
+
+// trayWait is how long the web UI waits for a drive's answer.
+var trayWait = 500 * time.Millisecond
+
+// askTray asks a drive for its state. One that hangs is not waited for, nor
+// asked again before it has answered: the web UI needs to stay up.
+func (r *runner) askTray(d drive.Drive) (drive.Status, bool) {
+	late := time.After(trayWait)
+	for !r.asking.TryLock() {
+		select {
+		case <-late:
+			return 0, false
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	answer := make(chan drive.Status, 1)
+	go func() {
+		defer r.asking.Unlock()
+		defer close(answer)
+		if st, err := d.Status(); err == nil {
+			answer <- st
+		}
+	}()
+	select {
+	case st, ok := <-answer:
+		return st, ok
+	case <-late:
+		return 0, false
+	}
 }
 
 func (r *runner) loop(ctx context.Context) {
@@ -784,15 +817,17 @@ func (r *runner) loop(ctx context.Context) {
 			rt.notifier.Send(ctx, notify.Event{Type: "skipped", Drive: r.path, Label: label, Title: rec.Title, Error: "already ripped"})
 			r.mu.Lock()
 			r.ignored = true
+			r.mu.Unlock()
 			if cfg.Eject.OnSuccess {
 				if d.Eject() == nil {
 					rt.notifier.Send(ctx, notify.Event{Type: "ready", Drive: r.path, Label: label, Title: rec.Title,
 						Summary: fmt.Sprintf("**%s** already ripped.", rec.Title)})
 				}
 				// The tray is open; whatever comes next is a new insertion.
+				r.mu.Lock()
 				r.handled = ""
+				r.mu.Unlock()
 			}
-			r.mu.Unlock()
 			continue
 		}
 
@@ -1040,7 +1075,7 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 	}
 	// Runs before the deferred finish, which removes the workspace.
 	defer stopWorker()
-	if !m.needsOCR(job) {
+	if !needsOCR(job.rt, job.Snapshot()) {
 		work = make(chan int, len(sel.Picks))
 		wg.Add(1)
 		go func() {
