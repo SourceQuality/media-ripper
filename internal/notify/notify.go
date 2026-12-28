@@ -46,6 +46,9 @@ type Event struct {
 	// ImportFailed marks a finished disc with files Radarr/Sonarr did not
 	// import: its message offers a retry.
 	ImportFailed bool `json:"import_failed,omitempty"`
+	// InLibrary says they were only not imported because the library has
+	// files as good, which a retry does not change: a person has to choose.
+	InLibrary bool `json:"in_library,omitempty"`
 	// RetryDelivery marks a job whose rip is kept and can be delivered
 	// without the disc: its message offers that.
 	RetryDelivery bool `json:"retry_delivery,omitempty"`

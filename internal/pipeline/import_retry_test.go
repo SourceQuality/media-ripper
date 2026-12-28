@@ -84,7 +84,7 @@ func TestFailedImportRetriedInBackground(t *testing.T) {
 	e.drv.insert("fp-matrix", "THE_MATRIX")
 	j := e.waitDone(t)
 	e.waitFinalized(t, j.ID)
-	if !importFailed(j) || !transientFailure(j) {
+	if !importFailed(j) || !worthRetrying(j) {
 		t.Fatalf("import should have failed for a passing reason: %+v", j.Outputs)
 	}
 	tried := map[string]int{}
@@ -120,7 +120,7 @@ func TestTransientImport(t *testing.T) {
 			t.Errorf("transientImport(%q) = %v", msg, got)
 		}
 	}
-	if transientFailure(Job{Outputs: []Output{{Import: "not imported: http 503"}, {Import: "not imported: Not an upgrade"}}}) {
+	if worthRetrying(Job{Outputs: []Output{{Import: "not imported: http 503"}, {Import: "not imported: Not an upgrade"}}}) {
 		t.Error("a refusal among the failures must not be retried")
 	}
 }

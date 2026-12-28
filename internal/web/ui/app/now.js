@@ -1,6 +1,6 @@
 // The front page: the current status, a player for each drive, the picture of
 // what is being ripped, what just finished, and what needs a person.
-import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, importing, fileState, verification, verified, filmName, canRetitle, disc, canInstall, updateState } from './lib.js';
+import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, held, incomplete, libraryState, chooseText, libraryText, fileName, importing, fileState, verification, verified, filmName, canRetitle, disc, canInstall, updateState } from './lib.js';
 import { display, player, ring, seg, clock, mini } from './display.js';
 import { screenHTML } from './pictures.js';
 
@@ -72,16 +72,20 @@ export const needs = s => {
   for (const f of s.status.film_sets.filter(f => f.error && !f.joining)) add('f' + f.id, `Joining failed: ${filmName(f)}`, `${cap(f.error)}. Ripped discs are kept.`, `<button class="you" data-do="film-finish" data-id="${esc(f.id)}">Retry</button><a class="btn" href="#/sets">Show discs</a>`);
   // More than a few of one kind take one line, or they push everything else
   // off the page. s.all has a disc being worked on again only as it runs.
-  const failed = (kind, what, more, action = '') => {
-    const jobs = s.all.filter(j => failure(j) === kind);
+  const several = (kind, what, more, action = '', filter = 'failed', only = () => true) => {
+    const jobs = s.all.filter(j => failure(j) === kind && only(j));
     if (jobs.length <= 3) return jobs;
-    add(kind, `${jobs.length} ${what} failed`, more, '<button class="you" data-do="show-failed">Show</button>' + action);
+    add(kind + what, `${jobs.length} ${what}`, more, `<button class="you" data-do="show-failed" data-filter="${filter}">Show</button>${action}`);
     return [];
   };
-  for (const j of failed('copy', 'copies', 'Rips kept. Discs not needed.')) add('d' + j.id, `Copy failed: ${heading(j)}`, [j.error && cap(j.error) + '.', 'Rip kept. Disc not needed.'].filter(Boolean).join(' '), `<button class="you" data-do="redeliver" data-id="${esc(j.id)}">Retry copy</button><a class="btn" href="${link(j)}">Details</a>`);
-  for (const j of failed('import', 'imports', 'Files are in the staging folder.', checkButton)) {
-    const why = (j.outputs || []).map(o => o.import || '').find(x => /^not /.test(x)) || '';
+  for (const j of several('copy', 'copies failed', 'Rips kept. Discs not needed.')) add('d' + j.id, `Copy failed: ${heading(j)}`, [j.error && cap(j.error) + '.', 'Rip kept. Disc not needed.'].filter(Boolean).join(' '), `<button class="you" data-do="redeliver" data-id="${esc(j.id)}">Retry copy</button><a class="btn" href="${link(j)}">Details</a>`);
+  for (const j of several('import', 'imports failed', 'Files are in the staging folder.', checkButton)) {
+    const why = (j.outputs || []).filter(o => !held(o)).map(o => o.import || '').find(x => /^not /.test(x)) || '';
     add('i' + j.id, `Import failed: ${heading(j)}`, cap(why.replace(/^not (imported|placed): /, '')), `<button class="you" data-do="retry-import" data-id="${esc(j.id)}">Retry import</button><a class="btn" href="${link(j)}">Details</a>`);
+  }
+  for (const j of [...several('library', 'discs incomplete in library', 'Not imported. Rips are in the staging folder.', '', 'needs', incomplete), ...several('library', 'discs already in library', 'Not imported. Choose which files to keep.', '', 'needs', j => !incomplete(j))]) {
+    const files = j.outputs.filter(held), one = files.length === 1 && files[0];
+    add('b' + j.id, `${libraryState(j)}: ${heading(j)}`, one ? `${isTV(j) ? fileName(j, one) + '. ' : ''}Rip: ${[one.quality, fmtBytes(one.size)].filter(Boolean).join(', ')}. Library: ${libraryText(one)}.` : `${plural(files.length, isTV(j) ? 'episode' : 'title')}. Not imported.`, `<button class="you" data-do="library" data-id="${esc(j.id)}">${chooseText(j)}</button><a class="btn" href="${link(j)}">Details</a>`);
   }
   const staged = s.status.staged;
   if (staged?.files) add('staged', `${plural(staged.files, 'staged copy', 'staged copies')} left over`, `Already imported.${staged.bytes ? ` ${fmtBytes(staged.bytes)} in the staging folder.` : ''}`, `<button data-do="delete-staged" data-files="${staged.files}" data-bytes="${staged.bytes}">Delete</button>`);
@@ -251,7 +255,7 @@ const headline = (s, wants, outside) => {
   const d = drives[0], j = d.job && !d.job.ejected && (s.all.find(x => x.id === d.job.id) || d.job);
   if (d.ignored || !j) return { h: 'Idle', p: d.ignored ? restView(d, s).title : 'Disc loaded' };
   const failed = failure(j), ripped = ['done', 'review'].includes(j.stage) && !j.contribute;
-  return { h: 'Idle', p: `${failed ? `${cap(failed)} failed` : ripped ? 'Ripped' : 'Not ripping'}: ${heading(j)}` };
+  return { h: 'Idle', p: `${failed === 'library' ? libraryState(j) : failed ? `${cap(failed)} failed` : ripped ? 'Ripped' : 'Not ripping'}: ${heading(j)}` };
 };
 
 // The discs that are out of their drive and still being worked on. One started

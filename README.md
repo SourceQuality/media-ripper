@@ -122,7 +122,26 @@ interrupted import runs again at the next start. An import that fails
 because the app did not answer (busy, restarting, unreachable) is tried
 again by itself: twice within a few minutes, then quietly about 10 minutes,
 an hour and six hours later; only a success is announced. A refusal, such as
-"not an upgrade", is left for you.
+"Sample", is left for you.
+
+The app is told what the file is: Remux-2160p or Remux-1080p (Sonarr:
+Bluray-1080p Remux) for a Blu-ray, DVD for a DVD. The file name does not say,
+so the app would take a remux for a WEBDL. A rip of a better quality than the
+file in the library replaces it, and the disc's page says what was replaced.
+Any other rip of a title the library already has is not imported by itself:
+the disc is listed under Needs attention as **Already in library**, and
+**Choose file** shows the quality and size of both files. **Keep library file**
+deletes the rip from the staging folder, after a check that the app still has
+its own file. **Replace library file** imports the rip, and the app deletes its
+file (into its recycling bin, if it has one).
+
+An import that was interrupted can leave the first part of a film in the
+library, and the app lists it as if it was whole. media-ripper finds these when
+it checks the imports, for every rip that is still in the staging folder, and
+lists the disc as **Incomplete in library** with **Replace file**. For this it
+has to see the library: under the app's own path, or through `path_map`. After
+an import the staged rip is deleted only when the app lists a file of the same
+size and has it on its disk.
 
 Radarr and Sonarr copy a large film for as long as the disks take, one
 import at a time. media-ripper waits while the app says that it is at work
@@ -369,7 +388,8 @@ The web UI on port 8080 has three pages:
   collapsed; more than three failures of a kind take one line. Set
   `drive_names` to name the drives.
 - **Shelf** lists every disc, with search. A disc's page has its titles, files
-  and log, and its actions: review, change title, retry import or copy, allow
+  and log, and its actions: review, change title, retry import or copy, choose
+  between the rip and the library's file, allow
   re-rip, submit to TheDiscDB, clear. The **Failed** filter lists failed rips,
   copies and imports, and **Clear failed** removes their records (see below).
   **Sets** has multi-disc movies, box sets and the
@@ -408,6 +428,9 @@ wait for a review, belong to an unfinished movie or are being worked on are
 never cleared. `POST /api/history/clear` with `{"ids":["20261228-181401-123"]}`
 does the same and answers how many went and how many were kept.
 
+`POST /api/jobs/{id}/keep-library` and `/replace-library` settle a disc whose
+files the library already has: the first deletes the rips from the staging
+folder, the second imports them in the place of the library's files.
 `POST /api/imports/check` compares the failed imports with Radarr and Sonarr
 and marks the ones that made it, and `DELETE /api/imports/staged` deletes the
 staged copies of files that are imported. Whatever takes longer than 10

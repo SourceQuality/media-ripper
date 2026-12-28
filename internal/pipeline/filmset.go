@@ -788,7 +788,7 @@ func (m *Manager) doneEvent(job *Job) notify.Event {
 		typ = "part"
 	}
 	ev := m.event(job, typ)
-	ev.Elapsed, ev.Error, ev.ImportFailed = s.Elapsed, strings.Join(s.Warnings, "; "), importFailed(s)
+	ev.Elapsed, ev.Error, ev.ImportFailed, ev.InLibrary = s.Elapsed, strings.Join(s.Warnings, "; "), importFailed(s), onlyHeld(s)
 	for _, o := range s.Outputs {
 		ev.Outputs = append(ev.Outputs, o.Path)
 	}

@@ -1,9 +1,9 @@
 // The shelf: every disc that went through, with search. Discs of one film or
 // one season stand together.
-import { $, $$, esc, post, toast, dialog, ask, during, heading, outcome, plural, needsYou, failure, importFailed, clearable, fmtBytes, fmtWhen, terminal, isTV, waitingPart, shareOf, filmName, picksOf } from './lib.js';
+import { $, $$, esc, post, toast, dialog, ask, during, heading, outcome, plural, needsYou, failure, importFailed, kept, clearable, fmtBytes, fmtWhen, terminal, isTV, waitingPart, shareOf, filmName, picksOf } from './lib.js';
 import { link, stageText, checkButton } from './now.js';
 
-const FILTERS = [['all', 'All', () => true], ['needs', 'Needs attention', needsYou], ['done', 'Ripped', j => j.stage === 'done'], ['failed', 'Failed', j => !!failure(j)], ['other', 'Skipped', j => j.stage === 'skipped' || j.stage === 'cancelled']];
+const FILTERS = [['all', 'All', () => true], ['needs', 'Needs attention', needsYou], ['done', 'Ripped', j => j.stage === 'done'], ['failed', 'Failed', j => !['', 'library'].includes(failure(j))], ['other', 'Skipped', j => j.stage === 'skipped' || j.stage === 'cancelled']];
 export const view = { text: '', filter: 'all', shown: 60 };
 
 export const tabs = cur => `<nav class="choice" aria-label="Shelf">${[['all', '#/discs', 'All discs'], ['sets', '#/sets', 'Sets'], ['list', '#/checklist', 'Checklist']].map(([k, to, n]) => `<a href="${to}"${k === cur ? ' aria-current="page"' : ''}>${n}</a>`).join('')}</nav>`;
@@ -22,7 +22,7 @@ const setOf = j => {
 // ---- clearing records ----
 
 const FAILURES = [['rip', 'Failed rips', ''], ['copy', 'Failed copies', 'Not in library. Reinsert the disc to finish.'], ['import', 'Failed imports', 'Not imported. Files stay in the staging folder. Can be ripped again.']];
-const noteOf = j => (FAILURES.find(f => f[0] === (j.stage === 'review' ? 'import' : failure(j))) || [])[2] || '';
+const noteOf = j => (FAILURES.find(f => f[0] === (j.stage === 'review' || failure(j) === 'library' ? 'import' : failure(j))) || [])[2] || '';
 
 // A review that is still open is finished from its record.
 export const clearButton = (j, s) => clearable(j) && !s.status.reviews.includes(j.id)
@@ -78,7 +78,10 @@ const row = (g, s) => {
   const live = !terminal(j.stage), pct = shareOf(j);
   if (live) text = stageText(j) + (pct > 0 && pct < 100 ? `, ${Math.floor(pct)}%` : '');
   else if (waiting) { text = `${Object.keys(waiting.parts).length} of ${plural(waiting.total, 'disc')} ripped`; to = '#/sets'; }
-  else if (chips && mark === 'done') text = film ? `Movie imported${g.length > 1 ? `, ${g.length} discs joined` : ''}` : `${plural(g.reduce((n, x) => n + (x.outputs || []).filter(o => !o.extra).length, 0), 'episode')} imported`;
+  else if (chips && mark === 'done') {
+    const files = g.flatMap(x => (x.outputs || []).filter(o => !o.extra)), given = files.filter(kept).length, n = files.length - given;
+    text = [film ? (given ? '' : `Movie imported${g.length > 1 ? `, ${g.length} discs joined` : ''}`) : n && `${plural(n, 'episode')} imported`, given && `${plural(given, 'library file')} kept`].filter(Boolean).join(', ');
+  }
   else if (!chips) text = text.replace(/, [\d.]+ [KMGT]B$/, '');
   const sorted = [...g].sort((a, b) => numberOf(a) - numberOf(b)), types = [...new Set(g.map(typeOf).filter(Boolean))];
   return `<tr data-key="${esc(j.id)}"><th scope="row"><a href="${to}">${esc(name)}</a>${chips ? `<span class="chips">${sorted.map(x => `<a class="chip" href="${link(x)}">${numberOf(x) ? `Disc ${numberOf(x)}` : esc(x.label || 'Disc')}</a>`).join('')}${(waiting?.missing || []).map(n => `<span class="chip gone">Disc ${n} missing</span>`).join('')}</span>` : ''}</th>

@@ -61,6 +61,8 @@ func (m *Manager) rippedFile(id string, titleID int) (o Output, uhd, held bool, 
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && o.Import == "imported":
 		return o, false, held, errors.New("file already moved to the library")
+	case errors.Is(err, fs.ErrNotExist) && o.Import == libraryKept:
+		return o, false, held, errors.New("rip was deleted, library file kept")
 	case err != nil:
 		return o, false, held, fmt.Errorf("cannot read file: %w", err)
 	case !st.Mode().IsRegular():

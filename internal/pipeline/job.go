@@ -63,7 +63,18 @@ type Output struct {
 	RippedAs string `json:"ripped_as,omitempty"`
 	// Import is what Radarr/Sonarr did with the file: "imported", or
 	// "not imported: <reason>". Empty when no app takes the files.
+	// libraryKept is a file that a person did not want imported.
 	Import string `json:"import,omitempty"`
+	// Library is what Radarr/Sonarr had in this file's place: why it was not
+	// imported, or what it replaced. Quality is this file's own then.
+	Library []AppFile `json:"library,omitempty"`
+	Quality string    `json:"quality,omitempty"`
+	// Lacks are this file's episodes that Library has not ("S01E02"): it is
+	// not to be given up for Library.
+	Lacks []string `json:"library_lacks,omitempty"`
+	// Replace says that this file goes in the place of Library: a person
+	// chose it, or it is the better one.
+	Replace bool `json:"replace,omitempty"`
 }
 
 // Job tracks one disc from detection to eject. All exported fields are

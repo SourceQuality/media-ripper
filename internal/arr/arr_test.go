@@ -17,7 +17,7 @@ import (
 
 func fakeRadarr(t *testing.T) (*httptest.Server, *[]string) {
 	var calls []string
-	added := false
+	added, imported := false, false
 	polls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Api-Key") != "k" {
@@ -45,6 +45,8 @@ func fakeRadarr(t *testing.T) (*httptest.Server, *[]string) {
 			_, _ = w.Write([]byte(`{"id":7,"title":"The Matrix","tmdbId":603,"path":"/movies/The Matrix (1999)"}`))
 		case r.URL.Path == "/api/v3/qualityprofile":
 			_, _ = w.Write([]byte(`[{"id":1,"name":"Any"},{"id":4,"name":"HD-1080p"}]`))
+		case r.URL.Path == "/api/v3/manualimport" && r.Method == http.MethodPost:
+			_, _ = w.Write([]byte(`[{"path":"/data/incoming/The Matrix (1999)/The Matrix (1999).mkv","rejections":[]}]`))
 		case r.URL.Path == "/api/v3/manualimport":
 			if r.URL.Query().Get("folder") != "/data/incoming/The Matrix (1999)" {
 				t.Errorf("preview folder = %q", r.URL.Query().Get("folder"))
@@ -71,7 +73,10 @@ func fakeRadarr(t *testing.T) (*httptest.Server, *[]string) {
 					t.Errorf("import file: %v", f)
 				}
 			}
+			imported = true
 			_, _ = w.Write([]byte(`{"id":55,"status":"queued"}`))
+		case r.URL.Path == "/api/v3/moviefile" && !imported:
+			_, _ = w.Write([]byte(`[]`))
 		case r.URL.Path == "/api/v3/moviefile":
 			if r.URL.Query().Get("movieId") != "7" {
 				t.Errorf("moviefile query = %v", r.URL.Query())
@@ -180,6 +185,8 @@ func TestImportUnsuccessfulResult(t *testing.T) {
 			_, _ = w.Write([]byte(`[{"path":"/in/Show - S01E01.mkv","series":{"id":2},"episodes":[{"id":11}],"rejections":[]}]`))
 		case "/api/v3/command":
 			_, _ = w.Write([]byte(`{"id":1,"status":"completed","result":"unsuccessful","message":"Failed to import"}`))
+		case "/api/v3/qualitydefinition":
+			_, _ = w.Write([]byte(`[]`))
 		default:
 			w.WriteHeader(404)
 		}
@@ -272,6 +279,8 @@ func commandApp(t *testing.T, status func(poll int) string) (*Client, *atomic.In
 		switch {
 		case r.URL.Path == "/api/v3/manualimport":
 			_, _ = w.Write([]byte(`[{"path":"/in/S/a.mkv","movie":{"id":7},"rejections":[]},{"path":"/in/S/b.mkv","movie":{"id":8},"rejections":[]},{"path":"/in/S/c.mkv","rejections":[{"reason":"Sample"}]}]`))
+		case r.URL.Path == "/api/v3/qualitydefinition", r.URL.Path == "/api/v3/moviefile":
+			_, _ = w.Write([]byte(`[]`))
 		case r.URL.Path == "/api/v3/command" && r.Method == http.MethodPost:
 			var body struct{ Files []struct{ Path string } }
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -287,7 +296,7 @@ func commandApp(t *testing.T, status func(poll int) string) (*Client, *atomic.In
 			}
 			_, _ = w.Write([]byte(`[{"id":3,"name":"RenameFiles","status":"queued","body":{"files":[4,5]}},
 				{"id":4,"name":"ManualImport","status":"completed","body":{"files":[{"path":"/in/S/done.mkv"}]}},
-				{"id":55,"name":"ManualImport","status":"started","body":{"files":[{"path":"/in/S/a.mkv"},{"path":"/in/S/b.mkv"}]}}]`))
+				{"id":55,"name":"ManualImport","status":"started","body":{"files":[{"path":"/in/S/a.mkv","movieId":7},{"path":"/in/S/b.mkv","movieId":8}]}}]`))
 		case r.URL.Path == "/api/v3/command/55":
 			st := status(int(polls.Add(1)))
 			if code, ok := strings.CutPrefix(st, "http "); ok {
@@ -376,32 +385,37 @@ func TestFollowImport(t *testing.T) {
 	c, posts := commandApp(t, func(n int) string { return []string{"started", "completed"}[min(n-1, 1)] })
 	ctx := context.Background()
 	c.Cfg.PathMap = map[string]string{"/local": "/in"}
-	if found, err := c.FollowImport(ctx, []string{"/local/S/a.mkv"}, time.Second); !found || err != nil {
+	if found, err := c.FollowImport(ctx, []string{"/local/S/a.mkv"}, 0, time.Second); !found || err != nil {
 		t.Fatalf("running import: %v, %v", found, err)
 	}
-	if found, err := c.FollowImport(ctx, []string{"/local/S/new.mkv", "/local/S/a.mkv"}, time.Second); !found || err != nil {
+	if found, err := c.FollowImport(ctx, []string{"/local/S/new.mkv", "/local/S/a.mkv"}, 0, time.Second); !found || err != nil {
 		t.Fatalf("one of the files is being imported: %v, %v", found, err)
 	}
 	if files, err := c.Importing(ctx); err != nil || len(files) != 2 || !files["/in/S/b.mkv"] {
 		t.Fatalf("importing %v, %v", files, err)
 	}
 	for _, f := range [][]string{nil, {"/local/S/done.mkv"}, {"/local/S/new.mkv"}} {
-		if found, err := c.FollowImport(ctx, f, time.Second); found || err != nil {
+		if found, err := c.FollowImport(ctx, f, 0, time.Second); found || err != nil {
 			t.Fatalf("%v: %v, %v", f, found, err)
+		}
+	}
+	for item, want := range map[int]bool{7: true, 8: true, 9: false} { // another file of the same movie
+		if found, err := c.FollowImport(ctx, []string{"/local/S/new.mkv"}, item, time.Second); found != want || err != nil {
+			t.Fatalf("movie %d: %v, %v", item, found, err)
 		}
 	}
 	if posts.Load() != 0 {
 		t.Fatal("following must not start an import")
 	}
 	c, _ = commandApp(t, func(int) string { return "started" })
-	if found, err := c.FollowImport(ctx, []string{"/in/S/a.mkv"}, time.Millisecond); !found || !errors.Is(err, ErrStillRunning) {
+	if found, err := c.FollowImport(ctx, []string{"/in/S/a.mkv"}, 0, time.Millisecond); !found || !errors.Is(err, ErrStillRunning) {
 		t.Fatalf("slow import: %v, %v", found, err)
 	}
-	if found, err := c.FollowImport(ctx, []string{"/in/S/a.mkv"}, time.Millisecond); !found || !errors.Is(err, ErrStillRunning) {
+	if found, err := c.FollowImport(ctx, []string{"/in/S/a.mkv"}, 0, time.Millisecond); !found || !errors.Is(err, ErrStillRunning) {
 		t.Fatalf("slow import again: %v, %v", found, err)
 	}
 	c, _ = commandApp(t, func(int) string { return "failed" }) // a new import may do better
-	if found, err := c.FollowImport(ctx, []string{"/in/S/a.mkv"}, time.Second); !found || err != nil {
+	if found, err := c.FollowImport(ctx, []string{"/in/S/a.mkv"}, 0, time.Second); !found || err != nil {
 		t.Fatalf("failed import: %v, %v", found, err)
 	}
 }
@@ -418,7 +432,7 @@ func TestFollowImportAppAway(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }))
 	defer srv.Close()
 	c := New(Radarr, config.ArrApp{Enabled: true, URL: srv.URL, APIKey: "k"}, time.Second, nil)
-	if found, err := c.FollowImport(context.Background(), []string{"/in/a.mkv"}, time.Second); found || err == nil {
+	if found, err := c.FollowImport(context.Background(), []string{"/in/a.mkv"}, 0, time.Second); found || err == nil {
 		t.Fatalf("whether it is importing is not known: %v, %v", found, err)
 	}
 }

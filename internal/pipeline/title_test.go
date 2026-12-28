@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,9 +39,87 @@ type fakeApp struct {
 	removed []string
 	modes   []string
 	// hold keeps imports going until letGo; down has it answer 503.
-	hold, down bool
-	commands   []*fakeCommand
-	ghosts     map[int][]map[string]any // files listed for an item that are not on disk
+	// refuses has it leave out files with this in their name, and away stops
+	// it from answering once it has imported.
+	hold, down, away bool
+	refuses          string
+	// gate, when set, has it look at a folder only once that is closed;
+	// looks counts the times it was asked to.
+	gate     chan struct{}
+	looks    int
+	commands []*fakeCommand
+	ghosts   map[int][]map[string]any // files listed for an item that are not on disk
+	// quality is that of library files, by path, and listed the size that the
+	// app has on record where it is not the one on disk; ids stay with a path.
+	quality map[string]string
+	listed  map[string]int64
+	ids     map[string]int
+	lastID  int
+}
+
+var fakeWeights = map[string]int{"DVD": 2, "Bluray-480p": 3, "WEBDL-1080p": 6, "Bluray-1080p": 8, "Remux-1080p": 9, "Bluray-1080p Remux": 9, "Remux-2160p": 15}
+
+// list is what the app has for an item. The caller holds the lock.
+func (a *fakeApp) list(id int) []map[string]any {
+	it := a.items[id]
+	if it == nil {
+		return []map[string]any{}
+	}
+	files := filesUnder(it["path"].(string))
+	for _, f := range files {
+		p := f["path"].(string)
+		if a.ids[p] == 0 {
+			if a.ids == nil {
+				a.ids = map[string]int{}
+			}
+			a.lastID++
+			a.ids[p] = a.lastID
+		}
+		f["id"] = a.ids[p]
+		if size, ok := a.listed[p]; ok {
+			f["size"] = size
+		}
+		if q := a.quality[p]; q != "" {
+			f["quality"] = map[string]any{"quality": map[string]any{"name": q}}
+		}
+	}
+	return append(files, a.ghosts[id]...)
+}
+
+var episodeCode = regexp.MustCompile(`S\d\dE(\d\d)(?:-E(\d\d))?`)
+
+// episodesIn are the episodes that a file's name says it has.
+func episodesIn(path string) (out []int) {
+	if m := episodeCode.FindStringSubmatch(filepath.Base(path)); m != nil {
+		first, _ := strconv.Atoi(m[1])
+		last, _ := strconv.Atoi(m[2])
+		for n := first; n <= max(first, last); n++ {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// inPlaceOf returns the files that the app would give up for one it imports:
+// a movie's, or those of the same episode.
+func (a *fakeApp) inPlaceOf(id int, path string) (out []map[string]any) {
+	for _, f := range a.list(id) {
+		theirs := episodesIn(f["path"].(string))
+		if !a.sonarr || slices.ContainsFunc(episodesIn(path), func(n int) bool { return slices.Contains(theirs, n) }) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// against is what the app has against a file of some quality.
+func (a *fakeApp) against(id int, path, quality string) []any {
+	for _, f := range a.inPlaceOf(id, path) {
+		if have := a.quality[f["path"].(string)]; fakeWeights[quality] < fakeWeights[have] {
+			return []any{map[string]any{"reason": "Not an upgrade for existing movie file. Existing quality: " + have + ". New Quality " + quality + "."}}
+		}
+	}
+	return []any{}
 }
 
 type fakeCommand struct {
@@ -53,6 +133,11 @@ type fakeImport struct {
 	Path     string `json:"path"`
 	MovieID  int    `json:"movieId"`
 	SeriesID int    `json:"seriesId"`
+	Quality  struct {
+		Quality struct {
+			Name string `json:"name"`
+		} `json:"quality"`
+	} `json:"quality"`
 }
 
 // answer is a command as the app describes it.
@@ -99,7 +184,11 @@ func (a *fakeApp) waitStarted(t *testing.T, n int) {
 // run copies or moves a command's files. The caller holds the lock.
 func (a *fakeApp) run(c *fakeCommand) {
 	c.status = "completed"
+	a.down = a.down || a.away
 	for _, f := range c.files {
+		if a.refuses != "" && strings.Contains(f.Path, a.refuses) {
+			continue
+		}
 		id := f.MovieID
 		if a.sonarr {
 			id = f.SeriesID
@@ -121,7 +210,17 @@ func (a *fakeApp) run(c *fakeCommand) {
 			a.t.Errorf("copy: %v", err)
 			continue
 		}
+		for _, old := range a.inPlaceOf(id, f.Path) {
+			if q := a.quality[old["path"].(string)]; q != "" {
+				_ = os.Remove(old["path"].(string)) // it is replaced
+				delete(a.ids, old["path"].(string))
+			}
+		}
 		_ = os.WriteFile(dst, data, 0o644)
+		if a.quality == nil {
+			a.quality = map[string]string{}
+		}
+		a.quality[dst] = f.Quality.Quality.Name
 	}
 }
 
@@ -209,6 +308,25 @@ func filesUnder(dir string) []map[string]any {
 	return out
 }
 
+// folderFor answers what the app sees in a folder.
+func folderFor(w http.ResponseWriter, r *http.Request) {
+	dir := r.URL.Query().Get("path")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		w.WriteHeader(404)
+		return
+	}
+	out := map[string]any{"directories": []any{}, "files": []any{}}
+	for _, e := range entries {
+		if e.IsDir() {
+			out["directories"] = append(out["directories"].([]any), map[string]any{"name": e.Name()})
+		} else if info, err := e.Info(); err == nil {
+			out["files"] = append(out["files"].([]any), map[string]any{"path": filepath.Join(dir, e.Name()), "size": info.Size()})
+		}
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
 func (a *fakeApp) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	res, key := a.res()
@@ -278,7 +396,13 @@ func (a *fakeApp) serve(w http.ResponseWriter, r *http.Request) {
 	case p == "/api/v3/qualityprofile":
 		write([]map[string]any{{"id": 1, "name": "Any"}})
 	case p == "/api/v3/qualitydefinition":
-		write([]map[string]any{{"quality": map[string]any{"id": 30, "name": "Remux-1080p"}}, {"quality": map[string]any{"id": 2, "name": "DVD"}}})
+		var defs []map[string]any
+		for name, weight := range fakeWeights {
+			if a.sonarr && !strings.HasPrefix(name, "Remux") || !a.sonarr && !strings.HasSuffix(name, " Remux") {
+				defs = append(defs, map[string]any{"quality": map[string]any{"id": weight, "name": name}, "weight": weight})
+			}
+		}
+		write(defs)
 	case p == "/api/v3/episode":
 		var eps []map[string]any
 		for n := 1; n <= 20; n++ {
@@ -286,12 +410,10 @@ func (a *fakeApp) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		id, _ := strconv.Atoi(q.Get("seriesId"))
 		a.mu.Lock()
-		if it := a.items[id]; it != nil {
-			for _, f := range filesUnder(it["path"].(string)) {
-				for n, ep := range eps {
-					if strings.Contains(f["path"].(string), fmt.Sprintf("S01E%02d", n+1)) {
-						ep["episodeFileId"] = f["id"]
-					}
+		for _, f := range a.list(id) {
+			for n, ep := range eps {
+				if slices.Contains(episodesIn(f["path"].(string)), n+1) {
+					ep["episodeFileId"] = f["id"]
 				}
 			}
 		}
@@ -304,29 +426,29 @@ func (a *fakeApp) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		id, _ := strconv.Atoi(idq)
 		a.mu.Lock()
-		it, ghosts := a.items[id], a.ghosts[id]
+		out := a.list(id)
 		a.mu.Unlock()
-		if it == nil {
-			write([]map[string]any{})
-			return
-		}
-		write(append(filesUnder(it["path"].(string)), ghosts...))
-	case p == "/api/v3/filesystem":
-		entries, err := os.ReadDir(q.Get("path"))
-		if err != nil {
-			w.WriteHeader(404)
-			return
-		}
-		out := map[string]any{"directories": []any{}, "files": []any{}}
-		for _, e := range entries {
-			if e.IsDir() {
-				out["directories"] = append(out["directories"].([]any), map[string]any{"name": e.Name()})
-			} else if info, err := e.Info(); err == nil {
-				out["files"] = append(out["files"].([]any), map[string]any{"path": filepath.Join(q.Get("path"), e.Name()), "size": info.Size()})
-			}
-		}
 		write(out)
+	case p == "/api/v3/filesystem":
+		folderFor(w, r)
+	case p == "/api/v3/manualimport" && r.Method == http.MethodPost:
+		var files []fakeImport
+		_ = json.NewDecoder(r.Body).Decode(&files)
+		items := []map[string]any{}
+		a.mu.Lock()
+		for _, f := range files {
+			items = append(items, map[string]any{"path": f.Path, "rejections": a.against(max(f.MovieID, f.SeriesID), f.Path, f.Quality.Quality.Name)})
+		}
+		a.mu.Unlock()
+		write(items)
 	case p == "/api/v3/manualimport":
+		a.mu.Lock()
+		gate := a.gate
+		a.looks++
+		a.mu.Unlock()
+		if gate != nil {
+			<-gate
+		}
 		var items []map[string]any
 		target, _ := strconv.Atoi(q.Get("movieId"))
 		for _, f := range filesUnder(q.Get("folder")) {
@@ -334,17 +456,33 @@ func (a *fakeApp) serve(w http.ResponseWriter, r *http.Request) {
 			id := target
 			a.mu.Lock()
 			for iid, li := range a.items {
-				if id == 0 && (strings.Contains(f["path"].(string), li["title"].(string)) || len(a.items) == 1) {
+				if (id == 0 || iid < id && target == 0) && (strings.Contains(f["path"].(string), li["title"].(string)) || len(a.items) == 1) {
 					id = iid
 				}
 			}
+			against, taken := a.against(id, f["path"].(string), "WEBDL-1080p"), a.inPlaceOf(id, f["path"].(string))
 			a.mu.Unlock()
+			if len(against) > 0 {
+				it["rejections"] = against
+			}
 			switch {
 			case id == 0:
 				it["rejections"] = []any{map[string]any{"reason": "Unknown"}}
 			case a.sonarr:
-				it["series"] = map[string]any{"id": id}
-				it["episodes"] = []any{map[string]any{"id": 101}}
+				eps := []any{}
+				for _, n := range episodesIn(f["path"].(string)) {
+					ep := map[string]any{"id": 100 + n, "seasonNumber": 1, "episodeNumber": n}
+					for _, have := range taken {
+						if slices.Contains(episodesIn(have["path"].(string)), n) {
+							ep["episodeFileId"] = have["id"]
+						}
+					}
+					eps = append(eps, ep)
+				}
+				if len(eps) == 0 {
+					eps = []any{map[string]any{"id": 101, "seasonNumber": 1, "episodeNumber": 1}}
+				}
+				it["series"], it["seasonNumber"], it["episodes"] = map[string]any{"id": id}, 1, eps
 			default:
 				it["movie"] = map[string]any{"id": id}
 			}

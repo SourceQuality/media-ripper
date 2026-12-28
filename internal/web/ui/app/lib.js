@@ -187,41 +187,63 @@ export const outputsOf = j => {
 };
 export const picksOf = j => j.selection?.picks || [];
 export const importFailed = j => j.stage === 'done' && (j.outputs || []).some(o => /^not (imported|placed)/.test(o.import || ''));
+// The library has a file as good as this one: a person chooses.
+export const held = o => !o.extra && !!o.library?.length && !o.replace && /^not imported/.test(o.import || '');
+export const kept = o => o.import === 'library file kept';
+// What the library has in a file's place, or had.
+export const libraryText = o => o.library.map(f => [f.quality, fmtBytes(f.size), f.cut_off && 'incomplete'].filter(Boolean).join(', ')).join(' and ') + (o.library_lacks?.length ? `, no ${listWords(o.library_lacks)}` : '');
+// The titles that wait for a choice, or whose replacement failed.
+export const contested = j => (j.outputs || []).filter(o => !o.extra && o.library?.length && /^not imported/.test(o.import || ''));
+// The library's file can stay in place of the rip.
+export const keepable = o => !o.library_lacks?.length && !o.library.some(f => f.cut_off);
+export const chooseText = j => contested(j).some(keepable) ? 'Choose file' : 'Replace file';
+// All that the library has of these titles is a part of the file, as an
+// interrupted import leaves it.
+export const incomplete = j => { const outs = (j.outputs || []).filter(held); return outs.length > 0 && outs.every(o => o.library.some(f => f.cut_off)); };
+export const libraryState = j => `${incomplete(j) ? 'Incomplete' : 'Already'} in library`;
 // An import that takes long goes on after the server has answered.
 export const importing = j => `Importing to ${isTV(j) ? 'Sonarr' : 'Radarr'}`;
 // What became of a title's file. While it is imported again, the last
 // attempt's outcome no longer counts.
-export const fileState = (j, o) => cap(o.import !== 'imported' && j.stage === 'handoff' ? 'importing' : o.import || 'copied');
+export const fileState = (j, o) => cap(o.import === 'imported' ? o.library?.length ? `imported, replaced ${libraryText(o)}` : o.import : j.stage === 'handoff' && !kept(o) ? 'importing' : o.import || 'copied');
 export const needsYou = j => j.stage === 'review' || j.stage === 'labelling' || importFailed(j) || !!j.retry_delivery;
-// What went wrong with a disc: 'rip', 'copy' (the rip is kept) or 'import'.
-export const failure = j => j.retry_delivery ? 'copy' : importFailed(j) ? 'import' : j.stage === 'failed' ? 'rip' : '';
+// What went wrong with a disc: 'rip', 'copy' (the rip is kept) or 'import',
+// or 'library' when all it waits for is a choice.
+export const failure = j => j.retry_delivery ? 'copy' : importFailed(j) ? (j.outputs.every(o => held(o) || !/^not /.test(o.import || '')) ? 'library' : 'import') : j.stage === 'failed' ? 'rip' : '';
 // A disc with files in the library keeps its record, whatever else failed.
 const partlyIn = j => {
   const outs = j.outputs || [], main = outs.filter(o => !o.extra);
-  return failure(j) === 'import' && (main.length ? main : outs).some(o => !/^not /.test(o.import || ''));
+  return importFailed(j) && !j.retry_delivery && (main.length ? main : outs).some(o => !/^not /.test(o.import || ''));
 };
 export const clearable = j => (failure(j) && !partlyIn(j)) || ['skipped', 'cancelled', 'review'].includes(j.stage);
-export const canRetitle = j => !j.contribute && (!terminal(j.stage) ? !['labelling', 'handoff'].includes(j.stage) : j.stage === 'done' && (j.outputs || []).some(o => !o.extra));
+export const canRetitle = j => !j.contribute && (!terminal(j.stage) ? !['labelling', 'handoff'].includes(j.stage) : j.stage === 'done' && (j.outputs || []).some(o => !o.extra) && !j.outputs.some(kept));
 
 export const pickCode = (p, movie) => p.extra ? (p.extra.replace(/s$/, ''))
   : p.episode ? `S${pad(p.season)}E${pad(p.episode)}${p.episode_end > p.episode ? '–' + pad(p.episode_end) : ''}` : movie ? 'Movie' : `Title ${p.title.id}`;
 export const pickName = (p, j) => p.extra ? (p.extra_name || `Title ${p.title.id}`)
   : p.episode ? (p.episode_title || '') : isMovie(j) ? heading(j) : (p.title.source_file || '');
+// A title's file by its episode, or by the disc's title.
+export const fileName = (j, o) => { const p = picksOf(j).find(p => p.title.id === o.title_id && !p.extra); return p?.episode ? pickCode(p) : heading(j); };
 
 // What became of a disc, in a few words.
 export const outcome = j => {
-  const total = picksOf(j).length, outs = j.outputs || [], unit = isTV(j) ? 'episode' : 'title';
+  const total = picksOf(j).length, all = j.outputs || [], outs = all.filter(o => !kept(o)), given = all.length - outs.length, unit = isTV(j) ? 'episode' : 'title';
   if (j.contribute && j.stage === 'done') return { mark: 'done', text: 'Saved for TheDiscDB, not ripped' };
   if (waitingPart(j)) return { mark: 'part', text: `Disc ${j.part.number} of ${j.part.total} ripped` };
-  if (j.part?.state === 'joined' && !outs.some(o => !o.extra)) return { mark: 'done', text: 'Joined with other discs' };
+  if (j.part?.state === 'joined' && !all.some(o => !o.extra)) return { mark: 'done', text: 'Joined with other discs' };
   switch (j.stage) {
     case 'done': {
       const bad = outs.filter(o => /^not /.test(o.import || '')).length;
+      if (failure(j) === 'library') {
+        const main = outs.filter(o => !o.extra), n = main.filter(held).length;
+        return { mark: 'warn', text: n < main.length ? `${n} of ${plural(main.length, unit)} ${libraryState(j).toLowerCase()}` : libraryState(j) };
+      }
       if (bad) return { mark: 'warn', text: `${bad} of ${plural(outs.length, 'file')} not imported` };
       if (j.backup && !outs.length) return { mark: 'done', text: 'Disc backup saved' };
-      if (outs.length < total && !(j.part)) return { mark: 'warn', text: `${outs.length} of ${plural(total, unit)} copied` };
+      if (given && !outs.some(o => !o.extra)) return { mark: 'done', text: given > 1 ? 'Library files kept' : 'Library file kept' };
+      if (all.length < total && !(j.part)) return { mark: 'warn', text: `${all.length} of ${plural(total, unit)} copied` };
       const size = outs.reduce((n, o) => n + (o.size || 0), 0);
-      return { mark: 'done', text: `${isMovie(j) && outs.length === 1 ? 'Movie' : plural(outs.length, unit)} imported${size ? ', ' + fmtBytes(size) : ''}` };
+      return { mark: 'done', text: `${isMovie(j) && outs.length === 1 ? 'Movie' : plural(outs.length, unit)} imported${given ? `, ${plural(given, 'library file')} kept` : ''}${size ? ', ' + fmtBytes(size) : ''}` };
     }
     case 'review': return { mark: 'warn', text: 'Needs review' };
     case 'failed': return { mark: 'failed', text: 'Failed' + (j.error ? ': ' + j.error : '') };

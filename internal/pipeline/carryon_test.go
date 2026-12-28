@@ -296,6 +296,7 @@ func TestLabellingAfterACutRip(t *testing.T) {
 	stop := e.start(t)
 	e.drv.insert("fp-matrix", "THE_MATRIX")
 	id := e.waitRipping(t).ID
+	eventually(t, "a title", func() bool { return rips() == "0" })
 	if _, _, err := e.m.CorrectTitle(context.Background(), id, otherFilm); err != nil {
 		t.Fatal(err)
 	}

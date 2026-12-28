@@ -66,6 +66,35 @@ func (m *Manager) claim(id string) (release func(), err error) {
 	}, nil
 }
 
+// titleTurn waits until no other disc is imported as the same movie or series.
+func (m *Manager) titleTurn(ctx context.Context, kind arr.Kind, item int) (done func(), err error) {
+	key := fmt.Sprintf("%s|%d", kind, item)
+	for {
+		m.mu.Lock()
+		before := m.turns[key]
+		if before == nil {
+			mine := make(chan struct{})
+			if m.turns == nil {
+				m.turns = map[string]chan struct{}{}
+			}
+			m.turns[key] = mine
+			m.mu.Unlock()
+			return func() {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				delete(m.turns, key)
+				close(mine)
+			}, nil
+		}
+		m.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-before:
+		}
+	}
+}
+
 // beingWorkedOn reports whether a finished disc is claimed, or on its way
 // into Radarr or Sonarr.
 func (m *Manager) beingWorkedOn(id string) bool {

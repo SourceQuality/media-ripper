@@ -539,6 +539,9 @@ func (m *Manager) discordAction(ctx context.Context, customID string, values ...
 		if err != nil {
 			return "Retry failed: " + err.Error()
 		}
+		if onlyHeld(j) {
+			return "Not imported: " + strings.Join(j.Warnings, "; ")
+		}
 		if importFailed(j) {
 			return "Import failed: " + strings.Join(j.Warnings, "; ")
 		}

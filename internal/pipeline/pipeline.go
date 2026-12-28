@@ -105,6 +105,8 @@ type Manager struct {
 	finishing []*Job
 	// claimed are the discs whose files someone is working on (claim).
 	claimed map[string]bool
+	// turns are the movies and series being imported (titleTurn).
+	turns map[string]chan struct{}
 	// imports counts the imports Run waits for when it stops.
 	imports sync.WaitGroup
 	// checkMu lets one look through Radarr's and Sonarr's files at a time;
@@ -1270,6 +1272,10 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		ev := m.event(job, "skipped")
 		ev.Error = snap.Message
 		job.rt.notifier.Send(context.WithoutCancel(ctx), ev)
+	}
+	// Meanwhile a person may have chosen what to do with a file.
+	if now := job.Snapshot(); now.Stage == snap.Stage {
+		snap.Outputs, snap.Warnings = now.Outputs, now.Warnings
 	}
 	if err := m.deps.Store.AppendHistory(historyRecord(snap)); err != nil {
 		log.Warn("write history", "err", err)

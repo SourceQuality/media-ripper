@@ -1,5 +1,5 @@
 // Starts the page: routes, the loop that keeps it current, and the buttons.
-import { $, $$, esc, api, get, post, untilDone, jobURL, morph, toast, ask, during, terminal, shareOf, heading, importing, plural, fmtBytes } from './lib.js';
+import { $, $$, esc, api, get, post, untilDone, jobURL, morph, toast, ask, during, terminal, shareOf, heading, importing, held, cap, plural, fmtBytes } from './lib.js';
 import * as now from './now.js';
 import * as discs from './discs.js';
 import * as sets from './sets.js';
@@ -7,6 +7,7 @@ import * as checklist from './checklist.js';
 import * as discPage from './disc.js';
 import * as settings from './settings.js';
 import { openTitle } from './identity.js';
+import { chooseFile } from './library.js';
 import { watchLive, tune } from './pictures.js';
 
 const view = $('#view');
@@ -147,6 +148,10 @@ const go = () => {
 // ---- buttons ----
 
 const drive = (b, what, body) => post(`/api/drives/${encodeURIComponent(b.dataset.drive.replace('/dev/', ''))}/${what}`, body);
+const sayImported = j => {
+  const outs = j.outputs || [], left = outs.find(o => /^not /.test(o.import || '') && !held(o)) || outs.find(held);
+  toast(j.running ? importing(j) : !left ? 'Imported' : held(left) ? cap(left.import) : 'Import failed: ' + left.import.replace(/^not (imported|placed): /, ''), !j.running && !!left);
+};
 const film = (b, rest = '') => `/api/film-sets/${encodeURIComponent(b.dataset.id)}${rest}`;
 const actions = {
   eject: b => during(b, 'Opening…', async () => { await drive(b, 'eject'); reload(); }),
@@ -156,12 +161,8 @@ const actions = {
     if (!await ask(`Cancel ${b.dataset.name}?`, 'The disc stays in the drive. Finished titles are kept.', 'Cancel rip', true, 'Keep ripping')) return;
     during(b, 'Cancelling…', async () => { await post(jobURL(b.dataset.id, '/cancel')); toast('Cancelled'); reload(); });
   },
-  'retry-import': b => during(b, 'Importing…', async () => {
-    const j = await post(jobURL(b.dataset.id, '/retry-import'));
-    const left = (j.outputs || []).find(o => /^not /.test(o.import || ''));
-    toast(j.running ? importing(j) : left ? 'Import failed: ' + left.import.replace(/^not (imported|placed): /, '') : 'Imported', !j.running && !!left);
-    reload();
-  }),
+  'retry-import': b => during(b, 'Importing…', async () => { sayImported(await post(jobURL(b.dataset.id, '/retry-import'))); reload(); }),
+  library: b => during(b, '', async () => chooseFile(await get(jobURL(b.dataset.id)), sayImported, reload)),
   'check-imports': b => during(b, 'Checking…', async () => {
     const r = await untilDone('POST', '/api/imports/check'), said = [r.imported && `${r.imported} imported`, r.missing && `${r.missing} not found`, r.unknown && `${r.unknown} not checked: ${r.error}`].filter(Boolean);
     toast(said.join(', ') || 'Nothing to check', r.unknown > 0);
@@ -186,7 +187,7 @@ const actions = {
   reload: () => location.reload(),
   filter: b => { discs.view.filter = b.dataset.filter; discs.view.shown = 60; draw(); },
   'season-pick': b => { const f = b.closest('form'); $('input', f).value = b.dataset.ep; sets.view.next[sets.keyOf(f.dataset.series, f.dataset.n)] = +b.dataset.ep; draw(); },
-  'show-failed': () => { Object.assign(discs.view, { filter: 'failed', text: '', shown: 60 }); location.hash = '#/discs'; },
+  'show-failed': b => { Object.assign(discs.view, { filter: b.dataset.filter, text: '', shown: 60 }); location.hash = '#/discs'; },
   more: () => { discs.view.shown += 60; draw(); },
   'film-finish': async b => {
     if (b.dataset.ask && !await ask('Finish with missing discs?', b.dataset.ask, 'Finish movie')) return;

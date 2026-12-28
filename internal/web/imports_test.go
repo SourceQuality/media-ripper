@@ -113,3 +113,55 @@ func TestImportEndpoints(t *testing.T) {
 		t.Fatal("still there")
 	}
 }
+
+// A disc whose files the library has as good: a person keeps the library's,
+// or asks for something that is no longer there to choose.
+func TestLibraryEndpoints(t *testing.T) {
+	lib := t.TempDir()
+	radarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		file := map[string]any{"id": 3, "path": filepath.Join(lib, "film.mkv"), "size": 9}
+		var v any
+		switch r.URL.Path {
+		case "/api/v3/movie":
+			v = []any{map[string]any{"id": 7, "title": "Film", "tmdbId": 5, "path": lib}}
+		case "/api/v3/moviefile":
+			v = []any{file}
+		case "/api/v3/filesystem":
+			v = map[string]any{"files": []any{file}}
+		case "/api/v3/command":
+			v = []any{}
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+		}
+		_ = json.NewEncoder(w).Encode(v)
+	}))
+	t.Cleanup(radarr.Close)
+	var out string
+	st, do := testServer(t, func(cfg *config.Config) {
+		out = cfg.Output.Path
+		cfg.Arr.Radarr = config.ArrApp{Enabled: true, URL: radarr.URL, APIKey: "k", ImportMode: "move"}
+	})
+	staged := filepath.Join(out, "_incoming", "Film", "film.mkv")
+	_ = os.MkdirAll(filepath.Dir(staged), 0o755)
+	if err := os.WriteFile(staged, []byte("film"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AppendHistory(pipeline.Job{ID: "one", Stage: pipeline.StageDone, FinishedAt: time.Now(),
+		Identity: &metadata.Identity{Kind: metadata.KindMovie, Title: "Film", TMDBID: 5},
+		Outputs: []pipeline.Output{{Path: staged, Size: 4, Import: "not imported: Radarr already has Remux-1080p, 0.0 GB", Quality: "Remux-1080p",
+			Library: []pipeline.AppFile{{ID: 3, Path: filepath.Join(lib, "film.mkv"), Size: 9, Quality: "Remux-1080p"}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := do("POST", "/api/jobs/one/keep-library", ""); code != 200 || !strings.Contains(body, `"import": "library file kept"`) {
+		t.Fatalf("keep: %d %s", code, body)
+	}
+	if _, err := os.Stat(staged); !os.IsNotExist(err) {
+		t.Fatal("still there")
+	}
+	for _, path := range []string{"/api/jobs/one/keep-library", "/api/jobs/one/replace-library", "/api/jobs/none/keep-library"} {
+		if code, body := do("POST", path, ""); code != 400 {
+			t.Fatalf("%s: %d %s", path, code, body)
+		}
+	}
+}

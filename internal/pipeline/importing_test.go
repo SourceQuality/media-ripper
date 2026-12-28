@@ -342,7 +342,10 @@ func TestOverwriteSparesFileBeingImported(t *testing.T) {
 	app.waitStarted(t, 1)
 	first := e.m.Snapshot().Finishing[0].Outputs[0].Path
 	e.insert(t, "fp-b", "WRONG_MOVIE")
-	app.waitStarted(t, 2)
+	eventually(t, "the second disc at its import", func() bool {
+		f := e.m.Snapshot().Finishing
+		return len(f) == 2 && f[1].Stage == StageHandoff
+	})
 	second := e.m.Snapshot().Finishing[1].Outputs[0].Path
 	if first == second {
 		t.Fatalf("both discs' file is %s", first)
@@ -509,15 +512,15 @@ func TestImportGivenUpButFinished(t *testing.T) {
 	e.run(t)
 	e.insert(t, "fp-a", "WRONG_MOVIE")
 	j := e.waitHistory(t, titleIs("Wrong Movie"))
-	if !strings.HasPrefix(j.Outputs[0].Import, "not imported: radarr: still importing after ") || !stillImporting(j) || transientFailure(j) {
+	if !strings.HasPrefix(j.Outputs[0].Import, "not imported: radarr: still importing after ") || !stillImporting(j) || worthRetrying(j) {
 		t.Fatalf("import = %q", j.Outputs[0].Import)
 	}
 	ctx := context.Background()
-	if res, err := e.m.checkImports(ctx, stillImporting); err != nil || res != (ImportCheck{Missing: 1}) {
+	if res, err := e.m.checkImports(ctx, false); err != nil || res != (ImportCheck{Missing: 1}) {
 		t.Fatalf("too early: %+v, %v", res, err)
 	}
 	app.letGo()
-	if res, err := e.m.checkImports(ctx, stillImporting); err != nil || res != (ImportCheck{Imported: 1}) {
+	if res, err := e.m.checkImports(ctx, false); err != nil || res != (ImportCheck{Imported: 1}) {
 		t.Fatalf("res = %+v, %v", res, err)
 	}
 	got, _ := e.m.Record(j.ID)

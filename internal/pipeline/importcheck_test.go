@@ -346,7 +346,7 @@ func TestCheckImportsRadarrLostIt(t *testing.T) {
 	app.set(func() { app.commands[0].status = "orphaned" })
 	e.check(t, ImportCheck{Missing: 1})
 	got, _ := e.m.Record("film")
-	if got.Outputs[0].Import != "not imported: radarr: restarted during the import" || !transientFailure(got) || len(got.Warnings) != 1 {
+	if got.Outputs[0].Import != "not imported: radarr: restarted during the import" || !worthRetrying(got) || len(got.Warnings) != 1 {
 		t.Fatalf("%q %v", got.Outputs[0].Import, got.Warnings)
 	}
 	e.m.retryFailedImports(context.Background(), arr.Sonarr, map[string]int{}, time.Now().Add(24*time.Hour))

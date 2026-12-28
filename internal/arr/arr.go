@@ -4,6 +4,7 @@ package arr
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -162,6 +163,7 @@ type Season struct {
 
 // Episode is a Sonarr episode of a series in the library.
 type Episode struct {
+	ID      int
 	Season  int
 	Number  int
 	FileID  int // of its File, 0 without one
@@ -377,6 +379,7 @@ func (c *Client) episodes(ctx context.Context, q url.Values) ([]Episode, error) 
 		return nil, nil
 	}
 	var raw []struct {
+		ID            int    `json:"id"`
 		SeasonNumber  int    `json:"seasonNumber"`
 		EpisodeNumber int    `json:"episodeNumber"`
 		EpisodeFileID int    `json:"episodeFileId"`
@@ -393,7 +396,7 @@ func (c *Client) episodes(ctx context.Context, q url.Values) ([]Episode, error) 
 	}
 	out := make([]Episode, 0, len(raw))
 	for _, e := range raw {
-		ep := Episode{Season: e.SeasonNumber, Number: e.EpisodeNumber, FileID: e.EpisodeFileID, Title: e.Title, Runtime: time.Duration(e.Runtime) * time.Minute}
+		ep := Episode{ID: e.ID, Season: e.SeasonNumber, Number: e.EpisodeNumber, FileID: e.EpisodeFileID, Title: e.Title, Runtime: time.Duration(e.Runtime) * time.Minute}
 		for _, img := range e.Images {
 			if strings.EqualFold(img.CoverType, "screenshot") {
 				ep.Picture = img.RemoteURL
@@ -464,10 +467,18 @@ type ImportOptions struct {
 	// Files, when set, are the only files to import, by path as this machine
 	// sees them. Other files in the folder are another disc's.
 	Files []string
-	// Quality names the quality to record, e.g. "Bluray-1080p Remux". The
-	// app would otherwise guess from the file name, which carries no source
-	// ("HDTV-1080p" for a Blu-ray remux). Unknown names keep the guess.
-	Quality string
+	// Quality names the quality to judge the files by and to record, e.g.
+	// "Bluray-1080p Remux". The app would otherwise guess from the file name,
+	// which carries no source ("HDTV-1080p" for a Blu-ray remux). Unknown
+	// names keep the guess. Qualities are those of single files, by name.
+	Quality   string
+	Qualities map[string]string
+	// Item is the movie or series the files are of, by its id in the app; 0
+	// takes the one that the app finds by the file name.
+	Item int
+	// Replace are the library's files, by id and size, that a person gave up
+	// for the new ones. Any other file only goes for one of a better quality.
+	Replace map[int]int64
 }
 
 // ImportResult says what the app was given and why it left the rest.
@@ -475,11 +486,16 @@ type ImportResult struct {
 	Imported int                 // files sent to the app
 	Rejected map[string][]string // file name -> reasons
 	ItemID   int                 // the series or movie they were matched to
+	// Held are the files not sent because the library has one as good, by
+	// name, and Replaced what the library gave up for the ones sent.
+	Held     map[string]InPlace
+	Replaced map[string][]File
 }
 
 // Import has the app import the files under dir. It asks the app to
 // preview the folder (its manual import matching), then imports exactly
-// the matched files with a ManualImport command. The folder scan
+// the matched files with a ManualImport command, less those that the library
+// has as good a file for. The folder scan
 // (DownloadedEpisodesScan) was tried first and, on Sonarr 4, reported
 // "Failed to import" for files the preview matched cleanly, with no
 // reason logged at the default level.
@@ -489,13 +505,13 @@ type ImportResult struct {
 // import back while still reporting success. The caller checks what the
 // app kept (Holds) and tidies staging itself.
 func (c *Client) Import(ctx context.Context, dir string, opts ImportOptions) (ImportResult, error) {
-	res := ImportResult{Rejected: map[string][]string{}}
+	res := ImportResult{Rejected: map[string][]string{}, Held: map[string]InPlace{}, Replaced: map[string][]File{}}
 	var preview []map[string]any
 	q := url.Values{"folder": {c.RemotePath(filepath.ToSlash(dir))}, "filterExistingFiles": {"true"}}
 	if err := c.do(ctx, http.MethodGet, "/manualimport", q, nil, &preview); err != nil {
 		return res, err
 	}
-	quality, err := c.qualityByName(ctx, opts.Quality)
+	qualities, err := c.qualities(ctx)
 	if err != nil {
 		return res, err
 	}
@@ -503,59 +519,55 @@ func (c *Client) Import(ctx context.Context, dir string, opts ImportOptions) (Im
 	for _, f := range opts.Files {
 		ours[filepath.Base(f)] = true
 	}
-	var files []map[string]any
-	seen := 0
+	var list []*candidate
 	for _, p := range preview {
 		path, _ := p["path"].(string)
 		name := baseName(path)
 		if len(ours) > 0 && !ours[name] {
 			continue
 		}
-		seen++
-		if reasons := rejections(p); len(reasons) > 0 {
-			res.Rejected[name] = reasons
+		x, err := c.candidateOf(ctx, p, qualityByName(qualities, cmp.Or(opts.Qualities[name], opts.Quality)), opts.Item)
+		if err != nil && !errors.Is(err, errNoMovie) && !errors.Is(err, errNoEpisode) {
+			return res, err
+		}
+		if err != nil {
+			if res.Rejected[name] = rejections(p); len(res.Rejected[name]) == 0 {
+				res.Rejected[name] = []string{err.Error()}
+			}
 			continue
 		}
-		f := map[string]any{"path": path, "languages": p["languages"], "releaseGroup": p["releaseGroup"], "indexerFlags": p["indexerFlags"], "quality": p["quality"]}
-		if quality != nil {
-			f["quality"] = quality
+		if res.ItemID == 0 {
+			res.ItemID = x.item
 		}
-		if c.Kind == Sonarr {
-			series, _ := p["series"].(map[string]any)
-			var eps []any
-			if list, ok := p["episodes"].([]any); ok {
-				for _, e := range list {
-					if em, ok := e.(map[string]any); ok {
-						eps = append(eps, em["id"])
-					}
-				}
-			}
-			if series == nil || len(eps) == 0 {
-				res.Rejected[name] = []string{"no matching series episode"}
-				continue
-			}
-			f["seriesId"], f["episodeIds"], f["releaseType"] = series["id"], eps, p["releaseType"]
-			if res.ItemID == 0 {
-				res.ItemID = int(num(series["id"]))
-			}
-		} else {
-			movie, _ := p["movie"].(map[string]any)
-			if movie == nil {
-				res.Rejected[name] = []string{"no matching movie"}
-				continue
-			}
-			f["movieId"] = movie["id"]
-			if res.ItemID == 0 {
-				res.ItemID = int(num(movie["id"]))
-			}
+		list = append(list, x)
+	}
+	if err := c.judge(ctx, list); err != nil {
+		return res, err
+	}
+	var files []map[string]any
+	library := map[int][]File{}
+	for _, x := range list {
+		have, err := c.inPlace(ctx, x, library)
+		if err != nil {
+			return res, err
 		}
-		files = append(files, f)
+		switch x.place(have, qualities, opts.Replace) {
+		case refuse:
+			res.Rejected[x.name] = x.reasons
+		case hold:
+			res.Held[x.name] = InPlace{Quality: qualityName(x.file["quality"]), Files: have, Lacks: x.lacks(have)}
+		case take:
+			if len(have) > 0 {
+				res.Replaced[x.name] = have
+			}
+			files = append(files, x.file)
+		}
 	}
 	if len(files) == 0 {
-		if seen == 0 {
-			return res, fmt.Errorf("%s found no video files in %s", c.Kind, q.Get("folder"))
+		if len(res.Held) > 0 {
+			return res, nil
 		}
-		return res, fmt.Errorf("%s matched none of the files: %s", c.Kind, describeRejected(res.Rejected))
+		return res, c.noneError(q.Get("folder"), res)
 	}
 	cmd, err := c.runCommand(ctx, map[string]any{"name": "ManualImport", "files": files, "importMode": "copy"}, opts.Wait)
 	if err != nil {
@@ -585,9 +597,10 @@ func (c *Client) Holds(ctx context.Context, itemID int) (map[int64]bool, error) 
 
 // File is one file the app holds for a movie or series.
 type File struct {
-	ID   int
-	Path string // as the app sees it
-	Size int64
+	ID      int
+	Path    string // as the app sees it
+	Size    int64
+	Quality string // "" when the app does not say
 }
 
 // MovieFiles lists the files Radarr holds for a movie.
@@ -605,16 +618,17 @@ func (c *Client) Files(ctx context.Context, itemID int) ([]File, error) {
 		path, q = "/episodefile", url.Values{"seriesId": {strconv.Itoa(itemID)}}
 	}
 	var raw []struct {
-		ID   int    `json:"id"`
-		Path string `json:"path"`
-		Size int64  `json:"size"`
+		ID      int            `json:"id"`
+		Path    string         `json:"path"`
+		Size    int64          `json:"size"`
+		Quality map[string]any `json:"quality"`
 	}
 	if err := c.do(ctx, http.MethodGet, path, q, nil, &raw); err != nil {
 		return nil, err
 	}
 	out := make([]File, 0, len(raw))
 	for _, f := range raw {
-		out = append(out, File{ID: f.ID, Path: f.Path, Size: f.Size})
+		out = append(out, File{ID: f.ID, Path: f.Path, Size: f.Size, Quality: qualityName(f.Quality)})
 	}
 	return out, nil
 }
@@ -678,26 +692,31 @@ func (c *Client) ImportInto(ctx context.Context, folder string, movieID int, siz
 	if err := c.do(ctx, http.MethodGet, "/manualimport", q, nil, &preview); err != nil {
 		return res, err
 	}
-	quality, err := c.qualityByName(ctx, opts.Quality)
+	qualities, err := c.qualities(ctx)
 	if err != nil {
 		return res, err
 	}
-	var files []map[string]any
+	var list []*candidate
 	for _, p := range preview {
-		path, _ := p["path"].(string)
-		name := baseName(path)
 		if int64(num(p["size"])) != size {
 			continue
 		}
-		if reasons := rejections(p); len(reasons) > 0 {
-			res.Rejected[name] = reasons
+		x, err := c.candidateOf(ctx, p, qualityByName(qualities, opts.Quality), movieID)
+		if err != nil {
+			return res, err
+		}
+		list = append(list, x)
+	}
+	if err := c.judge(ctx, list); err != nil {
+		return res, err
+	}
+	var files []map[string]any
+	for _, x := range list {
+		if len(x.reasons) > 0 {
+			res.Rejected[x.name] = x.reasons
 			continue
 		}
-		f := map[string]any{"path": path, "movieId": movieID, "languages": p["languages"], "releaseGroup": p["releaseGroup"], "indexerFlags": p["indexerFlags"], "quality": p["quality"]}
-		if quality != nil {
-			f["quality"] = quality
-		}
-		files = append(files, f)
+		files = append(files, x.file)
 	}
 	if len(files) == 0 {
 		if len(res.Rejected) == 0 {
@@ -820,22 +839,24 @@ type appCommand struct {
 	Body json.RawMessage `json:"body"` // differs from command to command
 }
 
-// importing returns the files, as the app sees them, that it is importing by
-// this command or has queued.
-func (q appCommand) importing() map[string]bool {
+// commandFile is a file of an import: its path as the app sees it, and what
+// it is imported as.
+type commandFile struct {
+	Path     string `json:"path"`
+	MovieID  int    `json:"movieId"`
+	SeriesID int    `json:"seriesId"`
+}
+
+// importing returns the files that the app is importing by this command or
+// has queued.
+func (q appCommand) importing() []commandFile {
 	var body struct {
-		Files []struct {
-			Path string `json:"path"`
-		} `json:"files"`
+		Files []commandFile `json:"files"`
 	}
 	if st := strings.ToLower(q.Status); q.Name != "ManualImport" || st != "queued" && st != "started" || json.Unmarshal(q.Body, &body) != nil {
 		return nil
 	}
-	files := map[string]bool{}
-	for _, f := range body.Files {
-		files[f.Path] = true
-	}
-	return files
+	return body.Files
 }
 
 // commands lists what the app is working on, has queued or did lately.
@@ -854,17 +875,18 @@ func (c *Client) Importing(ctx context.Context) (map[string]bool, error) {
 	}
 	files := map[string]bool{}
 	for _, q := range list {
-		for f := range q.importing() {
-			files[f] = true
+		for _, f := range q.importing() {
+			files[f.Path] = true
 		}
 	}
 	return files, nil
 }
 
-// FollowImport waits for an import of any of these files that the app is
-// already working on, as after a restart of this program, and reports whether
-// there was one. How it ended shows in what the app holds then.
-func (c *Client) FollowImport(ctx context.Context, files []string, wait time.Duration) (bool, error) {
+// FollowImport waits for an import that the app is already working on, as
+// after a restart of this program, and reports whether there was one: of any
+// of these files or, when item is not 0, of other files of the same movie or
+// series. How it ended shows in what the app holds then.
+func (c *Client) FollowImport(ctx context.Context, files []string, item int, wait time.Duration) (bool, error) {
 	if len(files) == 0 {
 		return false, nil
 	}
@@ -875,9 +897,14 @@ func (c *Client) FollowImport(ctx context.Context, files []string, wait time.Dur
 	if err != nil {
 		return false, err
 	}
+	ours := map[string]bool{}
+	for _, f := range files {
+		ours[c.RemotePath(filepath.ToSlash(f))] = true
+	}
 	for _, q := range list {
-		has := q.importing()
-		if !slices.ContainsFunc(files, func(f string) bool { return has[c.RemotePath(filepath.ToSlash(f))] }) {
+		if !slices.ContainsFunc(q.importing(), func(f commandFile) bool {
+			return ours[f.Path] || item != 0 && item == cmp.Or(f.MovieID, f.SeriesID)
+		}) {
 			continue
 		}
 		_, err := c.follow(ctx, q.command, wait)
@@ -901,26 +928,6 @@ func short(d time.Duration) string {
 // baseName is the file name in a path as the app sees it.
 func baseName(path string) string {
 	return filepath.Base(filepath.FromSlash(strings.ReplaceAll(path, "\\", "/")))
-}
-
-// qualityByName returns the app's quality object for name, or nil to keep
-// the app's own guess when name is empty or unknown to this app.
-func (c *Client) qualityByName(ctx context.Context, name string) (map[string]any, error) {
-	if name == "" {
-		return nil, nil
-	}
-	var defs []struct {
-		Quality map[string]any `json:"quality"`
-	}
-	if err := c.do(ctx, http.MethodGet, "/qualitydefinition", nil, nil, &defs); err != nil {
-		return nil, err
-	}
-	for _, d := range defs {
-		if n, _ := d.Quality["name"].(string); strings.EqualFold(n, name) {
-			return map[string]any{"quality": d.Quality, "revision": map[string]any{"version": 1, "real": 0, "isRepack": false}}, nil
-		}
-	}
-	return nil, nil
 }
 
 func rejections(p map[string]any) []string {
