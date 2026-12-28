@@ -340,6 +340,54 @@ func (s *Store) History(limit int) ([]json.RawMessage, error) {
 	return out, nil
 }
 
+// UpdateHistory rewrites the newest record of each job for which change
+// returns a new one (nil leaves it), and returns their ids. The record keeps
+// its place in the history, and one that was removed does not come back.
+// change must not use the store.
+func (s *Store) UpdateHistory(change func(id string, newest json.RawMessage) any) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path := filepath.Join(s.dir, "history.jsonl")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	lines := strings.SplitAfter(string(data), "\n")
+	newest := map[string]int{}
+	for i, line := range lines {
+		var rec struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal([]byte(line), &rec) == nil && rec.ID != "" {
+			newest[rec.ID] = i
+		}
+	}
+	var changed []string
+	for id, i := range newest {
+		v := change(id, json.RawMessage(strings.TrimSpace(lines[i])))
+		if v == nil {
+			continue
+		}
+		rec, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		lines[i] = string(rec) + "\n"
+		changed = append(changed, id)
+	}
+	if len(changed) == 0 {
+		return nil, nil
+	}
+	if err := atomicWriteSynced(path, []byte(strings.Join(lines, ""))); err != nil {
+		return nil, err
+	}
+	sort.Strings(changed)
+	return changed, nil
+}
+
 // HistoryStamp changes whenever the history does, so a page can tell that it
 // has to read it again.
 func (s *Store) HistoryStamp() string {

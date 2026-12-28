@@ -1,5 +1,5 @@
 // Starts the page: routes, the loop that keeps it current, and the buttons.
-import { $, $$, esc, api, get, post, jobURL, morph, toast, ask, during, terminal, shareOf, heading } from './lib.js';
+import { $, $$, esc, api, get, post, untilDone, jobURL, morph, toast, ask, during, terminal, shareOf, heading, importing, plural, fmtBytes } from './lib.js';
 import * as now from './now.js';
 import * as discs from './discs.js';
 import * as sets from './sets.js';
@@ -154,9 +154,23 @@ const actions = {
   'retry-import': b => during(b, 'Importing…', async () => {
     const j = await post(jobURL(b.dataset.id, '/retry-import'));
     const left = (j.outputs || []).find(o => /^not /.test(o.import || ''));
-    toast(left ? 'Import failed: ' + left.import.replace(/^not (imported|placed): /, '') : 'Imported', !!left);
+    toast(j.running ? importing(j) : left ? 'Import failed: ' + left.import.replace(/^not (imported|placed): /, '') : 'Imported', !j.running && !!left);
     reload();
   }),
+  'check-imports': b => during(b, 'Checking…', async () => {
+    const r = await untilDone('POST', '/api/imports/check'), said = [r.imported && `${r.imported} imported`, r.missing && `${r.missing} not found`, r.unknown && `${r.unknown} not checked: ${r.error}`].filter(Boolean);
+    toast(said.join(', ') || 'Nothing to check', r.unknown > 0);
+    reload();
+  }),
+  'delete-staged': async b => {
+    const n = +b.dataset.files, size = fmtBytes(+b.dataset.bytes);
+    if (!await ask(`Delete ${plural(n, 'staged copy', 'staged copies')}?`, `Deletes files that Radarr and Sonarr already have${size ? ` and frees ${size}` : ''}. This cannot be undone.`, 'Delete', true)) return;
+    during(b, 'Deleting…', async () => {
+      const r = await untilDone('DELETE', '/api/imports/staged');
+      toast([r.files && `${plural(r.files, 'copy', 'copies')} deleted`, r.kept && `${r.kept} kept: ${r.error}`].filter(Boolean).join(', ') || 'Nothing to delete', r.kept > 0);
+      reload();
+    });
+  },
   redeliver: b => during(b, 'Starting…', async () => { await post(jobURL(b.dataset.id, '/retry-delivery')); toast('Copy started'); reload(); }),
   title: b => during(b, '', async () => openTitle(await get(jobURL(b.dataset.id)), reload)),
   forget: async b => {

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,12 +36,32 @@ type Client struct {
 	Cfg  config.ArrApp
 	HTTP *http.Client
 	// WriteTimeout bounds requests that change something (adding a title,
-	// starting an import), which a busy app can take minutes over. Reads
-	// keep HTTP's shorter timeout, so a dead app is noticed quickly.
+	// starting an import) or have the app read video files (previewing an
+	// import), which a busy app can take minutes over. Other reads keep
+	// HTTP's shorter timeout, so a dead app is noticed quickly.
 	WriteTimeout time.Duration
 	Logger       *slog.Logger
 	// Poll is how often a running command is re-checked (default 3s).
 	Poll time.Duration
+	// Patience is how long the app may be out of reach during an import,
+	// as while it restarts, before the import is given up (default 5m).
+	Patience time.Duration
+}
+
+// apiError is an answer other than a success.
+type apiError struct {
+	Status int
+	msg    string
+}
+
+func (e *apiError) Error() string { return e.msg }
+
+func statusOf(err error) int {
+	var a *apiError
+	if errors.As(err, &a) {
+		return a.Status
+	}
+	return 0
 }
 
 // New builds a client; nil when the app is not configured.
@@ -79,7 +100,8 @@ func (c *Client) send(ctx context.Context, method, path string, q url.Values, bo
 		req.Header.Set("Content-Type", "application/json")
 	}
 	client := c.HTTP
-	if method != http.MethodGet && c.WriteTimeout > client.Timeout && client.Timeout > 0 {
+	// Previewing an import has the app open every file in the folder.
+	if (method != http.MethodGet || path == "/manualimport") && c.WriteTimeout > client.Timeout && client.Timeout > 0 {
 		slow := *client
 		slow.Timeout = c.WriteTimeout
 		client = &slow
@@ -93,14 +115,14 @@ func (c *Client) send(ctx context.Context, method, path string, q url.Values, bo
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, fmt.Errorf("%s: invalid api key", c.Kind)
+		return nil, &apiError{resp.StatusCode, fmt.Sprintf("%s: invalid api key", c.Kind)}
 	}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	msg := strings.TrimSpace(string(data))
 	if len(msg) > 300 {
 		msg = msg[:300]
 	}
-	return nil, fmt.Errorf("%s: %s %s: http %d: %s", c.Kind, method, path, resp.StatusCode, msg)
+	return nil, &apiError{resp.StatusCode, fmt.Sprintf("%s: %s %s: http %d: %s", c.Kind, method, path, resp.StatusCode, msg)}
 }
 
 func (c *Client) do(ctx context.Context, method, path string, q url.Values, body any, out any) error {
@@ -142,6 +164,7 @@ type Season struct {
 type Episode struct {
 	Season  int
 	Number  int
+	FileID  int // of its File, 0 without one
 	Title   string
 	Runtime time.Duration
 	// Picture is the address of its official picture. Only Season has it.
@@ -356,6 +379,7 @@ func (c *Client) episodes(ctx context.Context, q url.Values) ([]Episode, error) 
 	var raw []struct {
 		SeasonNumber  int    `json:"seasonNumber"`
 		EpisodeNumber int    `json:"episodeNumber"`
+		EpisodeFileID int    `json:"episodeFileId"`
 		Title         string `json:"title"`
 		Runtime       int    `json:"runtime"`
 		Images        []struct {
@@ -369,7 +393,7 @@ func (c *Client) episodes(ctx context.Context, q url.Values) ([]Episode, error) 
 	}
 	out := make([]Episode, 0, len(raw))
 	for _, e := range raw {
-		ep := Episode{Season: e.SeasonNumber, Number: e.EpisodeNumber, Title: e.Title, Runtime: time.Duration(e.Runtime) * time.Minute}
+		ep := Episode{Season: e.SeasonNumber, Number: e.EpisodeNumber, FileID: e.EpisodeFileID, Title: e.Title, Runtime: time.Duration(e.Runtime) * time.Minute}
 		for _, img := range e.Images {
 			if strings.EqualFold(img.CoverType, "screenshot") {
 				ep.Picture = img.RemoteURL
@@ -433,8 +457,13 @@ func (c *Client) LocalPath(remote string) string {
 
 // ImportOptions tunes Import.
 type ImportOptions struct {
-	// Wait bounds how long the import command may run.
+	// Wait bounds how long the app may work on the import, not counting the
+	// time it waits its turn (default 10m). An import that takes longer ends
+	// with ErrStillRunning.
 	Wait time.Duration
+	// Files, when set, are the only files to import, by path as this machine
+	// sees them. Other files in the folder are another disc's.
+	Files []string
 	// Quality names the quality to record, e.g. "Bluray-1080p Remux". The
 	// app would otherwise guess from the file name, which carries no source
 	// ("HDTV-1080p" for a Blu-ray remux). Unknown names keep the guess.
@@ -448,7 +477,7 @@ type ImportResult struct {
 	ItemID   int                 // the series or movie they were matched to
 }
 
-// Import has the app import every file under dir. It asks the app to
+// Import has the app import the files under dir. It asks the app to
 // preview the folder (its manual import matching), then imports exactly
 // the matched files with a ManualImport command. The folder scan
 // (DownloadedEpisodesScan) was tried first and, on Sonarr 4, reported
@@ -470,10 +499,19 @@ func (c *Client) Import(ctx context.Context, dir string, opts ImportOptions) (Im
 	if err != nil {
 		return res, err
 	}
+	ours := map[string]bool{}
+	for _, f := range opts.Files {
+		ours[filepath.Base(f)] = true
+	}
 	var files []map[string]any
+	seen := 0
 	for _, p := range preview {
 		path, _ := p["path"].(string)
-		name := filepath.Base(filepath.FromSlash(strings.ReplaceAll(path, "\\", "/")))
+		name := baseName(path)
+		if len(ours) > 0 && !ours[name] {
+			continue
+		}
+		seen++
 		if reasons := rejections(p); len(reasons) > 0 {
 			res.Rejected[name] = reasons
 			continue
@@ -514,7 +552,7 @@ func (c *Client) Import(ctx context.Context, dir string, opts ImportOptions) (Im
 		files = append(files, f)
 	}
 	if len(files) == 0 {
-		if len(preview) == 0 {
+		if seen == 0 {
 			return res, fmt.Errorf("%s found no video files in %s", c.Kind, q.Get("folder"))
 		}
 		return res, fmt.Errorf("%s matched none of the files: %s", c.Kind, describeRejected(res.Rejected))
@@ -534,14 +572,8 @@ func (c *Client) Import(ctx context.Context, dir string, opts ImportOptions) (Im
 // which is how an import is confirmed: a ManualImport can report success
 // for files it then failed to take.
 func (c *Client) Holds(ctx context.Context, itemID int) (map[int64]bool, error) {
-	path, q := "/moviefile", url.Values{"movieId": {strconv.Itoa(itemID)}}
-	if c.Kind == Sonarr {
-		path, q = "/episodefile", url.Values{"seriesId": {strconv.Itoa(itemID)}}
-	}
-	var files []struct {
-		Size int64 `json:"size"`
-	}
-	if err := c.do(ctx, http.MethodGet, path, q, nil, &files); err != nil {
+	files, err := c.Files(ctx, itemID)
+	if err != nil {
 		return nil, err
 	}
 	out := make(map[int64]bool, len(files))
@@ -551,7 +583,7 @@ func (c *Client) Holds(ctx context.Context, itemID int) (map[int64]bool, error) 
 	return out, nil
 }
 
-// File is one file the app holds for a movie.
+// File is one file the app holds for a movie or series.
 type File struct {
 	ID   int
 	Path string // as the app sees it
@@ -563,12 +595,21 @@ func (c *Client) MovieFiles(ctx context.Context, movieID int) ([]File, error) {
 	if c.Kind != Radarr {
 		return nil, errors.New("movies need Radarr")
 	}
+	return c.Files(ctx, movieID)
+}
+
+// Files lists the files the app holds for a movie or series.
+func (c *Client) Files(ctx context.Context, itemID int) ([]File, error) {
+	path, q := "/moviefile", url.Values{"movieId": {strconv.Itoa(itemID)}}
+	if c.Kind == Sonarr {
+		path, q = "/episodefile", url.Values{"seriesId": {strconv.Itoa(itemID)}}
+	}
 	var raw []struct {
 		ID   int    `json:"id"`
 		Path string `json:"path"`
 		Size int64  `json:"size"`
 	}
-	if err := c.do(ctx, http.MethodGet, "/moviefile", url.Values{"movieId": {strconv.Itoa(movieID)}}, nil, &raw); err != nil {
+	if err := c.do(ctx, http.MethodGet, path, q, nil, &raw); err != nil {
 		return nil, err
 	}
 	out := make([]File, 0, len(raw))
@@ -644,7 +685,7 @@ func (c *Client) ImportInto(ctx context.Context, folder string, movieID int, siz
 	var files []map[string]any
 	for _, p := range preview {
 		path, _ := p["path"].(string)
-		name := filepath.Base(filepath.FromSlash(strings.ReplaceAll(path, "\\", "/")))
+		name := baseName(path)
 		if int64(num(p["size"])) != size {
 			continue
 		}
@@ -682,39 +723,184 @@ type command struct {
 	Message string `json:"message"`
 }
 
+// ErrStillRunning ends the wait for an import that takes longer than
+// ImportOptions.Wait. The app goes on with it, so it may well succeed.
+var ErrStillRunning = errors.New("still importing")
+
+// queueWait bounds how long an import may wait for the app to start on it.
+// It copies one import at a time, so a queue of large ones takes hours.
+const queueWait = 24 * time.Hour
+
 // runCommand posts a command and waits for it to finish.
 func (c *Client) runCommand(ctx context.Context, body map[string]any, wait time.Duration) (command, error) {
 	var cmd command
 	if err := c.do(ctx, http.MethodPost, "/command", nil, body, &cmd); err != nil {
 		return cmd, err
 	}
+	return c.follow(ctx, cmd, wait)
+}
+
+// follow waits for a command to finish. The app reports no progress on a
+// copy, only that it is at work, so wait is counted from when it started.
+func (c *Client) follow(ctx context.Context, cmd command, wait time.Duration) (command, error) {
 	if wait <= 0 {
 		wait = 10 * time.Minute
 	}
-	poll := c.Poll
+	poll, patience := c.Poll, c.Patience
 	if poll <= 0 {
 		poll = 3 * time.Second
 	}
-	deadline := time.Now().Add(wait)
+	if patience <= 0 {
+		patience = 5 * time.Minute
+	}
+	posted := time.Now()
+	started, answered, looked := posted, posted, time.Time{}
+	queued, listed, gone := true, false, 0
 	for {
 		switch strings.ToLower(cmd.Status) {
 		case "completed":
 			return cmd, nil
 		case "failed", "aborted", "cancelled":
-			return cmd, fmt.Errorf("%s: %v command %s: %s", c.Kind, body["name"], cmd.Status, cmd.Message)
-		}
-		if time.Now().After(deadline) {
-			return cmd, fmt.Errorf("%s: %v did not finish within %s", c.Kind, body["name"], wait)
+			return cmd, fmt.Errorf("%s: import %s: %s", c.Kind, cmd.Status, cmd.Message)
+		case "orphaned": // what a restarted app calls the work it lost
+			return cmd, fmt.Errorf("%s: restarted during the import", c.Kind)
+		case "queued":
+			if time.Since(posted) > queueWait {
+				return cmd, fmt.Errorf("%s: %w after %s", c.Kind, ErrStillRunning, short(queueWait))
+			}
+			// One that a person takes off the app's queue is still called
+			// queued when asked for by its id. Only the list tells.
+			if time.Since(looked) >= 20*poll {
+				looked = time.Now()
+				if list, err := c.commands(ctx); err == nil {
+					if slices.ContainsFunc(list, func(q appCommand) bool { return q.ID == cmd.ID }) {
+						listed, gone = true, 0
+					} else if gone++; listed && gone > 1 {
+						return cmd, fmt.Errorf("%s: import was cancelled", c.Kind)
+					}
+				}
+			}
+		default:
+			if queued {
+				queued, started = false, time.Now()
+			}
+			if time.Since(started) > wait {
+				return cmd, fmt.Errorf("%s: %w after %s", c.Kind, ErrStillRunning, short(wait))
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return cmd, ctx.Err()
 		case <-time.After(poll):
 		}
-		if err := c.do(ctx, http.MethodGet, "/command/"+strconv.Itoa(cmd.ID), nil, nil, &cmd); err != nil {
+		var now command
+		err := c.do(ctx, http.MethodGet, "/command/"+strconv.Itoa(cmd.ID), nil, nil, &now)
+		switch status := statusOf(err); {
+		case err == nil && now.ID == cmd.ID:
+			cmd, answered = now, time.Now()
+		case ctx.Err() != nil:
+			return cmd, ctx.Err()
+		case status == http.StatusUnauthorized:
+			return cmd, err
+		case time.Since(answered) <= patience: // restarting, or a proxy in front of it says so
+		case status == http.StatusNotFound: // it lost the command
+			return cmd, fmt.Errorf("%s: restarted during the import", c.Kind)
+		case err == nil: // an empty answer, as from a proxy with nothing behind it
+			return cmd, fmt.Errorf("%s: GET /command: no answer (timeout)", c.Kind)
+		default:
 			return cmd, err
 		}
 	}
+}
+
+// appCommand is a command in the app's list.
+type appCommand struct {
+	command
+	Name string          `json:"name"`
+	Body json.RawMessage `json:"body"` // differs from command to command
+}
+
+// importing returns the files, as the app sees them, that it is importing by
+// this command or has queued.
+func (q appCommand) importing() map[string]bool {
+	var body struct {
+		Files []struct {
+			Path string `json:"path"`
+		} `json:"files"`
+	}
+	if st := strings.ToLower(q.Status); q.Name != "ManualImport" || st != "queued" && st != "started" || json.Unmarshal(q.Body, &body) != nil {
+		return nil
+	}
+	files := map[string]bool{}
+	for _, f := range body.Files {
+		files[f.Path] = true
+	}
+	return files
+}
+
+// commands lists what the app is working on, has queued or did lately.
+func (c *Client) commands(ctx context.Context) ([]appCommand, error) {
+	var list []appCommand
+	err := c.do(ctx, http.MethodGet, "/command", nil, nil, &list)
+	return list, err
+}
+
+// Importing returns the files that the app is importing or has queued, as it
+// sees them (RemotePath).
+func (c *Client) Importing(ctx context.Context) (map[string]bool, error) {
+	list, err := c.commands(ctx)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]bool{}
+	for _, q := range list {
+		for f := range q.importing() {
+			files[f] = true
+		}
+	}
+	return files, nil
+}
+
+// FollowImport waits for an import of any of these files that the app is
+// already working on, as after a restart of this program, and reports whether
+// there was one. How it ended shows in what the app holds then.
+func (c *Client) FollowImport(ctx context.Context, files []string, wait time.Duration) (bool, error) {
+	if len(files) == 0 {
+		return false, nil
+	}
+	list, err := c.commands(ctx)
+	if statusOf(err) == http.StatusNotFound {
+		return false, nil // whatever answers has no such list
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, q := range list {
+		has := q.importing()
+		if !slices.ContainsFunc(files, func(f string) bool { return has[c.RemotePath(filepath.ToSlash(f))] }) {
+			continue
+		}
+		_, err := c.follow(ctx, q.command, wait)
+		if errors.Is(err, ErrStillRunning) || ctx.Err() != nil {
+			return true, err
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// short writes a time to the minute: "5h23m", "24h".
+func short(d time.Duration) string {
+	d = d.Round(time.Minute)
+	if d%time.Hour == 0 {
+		return fmt.Sprintf("%dh", d/time.Hour)
+	}
+	return strings.TrimSuffix(d.String(), "0s")
+}
+
+// baseName is the file name in a path as the app sees it.
+func baseName(path string) string {
+	return filepath.Base(filepath.FromSlash(strings.ReplaceAll(path, "\\", "/")))
 }
 
 // qualityByName returns the app's quality object for name, or nil to keep

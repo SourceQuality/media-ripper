@@ -211,6 +211,7 @@ arr:
   #              Review section (files stay in staging until you approve)
   #   verified:  only discs TheDiscDB verified
   import_policy: confident
+  # Large files get more time by themselves: their size at 5 MB/s on top.
   import_timeout: 10m
 
 # Your own list of discs in a Google Sheet, shown on the Checklist page next to

@@ -130,6 +130,10 @@ type Job struct {
 	PendingTitle string `json:"pending_title,omitempty"`
 	// Part: the disc holds one part of a film that spans several.
 	Part *DiscPart `json:"part,omitempty"`
+	// Renumbered: its episodes got other numbers after an import that failed.
+	// Sonarr may have some of the files under the old ones, so a file of the
+	// same size does not say that it has the episode.
+	Renumbered bool `json:"renumbered,omitempty"`
 
 	cancel func()
 	// titleChange is that correction; titleFixed is set once the titles are
@@ -161,6 +165,8 @@ type Job struct {
 	// maxEjectTries times.
 	ejectPending bool
 	ejectTries   int
+	// counted: countDisc has run, before the job went on without its drive.
+	counted bool
 	// copyWaiting: a title is waiting for another job's copy to finish.
 	copyWaiting bool
 	// view is the title being ripped, for the live picture.
@@ -359,7 +365,7 @@ func (j *Job) Snapshot() Job {
 		StartedAt: j.StartedAt, FinishedAt: j.FinishedAt, Elapsed: j.Elapsed, DryRun: j.DryRun, Contribute: j.Contribute, Manual: j.Manual, Labelled: j.Labelled,
 		Identity: j.Identity, Selection: j.Selection, Error: j.Error, Current: j.Current, Total: j.Total, Ejected: j.Ejected, Catalog: j.Catalog, CatalogDisc: j.CatalogDisc, Backup: j.Backup,
 		CatalogMatched: j.CatalogMatched, CatalogCompared: j.CatalogCompared, ContentHash: j.ContentHash, HashMatched: j.HashMatched,
-		PendingTitle: j.PendingTitle, Part: j.Part,
+		PendingTitle: j.PendingTitle, Part: j.Part, Renumbered: j.Renumbered,
 	}
 	c.Warnings = append([]string(nil), j.Warnings...)
 	c.Activities = append([]Activity(nil), j.Activities...)

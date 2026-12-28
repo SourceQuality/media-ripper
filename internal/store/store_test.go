@@ -218,3 +218,47 @@ func TestNameSeries(t *testing.T) {
 		t.Fatalf("series: %v", got)
 	}
 }
+
+func TestUpdateHistory(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := s.UpdateHistory(func(string, json.RawMessage) any { return 1 }); err != nil || ids != nil {
+		t.Fatalf("no history yet: %v %v", ids, err)
+	}
+	file := filepath.Join(dir, "history.jsonl")
+	old := `{"id":"a","n":1}` + "\n" + `{"id":"b","n":1}` + "\nnot json\n" + `{"id":"a","n":2}` + "\n" + `{"id":"c","n":1}`
+	if err := os.WriteFile(file, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := s.UpdateHistory(func(string, json.RawMessage) any { return nil }); err != nil || len(ids) != 0 {
+		t.Fatalf("nothing to change: %v %v", ids, err)
+	}
+	if data, _ := os.ReadFile(file); string(data) != old {
+		t.Fatalf("changed: %s", data)
+	}
+	ids, err := s.UpdateHistory(func(id string, newest json.RawMessage) any {
+		if id == "b" {
+			return nil
+		}
+		if id == "a" && string(newest) != `{"id":"a","n":2}` {
+			t.Errorf("not the newest: %s", newest)
+		}
+		return map[string]any{"id": id, "n": 3}
+	})
+	if err != nil || strings.Join(ids, ",") != "a,c" {
+		t.Fatalf("ids = %v, %v", ids, err)
+	}
+	want := `{"id":"a","n":1}` + "\n" + `{"id":"b","n":1}` + "\nnot json\n" + `{"id":"a","n":3}` + "\n" + `{"id":"c","n":3}` + "\n"
+	if data, _ := os.ReadFile(file); string(data) != want {
+		t.Fatalf("history = %s", data)
+	}
+	if err := s.AppendHistory(map[string]any{"id": "d"}); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := s.History(0); len(h) != 4 || string(h[0]) != `{"id":"d"}` {
+		t.Fatalf("after an append: %s", h)
+	}
+}

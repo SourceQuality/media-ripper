@@ -1,6 +1,6 @@
 // The front page: what to do next, a player for each drive, the picture of
 // what is being ripped, and what just finished.
-import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, verification, verified, filmName, canRetitle, disc, canInstall, updateState } from './lib.js';
+import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, importing, fileState, verification, verified, filmName, canRetitle, disc, canInstall, updateState } from './lib.js';
 import { display, player, ring, seg, clock, mini } from './display.js';
 import { screenHTML } from './pictures.js';
 
@@ -19,7 +19,7 @@ export const stageText = j => {
     case 'ripping': return act(j, 'backup') ? 'Backing up disc' : n > 1 ? `Ripping ${unit} ${Math.max(1, j.current || 1)} of ${n}` : isMovie(j) ? 'Ripping movie' : 'Ripping';
     case 'postprocessing': return joins(j) ? 'Joining discs' : 'Processing';
     case 'delivering': return queued(j) ? 'Waiting to copy' : 'Copying to library';
-    case 'handoff': return `Importing to ${isTV(j) ? 'Sonarr' : 'Radarr'}`;
+    case 'handoff': return importing(j);
     case 'labelling': return 'Waiting for labels';
   }
   return cap(j.message || j.stage);
@@ -55,6 +55,9 @@ export const readyAt = j => {
 
 // ---- what needs a person ----
 
+// Radarr or Sonarr may have finished an import that was given up here.
+export const checkButton = '<button data-do="check-imports">Check imports</button>';
+
 // needs lists what only a person can do. Films waiting for a disc are asked
 // for at the drive instead.
 export const needs = s => {
@@ -69,17 +72,19 @@ export const needs = s => {
   for (const f of s.status.film_sets.filter(f => f.error && !f.joining)) add('f' + f.id, `Joining failed: ${filmName(f)}`, `${cap(f.error)}. Ripped discs are kept.`, `<button class="you" data-do="film-finish" data-id="${esc(f.id)}">Retry</button><a class="btn" href="#/sets">Show discs</a>`);
   // More than a few of one kind take one line, or they push everything else
   // off the page. s.all has a disc being worked on again only as it runs.
-  const failed = (kind, what, more) => {
+  const failed = (kind, what, more, action = '') => {
     const jobs = s.all.filter(j => failure(j) === kind);
     if (jobs.length <= 3) return jobs;
-    add(kind, `${jobs.length} ${what} failed`, more, '<button class="you" data-do="show-failed">Show</button>');
+    add(kind, `${jobs.length} ${what} failed`, more, '<button class="you" data-do="show-failed">Show</button>' + action);
     return [];
   };
   for (const j of failed('copy', 'copies', 'Rips kept. Discs not needed.')) add('d' + j.id, `Copy failed: ${heading(j)}`, [j.error && cap(j.error) + '.', 'Rip kept. Disc not needed.'].filter(Boolean).join(' '), `<button class="you" data-do="redeliver" data-id="${esc(j.id)}">Retry copy</button><a class="btn" href="${link(j)}">Details</a>`);
-  for (const j of failed('import', 'imports', 'Files are in the staging folder.')) {
+  for (const j of failed('import', 'imports', 'Files are in the staging folder.', checkButton)) {
     const why = (j.outputs || []).map(o => o.import || '').find(x => /^not /.test(x)) || '';
     add('i' + j.id, `Import failed: ${heading(j)}`, cap(why.replace(/^not (imported|placed): /, '')), `<button class="you" data-do="retry-import" data-id="${esc(j.id)}">Retry import</button><a class="btn" href="${link(j)}">Details</a>`);
   }
+  const staged = s.status.staged;
+  if (staged?.files) add('staged', `${plural(staged.files, 'staged copy', 'staged copies')} left over`, `Already imported.${staged.bytes ? ` ${fmtBytes(staged.bytes)} in the staging folder.` : ''}`, `<button data-do="delete-staged" data-files="${staged.files}" data-bytes="${staged.bytes}">Delete</button>`);
   const st = s.status.storage;
   if (st && st.state && st.state !== 'ok') {
     add('storage', st.state === 'slow' ? 'Library folder slow' : 'Library folder unavailable', `${st.path}${st.error ? ': ' + st.error : ''}. ${st.state === 'slow' ? 'Copying may take longer.' : 'Copying is paused.'}`);
@@ -104,8 +109,7 @@ const titleLines = j => {
     const o = outs[p.title.id], live = acts[`copy:${item}`] || acts[`remux:${item}`] || acts[`rip:${item}`];
     let cls = 'dim', state = 'Waiting', bar = '';
     if (o) {
-      const bad = /^not /.test(o.import || '');
-      cls = bad ? 'care' : ''; state = bad ? cap(o.import) : o.import === 'imported' ? 'Imported' : 'Copied';
+      state = fileState(j, o); cls = /^Not /.test(state) ? 'care' : '';
     } else if (live) {
       cls = ''; state = [live.percent >= 0 ? `${verbs[live.kind]} ${Math.floor(live.percent)}%` : verbs[live.kind], live.kind === 'rip' ? '' : fmtSpeed(live.speed)].filter(Boolean).join(', ');
       if (live.percent >= 0) bar = meter(live.percent);
