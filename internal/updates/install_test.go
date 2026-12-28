@@ -3,6 +3,7 @@ package updates
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -344,6 +345,24 @@ func TestOnlyShownWithoutARestart(t *testing.T) {
 	if g.downloads.Load() != 0 {
 		t.Fatal("downloaded")
 	}
+}
+
+func TestSettingsThatWouldNotStart(t *testing.T) {
+	quickly(t)
+	g, d := github(t, "v1.1.0"), testDir(t)
+	w := watch(t, g, d, "v1.0.0")
+	var port atomic.Bool
+	w.Ready = func() error {
+		if !port.Load() {
+			return errors.New("listen :80: permission denied")
+		}
+		return nil
+	}
+	w.start(t)
+	w.waitStatus(t, "the reason", func(s *Status) bool { return s != nil && strings.Contains(s.Error, "permission denied") })
+	w.stays(t, "it would not start")
+	port.Store(true)
+	w.waitRestart(t)
 }
 
 func TestSharedDirectoryIsNotUsed(t *testing.T) {

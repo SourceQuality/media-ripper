@@ -178,13 +178,20 @@ func newLogger(cfg *config.Config) *slog.Logger {
 	return slog.New(h)
 }
 
-func build(cfgPath string, updated bool) (*config.Config, *pipeline.Manager, *store.Store, *slog.Logger, error) {
-	path := findConfig(cfgPath)
-	cfg, err := config.Load(path)
-	unknown := err
+// loadConfig reads the config file. unknown is about settings that a newer
+// version saved there, which are left out.
+func loadConfig(path string) (cfg *config.Config, unknown, err error) {
+	cfg, err = config.Load(path)
 	if err != nil && updatesDir().NewerRan(version) {
+		unknown = err
 		cfg, err = config.LoadNewer(path)
 	}
+	return cfg, unknown, err
+}
+
+func build(cfgPath string, updated bool) (*config.Config, *pipeline.Manager, *store.Store, *slog.Logger, error) {
+	path := findConfig(cfgPath)
+	cfg, unknown, err := loadConfig(path)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -216,27 +223,33 @@ func runDaemon(cfgPath string, self updates.Process) error {
 
 	var restarting atomic.Bool
 	webDown := make(chan struct{})
+	restart := func() {
+		restarting.Store(true)
+		stop()
+		time.AfterFunc(restartLimit, func() {
+			log.Error("still stopping; restarting anyway")
+			updatesDir().Stopped(version)
+			log.Error("restart", "err", self.Restart())
+			os.Exit(1)
+		})
+	}
+	ready := func() error { return canStart(m.Config().Path, cfg) }
 	watcher := &updates.Watcher{Current: version, Logger: log, Dir: updatesDir(), Busy: m.Busy,
 		Settings: func() updates.Settings {
 			u := m.Config().Updates
 			return updates.Settings{Check: u.Check, Auto: u.Auto, Repo: u.Repo, Token: u.Token}
 		},
-		Tell: func(n updates.Notice) { m.TellUpdate(version, n) },
-		Restart: func() {
-			restarting.Store(true)
-			stop()
-			time.AfterFunc(restartLimit, func() {
-				log.Error("still stopping; restarting anyway")
-				log.Error("restart", "err", self.Restart())
-				os.Exit(1)
-			})
-		}}
+		Tell:    func(n updates.Notice) { m.TellUpdate(version, n) },
+		Ready:   ready,
+		Restart: restart}
 	go watcher.Run(ctx)
 
 	if !cfg.Web.Enabled {
 		close(webDown)
 	} else {
-		srv := &web.Server{Manager: m, Store: st, Version: version, Logger: log, Updates: watcher}
+		srv := &web.Server{Manager: m, Store: st, Version: version, Logger: log, Updates: watcher,
+			Restart:  func() { log.Info("restarting"); restart() },
+			CanStart: ready}
 		hs := &http.Server{Addr: cfg.Web.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		ln, err := net.Listen("tcp", cfg.Web.Listen)
 		if err != nil {
@@ -293,15 +306,49 @@ func runDaemon(cfgPath string, self updates.Process) error {
 	log.Info("media-ripper started", "version", version, "output", cfg.Output.Path, "drives", cfg.Drives)
 	err = m.Run(ctx)
 	if errors.Is(err, context.Canceled) {
+		updatesDir().Stopped(version)
 		if restarting.Load() {
 			<-webDown
 			return errRestart
 		}
-		updatesDir().Stopped(version)
 		log.Info("stopped")
 		return nil
 	}
 	return err
+}
+
+// canStart says why the daemon would not start with the settings saved at
+// path. running are the ones it runs with. Without this, a restart from the
+// web UI could take the web UI away.
+func canStart(path string, running *config.Config) error {
+	next, _, err := loadConfig(path)
+	if err != nil {
+		return err
+	}
+	if _, err := store.Open(next.StateDir()); err != nil {
+		return fmt.Errorf("workspace: %w", err)
+	}
+	if !next.Web.Enabled {
+		return nil
+	}
+	if next.Web.TLS != "off" {
+		if _, err := webCertificate(next); err != nil {
+			return fmt.Errorf("certificate: %w", err)
+		}
+	}
+	// The port in use now is free again by then.
+	_, port, err := net.SplitHostPort(next.Web.Listen)
+	if err != nil {
+		return err
+	}
+	if _, now, _ := net.SplitHostPort(running.Web.Listen); running.Web.Enabled && now == port {
+		return nil
+	}
+	ln, err := net.Listen("tcp", next.Web.Listen)
+	if err != nil {
+		return err
+	}
+	return ln.Close()
 }
 
 func checkTools(cfg *config.Config, log *slog.Logger) error {

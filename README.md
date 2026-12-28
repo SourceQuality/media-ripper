@@ -350,9 +350,10 @@ The web UI on port 8080 has three pages:
   discs with what is ripped (see above).
 - **Settings** opens on the setup check and edits every key in the config
   file. Save validates, writes the file and applies the change to the running
-  daemon. Settings that need a restart are marked, and keys set through `MR_*`
-  environment variables are read-only. Saving rewrites the file without
-  comments, so keep `config.example.yaml` as the reference.
+  daemon. Settings that need a restart are marked, and a **Restart** button
+  appears. Keys set through `MR_*` environment variables are read-only. Saving
+  rewrites the file without comments, so keep `config.example.yaml` as the
+  reference.
 
 **Seeing what a title is.** During a review, each title has four stills from
 the ripped file and a Play button, which works for DVDs, Blu-rays and 4K alike (4K
@@ -377,7 +378,9 @@ the episode the next disc of a season starts with, and `/api/series/reset`
 starts the season over. `/api/jobs/{id}/live` is the picture of a running rip
 as a JPEG (204 when there is none), `/api/jobs/{id}/titles/{n}/thumb` and
 `/preview?start=60` a still and a video of a title. `POST /api/update/check`
-looks for a new release and `POST /api/update/install` installs it.
+looks for a new release and `POST /api/update/install` installs it. `POST /api/restart` restarts the
+app. While a disc or a file is being worked on it only does so with
+`{"now":true}`, or `{"wait":true}` to wait until that is done.
 
 State lives in `workspace/state/`: `history.jsonl`, `discs.json` (ripped
 fingerprints), `series.json` (next episode per season), `filmsets.json`

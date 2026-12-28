@@ -42,7 +42,7 @@ const chrome = () => {
   const n = s.status ? now.needs(s).length : 0;
   $('#needs-count').hidden = !n; $('#needs-count').textContent = n;
   $('#unsaved').hidden = !settings.dirty();
-  if (s.status) settings.showUpdate(s.status);
+  if (s.status) settings.show(s.status);
   // The drives page shows the drives themselves.
   const strip = $('#strip');
   strip.hidden = !s.status?.drives.length || page.name === 'now';
@@ -65,8 +65,8 @@ const refresh = async force => {
   try {
     const st = await get('/api/status?lean=1');
     s.status = st;
-    version ||= st.version;
-    if (version !== st.version && !editing()) { location.reload(); return; }
+    started ||= st.started;
+    if (started !== st.started && !editing()) { location.reload(); return; }
     s.jobs = [...st.drives.map(d => d.job), ...(st.finishing || [])].filter(j => j && !terminal(j.stage));
     // The saved history is read again when a disc ends or a person acts.
     const key = JSON.stringify([st.drives.map(d => [d.job?.id, terminal(d.job?.stage || '') && d.job.stage]), (st.finishing || []).map(j => j.id), st.reviews, st.film_sets.map(f => [f.id, f.updated_at])]);
@@ -81,7 +81,8 @@ const refresh = async force => {
     if (page.name === 'checklist' && (force || Date.now() - listAt > 60000)) loadList().catch(e => { s.checklistError = e.message; draw(); });
     misses = 0; $('#offline').hidden = true;
   } catch (e) {
-    if (++misses > 1) { $('#offline').textContent = `${e.message} Reconnecting…`; $('#offline').hidden = false; }
+    if (++misses > 1 && s.status?.restart?.url && !editing()) { location.href = s.status.restart.url + location.hash; return; }
+    if (misses > 1) { $('#offline').textContent = `${e.message} Reconnecting…`; $('#offline').hidden = false; }
   }
   running = false;
   draw(); chrome();
@@ -90,8 +91,8 @@ const refresh = async force => {
   timer = setTimeout(refresh, document.hidden ? 10000 : 2000);
 };
 const reload = () => refresh(true);
-// After an update the page is loaded again, but not under a person's hands.
-let version = '';
+// After a restart the page is loaded again, but not under a person's hands.
+let started = '';
 const editing = () => settings.dirty() || (page.name === 'discs' && page.id) || !!$('dialog[open], main :is(input, textarea, select, video):focus');
 const loadList = async fresh => {
   listAt = Date.now();

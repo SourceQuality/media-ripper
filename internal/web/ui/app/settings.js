@@ -1,6 +1,6 @@
 // Every setting, in plain groups, with search. The form stays in memory
 // while other pages are open, so unsaved changes are not lost.
-import { $, $$, esc, api, get, post, toast, ask, during, plural, cap, canInstall, updateState } from './lib.js';
+import { $, $$, esc, api, get, post, toast, ask, during, dialog, plural, cap, canInstall, updateState } from './lib.js';
 
 const S = (key, label, type, more = {}) => ({ key, label, type, ...more });
 const app = (kind, name) => [
@@ -206,7 +206,8 @@ const build = () => {
         : s.groups.map((g, i) => `<div class="panel" data-group><h2>${esc(g.title || s.title)}</h2><div class="fields">${g.fields.map(field).join('')}</div></div>`).join('')}
       <p class="soft" data-none hidden>Advanced settings only</p></section>`).join('')}
       <p class="panel quiet" data-nohit hidden>No matches</p>
-      <div class="savebar" hidden><span class="grow" role="status"></span><button type="button" data-undo>Discard changes</button><button type="submit" class="primary">Save</button></div></form></div>`;
+      <div class="savebar" hidden><span class="grow" role="status"></span><button type="button" data-undo>Discard changes</button><button type="submit" class="primary">Save</button></div>
+      <div class="savebar" data-restart hidden><span class="grow" role="status"></span><button type="button">Cancel</button><button type="button" class="primary">Restart</button></div></form></div>`;
   for (const f of FIELDS.filter(f => f.type === 'secret')) $('#' + fid(f.key), root)?.setAttribute('aria-labelledby', fid(f.key) + '-name');
   baseline = JSON.stringify(collect());
   wire(); invite(); arrange();
@@ -239,6 +240,7 @@ const bar = () => {
   const n = changes();
   $('.savebar', root).hidden = !n;
   if (n) $('.savebar [role=status]', root).textContent = plural(n, 'unsaved change');
+  showRestart();
   tell();
 };
 
@@ -273,14 +275,42 @@ const invite = () => {
 const load = async () => { state = await get('/api/config'); cleared = new Set(); };
 const rebuild = async parent => { const at = root?.parentNode || parent; const old = root; build(); if (at) old ? old.replaceWith(root) : at.append(root); tell(); };
 
-// showUpdate keeps the version row current; none is what to say without an update.
+// What the server said last.
 let status = {};
-export const showUpdate = (s, none) => {
-  status = s;
-  const row = root && $('[data-update]', root), u = s.update;
-  if (!row) return;
+export const show = s => { status = s; if (root) { showUpdate(); showRestart(); } };
+
+// showRestart offers the restart that some of the saved settings need.
+const showRestart = () => {
+  const box = $('[data-restart]', root), r = status.restart, waiting = r?.state === 'waiting', [cancel, go] = $$('button', box);
+  box.hidden = !(r || state.restart_required.length) || changes() > 0;
+  $('[role=status]', box).textContent = !r ? 'Restart required' : waiting ? `Restart waiting: ${r.busy}` : r.state === 'failed' ? `Restart failed: ${r.error}` : 'Restarting…';
+  cancel.hidden = !waiting;
+  go.hidden = r?.state === 'restarting';
+  if (!('busy' in go.dataset)) go.textContent = waiting ? 'Restart now' : 'Restart';
+};
+const after = { 'rip in progress': 'It resumes after the restart. The current title starts over.', 'disc in drive': 'The disc is read again after the restart.' };
+const whenBusy = busy => new Promise(done => {
+  const d = dialog(`<h2>Restart now?</h2><p>${esc(cap(busy))}. ${after[busy] || ''}</p>
+    <div class="actions end"><button data-close>Cancel</button><button data-pick="wait">Restart when idle</button><button class="primary" data-pick="now">Restart now</button></div>`, 'ask');
+  let pick = null;
+  $$('[data-pick]', d).forEach(b => b.onclick = () => { pick = { [b.dataset.pick]: true }; d.close(); });
+  d.addEventListener('close', () => done(pick));
+});
+const restart = async () => {
+  let r = await post('/api/restart', { now: status.restart?.state === 'waiting' });
+  if (r.state === 'busy') {
+    const pick = await whenBusy(r.busy);
+    if (!pick) return;
+    r = await post('/api/restart', pick);
+  }
+  status.restart = r;
+};
+
+// showUpdate keeps the version row current; none is what to say without an update.
+const showUpdate = none => {
+  const row = $('[data-update]', root), u = status.update;
   const [version, state] = $$('span', row), install = $$('button', row)[1];
-  version.textContent = s.version || '';
+  version.textContent = status.version || '';
   install.hidden = !canInstall(u);
   if (u || none || state.dataset.tag) state.textContent = u ? [`${u.tag} available`, updateState(u)].filter(Boolean).join('. ') : none || '';
   state.className = u?.error ? 'small bad' : 'small'; state.dataset.tag = u?.tag || '';
@@ -335,9 +365,13 @@ const wire = () => {
     b.disabled = false;
   };
   const [look, install] = $$('[data-update] button', root);
-  look.onclick = () => during(look, 'Checking…', async () => { status.update = await post('/api/update/check'); showUpdate(status, 'Up to date'); });
-  install.onclick = () => during(install, '', async () => { status.update = await post('/api/update/install'); showUpdate(status); });
-  showUpdate(status);
+  look.onclick = () => during(look, 'Checking…', async () => { status.update = await post('/api/update/check'); showUpdate('Up to date'); });
+  install.onclick = () => during(install, '', async () => { status.update = await post('/api/update/install'); showUpdate(); });
+  showUpdate();
+  const [cancel, go] = $$('[data-restart] button', root);
+  go.onclick = async () => { await during(go, '', restart); showRestart(); };
+  cancel.onclick = async () => { await during(cancel, '', async () => { status.restart = await api('DELETE', '/api/restart'); }); showRestart(); };
+  showRestart();
   const pw = n => $(`[data-pw="${n}"]`, root);
   pw('save').onclick = () => during(pw('save'), 'Changing…', async () => {
     await post('/api/auth/password', { current: pw('old').value, password: pw('new').value });

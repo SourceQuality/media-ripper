@@ -36,9 +36,14 @@ type Server struct {
 	Updates *updates.Watcher
 	// TLS describes the HTTPS certificate in use (nil when off).
 	TLS *TLSInfo
+	// Restart starts the app again. Nil: that is not possible.
+	Restart func()
+	// CanStart says why the app would not start with the saved settings.
+	CanStart func() error
 
 	mu              sync.Mutex
 	restartRequired []string
+	restarting      restartState
 	auth            authState
 }
 
@@ -73,6 +78,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/setup-check", s.setupCheck)
 	mux.HandleFunc("POST /api/update/check", s.checkUpdate)
 	mux.HandleFunc("POST /api/update/install", s.installUpdate)
+	mux.HandleFunc("POST /api/restart", s.restart)
+	mux.HandleFunc("DELETE /api/restart", s.cancelRestart)
 	mux.HandleFunc("POST /api/arr/{app}/test", s.testApp)
 	mux.HandleFunc("GET /api/checklist", s.checklist)
 	mux.HandleFunc("POST /api/checklist/test", s.testChecklist)
@@ -118,7 +125,8 @@ func (s *Server) Handler() http.Handler {
 // everything that changes something, and downloads.
 func (s *Server) count(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, ".zip")) && !strings.HasPrefix(r.URL.Path, "/api/update/") {
+		restarts := r.URL.Path == "/api/restart" || strings.HasPrefix(r.URL.Path, "/api/update/")
+		if !restarts && (r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, ".zip")) {
 			defer s.Manager.Begin()()
 		}
 		h.ServeHTTP(w, r)
@@ -186,6 +194,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"storage":          snap.Storage,
 		"makemkv_key":      s.Manager.BetaKey(),
 		"update":           s.Updates.Status(),
+		"restart":          s.restartView(r),
 	})
 }
 

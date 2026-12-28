@@ -79,6 +79,8 @@ type Watcher struct {
 	Dir Dir
 	// Busy says what a restart would interrupt, "" for nothing.
 	Busy func() string
+	// Ready says why the app would not start again, nil when it would.
+	Ready func() error
 	// Restart ends this process and starts the installed version. Nil means
 	// that updates are only shown.
 	Restart func()
@@ -307,6 +309,12 @@ func (w *Watcher) fail(r *Release, err error) {
 // install switches to a downloaded build and restarts. It reports whether
 // that is happening.
 func (w *Watcher) install(r *Release, b Build) bool {
+	if w.Ready != nil {
+		if err := w.Ready(); err != nil {
+			w.fail(r, err)
+			return false
+		}
+	}
 	if err := w.Dir.use(b, w.Current); err != nil {
 		w.fail(r, err)
 		return false
