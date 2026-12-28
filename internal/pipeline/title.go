@@ -304,6 +304,9 @@ func (m *Manager) titleProblem(s Job) error {
 		if len(mainOutputs(s.Outputs)) == 0 {
 			return errors.New("no files were copied")
 		}
+		if slices.ContainsFunc(s.Outputs, func(o Output) bool { return o.Import == libraryKept }) {
+			return errors.New("rip was deleted, library file kept")
+		}
 	case StageFailed, StageCancelled, StageSkipped:
 		return fmt.Errorf("nothing to change, disc was %s", s.Stage)
 	}
@@ -702,7 +705,13 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 		return Job{}, "", err
 	}
 	job.logf("title changed to %s manually", editLabel(e))
-	job.set(func(j *Job) { j.Renumbered = j.Renumbered || renumbered(s, *j) })
+	job.set(func(j *Job) {
+		j.Renumbered = j.Renumbered || renumbered(s, *j)
+		for i := range j.Outputs { // of the earlier title
+			o := &j.Outputs[i]
+			o.Library, o.Lacks, o.Quality, o.Replace = nil, nil, "", false
+		}
+	})
 	out := job.Snapshot()
 	if out.Fingerprint != "" {
 		m.endPause(workDir(m.Config(), &out), nil)
@@ -737,7 +746,7 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 	}
 	m.refreshRecent(out)
 	rt.notifier.Send(context.WithoutCancel(ctx), m.doneEvent(job))
-	if importFailed(out) {
+	if importFailed(out) && !onlyHeld(out) {
 		return out, "", fmt.Errorf("changed to %s, import failed: %s", editLabel(e), strings.Join(out.Warnings, "; "))
 	}
 	return out, importedMessage(out, e), nil
@@ -823,6 +832,16 @@ func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit, pl
 	if target.ID == old.ID {
 		return Job{}, "", errors.New("title is unchanged")
 	}
+	turn, err := m.titleTurn(ctx, client.Kind, target.ID)
+	if err != nil {
+		return Job{}, "", err
+	}
+	defer turn()
+	if f, err := client.MovieFiles(ctx, target.ID); err != nil {
+		return Job{}, "", err
+	} else if len(f) > 0 {
+		return leave(fmt.Sprintf("%s already has a file in Radarr", target.Title))
+	}
 	if err := client.Remove(ctx, old.ID); err != nil {
 		return Job{}, "", err
 	}
@@ -853,7 +872,7 @@ func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit, pl
 	record(fmt.Sprintf("moving to %s was interrupted. File is in %s", target.Title, old.Path))
 	planned()
 	defer m.importing(job)()
-	_, err = client.ImportInto(ctx, old.Path, target.ID, out.Size, arr.ImportOptions{Wait: importWait(rt, []Output{out}), Quality: importQuality(arr.Radarr, s)})
+	_, err = client.ImportInto(ctx, old.Path, target.ID, out.Size, arr.ImportOptions{Wait: importWait(rt, []Output{out}), Quality: importQuality(arr.Radarr, s, out)})
 	// Radarr may still do it, and would take the file twice if the old movie
 	// was added back now.
 	if ctx.Err() != nil {

@@ -1,6 +1,6 @@
 // One disc: what it is, what came of it, and everything a person can do
 // about it, from checking its titles to adding it to TheDiscDB.
-import { $, $$, esc, get, post, api, jobURL, heading, outcome, verification, terminal, isMovie, isTV, picksOf, outputsOf, pickCode, pickName, importFailed, importing, fileState, canRetitle, waitingPart, shareOf, filmName, listWords, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, pad, toast, ask, during } from './lib.js';
+import { $, $$, esc, get, post, api, jobURL, heading, outcome, verification, terminal, isMovie, isTV, picksOf, outputsOf, pickCode, pickName, importFailed, failure, held, kept, contested, chooseText, importing, fileState, canRetitle, waitingPart, shareOf, filmName, listWords, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, pad, toast, ask, during } from './lib.js';
 import { identityHTML, readIdentity, wireIdentity, runtimeOf, fits, nameOfIdentity } from './identity.js';
 import { stageText, nameOf, readyAt } from './now.js';
 import { clearButton } from './discs.js';
@@ -96,7 +96,9 @@ const wireReview = (form, j, refresh) => {
     during(go, 'Importing…', async () => {
       const r = await post(`/api/reviews/${encodeURIComponent(j.id)}/approve`, { ...id, episodes });
       const warn = r.warnings || [];
+      const main = (r.outputs || []).filter(o => !o.extra);
       if (r.running) toast(terminal(r.stage) ? importing(r) : stageText(r));
+      else if (main.length && main.every(held)) toast(cap(main[0].import), true);
       else toast(warn.length ? 'Imported with warnings: ' + warn.join('; ') : waitingPart(r) ? `Saved as disc ${r.part.number} of ${r.part.total}. Insert the next disc.` : 'Imported', warn.length > 0);
       refresh();
     });
@@ -265,7 +267,7 @@ export const load = async id => {
 
 // The titles whose files can still be reached, to look at and to play.
 const picturesOf = j => {
-  const outs = outputsOf(j), list = picksOf(j).filter(p => outs[p.title.id] && outs[p.title.id].import !== 'imported');
+  const outs = outputsOf(j), list = picksOf(j).filter(p => outs[p.title.id] && outs[p.title.id].import !== 'imported' && !kept(outs[p.title.id]));
   return list.length ? `<section data-key="pictures" data-play-root><h2>Preview</h2><ul class="title-list seen">${list.map(p => { const id = p.title.id, dur = outs[id].duration || p.title.duration; return `<li data-key="pic-${id}" data-keep data-title="${id}" data-dur="${secs(dur)}"><div class="name"><strong>${esc([pickCode(p, isMovie(j)), pickName(p, j)].filter((x, i, a) => x && a.indexOf(x) === i).join(' '))}</strong><span class="small soft">${esc(fmtDur(dur))}</span></div><div class="does">${playButton(id)}</div><div class="pics">${stillsHTML(j, id, dur, [1, 2, 3, 4])}</div><div data-player></div></li>`; }).join('')}</ul></section>` : '';
 };
 
@@ -279,7 +281,8 @@ export const render = (d, s) => {
   const state = live ? `${o.text}${j.ejected ? '' : `, ${name}`}${pct > 0 && pct < 100 ? `, ${Math.floor(pct)}%` : ''}${at ? `, done at ${clock(at).text}` : ''}` : o.text;
   const actions = [
     j.retry_delivery || (j.stage === 'failed' && s.history.some(h => h.id === j.id && h.retry_delivery)) ? `<button class="you" data-do="redeliver" data-id="${esc(j.id)}">Retry copy</button>` : '',
-    importFailed(j) ? `<button class="you" data-do="retry-import" data-id="${esc(j.id)}">Retry import</button>` : '',
+    j.stage === 'done' && contested(j).length ? `<button class="you" data-do="library" data-id="${esc(j.id)}">${chooseText(j)}</button>` : '',
+    importFailed(j) && failure(j) !== 'library' ? `<button class="you" data-do="retry-import" data-id="${esc(j.id)}">Retry import</button>` : '',
     canRetitle(j) ? `<button data-do="title" data-id="${esc(j.id)}">Change title</button>` : '',
     j.stage === 'done' && !j.contribute && j.fingerprint ? `<button data-do="forget" data-fp="${esc(j.fingerprint)}">Allow re-rip</button>` : '',
     j.part ? '<a class="btn" href="#/sets">Show all discs</a>' : '',

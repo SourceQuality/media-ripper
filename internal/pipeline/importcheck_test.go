@@ -22,6 +22,10 @@ func write(t *testing.T, path string, size int) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if filepath.Ext(path) == ".mkv" && size >= 21 {
+		cutMKV(t, path, size, size) // a whole one
+		return
+	}
 	if err := os.WriteFile(path, make([]byte, size), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +350,7 @@ func TestCheckImportsRadarrLostIt(t *testing.T) {
 	app.set(func() { app.commands[0].status = "orphaned" })
 	e.check(t, ImportCheck{Missing: 1})
 	got, _ := e.m.Record("film")
-	if got.Outputs[0].Import != "not imported: radarr: restarted during the import" || !transientFailure(got) || len(got.Warnings) != 1 {
+	if got.Outputs[0].Import != "not imported: radarr: restarted during the import" || !worthRetrying(got) || len(got.Warnings) != 1 {
 		t.Fatalf("%q %v", got.Outputs[0].Import, got.Warnings)
 	}
 	e.m.retryFailedImports(context.Background(), arr.Sonarr, map[string]int{}, time.Now().Add(24*time.Hour))

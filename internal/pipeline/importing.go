@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sourcequality/media-ripper/internal/arr"
@@ -65,6 +66,35 @@ func (m *Manager) claim(id string) (release func(), err error) {
 		defer m.mu.Unlock()
 		delete(m.claimed, id)
 	}, nil
+}
+
+// titleTurn waits until no other disc is imported as the same movie or series.
+func (m *Manager) titleTurn(ctx context.Context, kind arr.Kind, item int) (done func(), err error) {
+	key := fmt.Sprintf("%s|%d", kind, item)
+	for {
+		m.mu.Lock()
+		before := m.turns[key]
+		if before == nil {
+			mine := make(chan struct{})
+			if m.turns == nil {
+				m.turns = map[string]chan struct{}{}
+			}
+			m.turns[key] = mine
+			m.mu.Unlock()
+			return func() {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				delete(m.turns, key)
+				close(mine)
+			}, nil
+		}
+		m.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-before:
+		}
+	}
 }
 
 // beingWorkedOn reports whether a finished disc is claimed, or on its way
@@ -238,7 +268,8 @@ func (r *runner) keepLast(job *Job) {
 }
 
 // samePath reports whether a file as the app lists it is the very file that
-// this machine knows as local: a library made of the staging folder.
+// this machine knows as local: a library made of the staging folder. An app on
+// Windows may spell it in another case.
 func samePath(client *arr.Client, remote, local string) bool {
-	return filepath.Clean(client.LocalPath(remote)) == filepath.Clean(local) || remote == client.RemotePath(filepath.ToSlash(local))
+	return strings.EqualFold(filepath.Clean(client.LocalPath(remote)), filepath.Clean(local)) || strings.EqualFold(remote, client.RemotePath(filepath.ToSlash(local)))
 }

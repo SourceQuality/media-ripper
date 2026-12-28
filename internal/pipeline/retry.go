@@ -32,27 +32,22 @@ var errNotFailed = errors.New("nothing to import for this disc")
 // RetryImport runs the Radarr/Sonarr import of a finished job again, for
 // files that a failed or interrupted import left in staging.
 func (m *Manager) RetryImport(ctx context.Context, id string) (Job, error) {
-	return m.retryImport(ctx, id, true)
+	return m.retryImport(ctx, id, true, nil)
 }
 
 // retryImport runs a finished disc's import again. A failure is announced
 // only when announce is set: background retries stay quiet until they work.
-func (m *Manager) retryImport(ctx context.Context, id string, announce bool) (Job, error) {
+// prepare changes the disc before the import.
+func (m *Manager) retryImport(ctx context.Context, id string, announce bool, prepare func(*Job) error) (Job, error) {
 	release, err := m.claim(id)
 	if err != nil {
 		return Job{}, err
 	}
 	defer release()
 	rt := m.rt.Load()
-	job := m.recentJob(id)
-	if job == nil {
-		snap, ok := m.Record(id)
-		if !ok {
-			return Job{}, errors.New("disc not found")
-		}
-		job = new(Job)
-		*job = snap
-		job.mu = &sync.Mutex{}
+	job, err := m.finishedJob(id)
+	if err != nil {
+		return Job{}, err
 	}
 	s := job.Snapshot()
 	if !importFailed(s) {
@@ -63,10 +58,15 @@ func (m *Manager) retryImport(ctx context.Context, id string, announce bool) (Jo
 		return Job{}, errors.New("Radarr/Sonarr is not configured")
 	}
 	for _, o := range s.Outputs {
-		if o.Import != "imported" {
+		if !o.settled() {
 			if _, err := os.Stat(o.Path); err != nil {
 				return Job{}, fmt.Errorf("%s is no longer in staging", o.Path)
 			}
+		}
+	}
+	if prepare != nil {
+		if err := prepare(job); err != nil {
+			return Job{}, err
 		}
 	}
 	job.set(func(j *Job) {
@@ -91,7 +91,7 @@ func (m *Manager) retryImport(ctx context.Context, id string, announce bool) (Jo
 		return s, nil
 	}
 	ev := m.event(job, "done")
-	ev.Elapsed, ev.Error, ev.ImportFailed = s.Elapsed, strings.Join(s.Warnings, "; "), importFailed(s)
+	ev.Elapsed, ev.Error, ev.ImportFailed, ev.InLibrary = s.Elapsed, strings.Join(s.Warnings, "; "), importFailed(s), onlyHeld(s)
 	for _, o := range s.Outputs {
 		ev.Outputs = append(ev.Outputs, o.Path)
 	}
@@ -153,14 +153,14 @@ func (m *Manager) retryFailedImports(ctx context.Context, kind arr.Kind, tried m
 	for _, id := range order {
 		j := latest[id]
 		n := tried[id]
-		if ctx.Err() != nil || !importFailed(j) || m.importer(j) != kind || !transientFailure(j) || n >= len(importRetryAfter) || now.Sub(j.FinishedAt) < importRetryAfter[n] {
+		if ctx.Err() != nil || !importFailed(j) || m.importer(j) != kind || !worthRetrying(j) || n >= len(importRetryAfter) || now.Sub(j.FinishedAt) < importRetryAfter[n] {
 			continue
 		}
 		if live := m.liveJob(id); live != nil && !live.Snapshot().Stage.Terminal() {
 			continue
 		}
 		tried[id] = n + 1
-		r, err := m.retryImport(ctx, id, false)
+		r, err := m.retryImport(ctx, id, false, nil)
 		switch {
 		case errors.Is(err, errImporting), errors.Is(err, errNotFailed): // someone was quicker
 		case err != nil:
@@ -173,13 +173,20 @@ func (m *Manager) retryFailedImports(ctx context.Context, kind arr.Kind, tried m
 	}
 }
 
-// transientFailure reports whether a job's failed imports all failed for a
-// passing reason.
-func transientFailure(j Job) bool {
+// misjudged reports whether an import failed as Radarr and Sonarr judged the
+// file by a quality guessed from its name (v0.25 and earlier). Tried again it
+// goes in, or is held with the library's file to choose from.
+func misjudged(o Output) bool {
+	return strings.Contains(o.Import, "upgrade for existing") && len(o.Library) == 0
+}
+
+// worthRetrying reports whether a job's failed imports, less those that wait
+// for a person, all failed for a reason that is over or passes.
+func worthRetrying(j Job) bool {
 	any := false
 	for _, o := range j.Outputs {
-		if strings.HasPrefix(o.Import, "not imported") {
-			if !transientImport(o.Import) {
+		if strings.HasPrefix(o.Import, "not imported") && !o.held() {
+			if !transientImport(o.Import) && !misjudged(o) {
 				return false
 			}
 			any = true
@@ -240,6 +247,19 @@ func (m *Manager) jobOf(s Job) *Job {
 	*job = s
 	job.mu, job.rt = &sync.Mutex{}, m.rt.Load()
 	return job
+}
+
+// finishedJob is a finished disc to work on again: the one still in memory, or
+// else one made of its record.
+func (m *Manager) finishedJob(id string) (*Job, error) {
+	if job := m.recentJob(id); job != nil {
+		return job, nil
+	}
+	s, ok := m.Record(id)
+	if !ok {
+		return nil, errors.New("disc not found")
+	}
+	return m.jobOf(s), nil
 }
 
 // recentJob is the live job with this id, if it is still in memory.

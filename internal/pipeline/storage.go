@@ -45,7 +45,7 @@ type storageMonitor struct {
 	// downSince is when probes started failing; alerted, that a notice went out.
 	downSince time.Time
 	alerted   bool
-	// hanging counts the looks at the library that a web page gave up on.
+	// hanging counts the looks at the library that were given up on.
 	hanging atomic.Int32
 }
 
@@ -55,17 +55,34 @@ func (s *storageMonitor) get() StorageStatus {
 	return s.status
 }
 
-// libraryWait is how long a web page waits for a look at the library.
-var libraryWait = 2 * time.Second
+// libraryWait is how long a web page waits for a look at the library, and
+// libraryCheckWait how long an import or a check does: disks may have to spin
+// up first.
+var (
+	libraryWait      = 2 * time.Second
+	libraryCheckWait = 30 * time.Second
+	libraryPoll      = 50 * time.Millisecond
+)
 
 // lookAtLibrary runs a look at files in the library for the web UI and
 // reports whether it ended. On a network share that is down it only ends when
 // the share is back: the page does without what it would find, and no other
 // look is begun before that.
 func (m *Manager) lookAtLibrary(look func()) bool {
-	hanging := &m.storage.hanging
-	if hanging.Load() > 0 {
-		return false
+	return m.storage.hanging.Load() == 0 && m.lookWithin(libraryWait, look)
+}
+
+// lookWithin is lookAtLibrary with another limit, within which it also waits
+// for an earlier look that hangs. What look sets must not be used when it did
+// not end, as it may still do so.
+func (m *Manager) lookWithin(limit time.Duration, look func()) bool {
+	hanging, end := &m.storage.hanging, time.After(limit)
+	for hanging.Load() > 0 {
+		select {
+		case <-end:
+			return false
+		case <-time.After(libraryPoll):
+		}
 	}
 	done := make(chan struct{})
 	go func() {
@@ -75,7 +92,7 @@ func (m *Manager) lookAtLibrary(look func()) bool {
 	select {
 	case <-done:
 		return true
-	case <-time.After(libraryWait):
+	case <-end:
 		hanging.Add(1)
 		go func() {
 			<-done

@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,6 +50,9 @@ func fakeRadarr(t *testing.T, root string, pathPrefix string) (*httptest.Server,
 		case r.URL.Path == "/api/v3/movie" && r.Method == http.MethodPost:
 			inLibrary = true
 			_, _ = w.Write([]byte(`{"id":1,"tmdbId":603,"title":"The Matrix","path":"` + root + `/The Matrix (1999)"}`))
+		case r.URL.Path == "/api/v3/manualimport" && r.Method == http.MethodPost:
+			files, _ := io.ReadAll(r.Body)
+			_, _ = w.Write(files) // nothing against any of them
 		case r.URL.Path == "/api/v3/manualimport":
 			p := r.URL.Query().Get("folder")
 			if !strings.HasPrefix(p, pathPrefix) {
@@ -63,6 +67,8 @@ func fakeRadarr(t *testing.T, root string, pathPrefix string) (*httptest.Server,
 			_ = json.NewEncoder(w).Encode(items)
 		case r.URL.Path == "/api/v3/qualitydefinition":
 			_, _ = w.Write([]byte(`[{"quality":{"id":30,"name":"Remux-1080p"}}]`))
+		case r.URL.Path == "/api/v3/filesystem":
+			folderFor(w, r)
 		case r.URL.Path == "/api/v3/moviefile":
 			_ = json.NewEncoder(w).Encode(heldFiles(filepath.Join(root, "The Matrix (1999)")))
 		case r.URL.Path == "/api/v3/command" && r.Method == http.MethodPost:
@@ -271,11 +277,16 @@ func fakeSonarr(t *testing.T, root string, o sonarrOpts) *httptest.Server {
 				return
 			}
 			_, _ = w.Write([]byte(`[{"id":101,"seasonNumber":1,"episodeNumber":1,"title":"Pilot"},{"id":102,"seasonNumber":1,"episodeNumber":2,"title":"Two"}]`))
+		case r.URL.Path == "/api/v3/filesystem":
+			folderFor(w, r)
 		case r.URL.Path == "/api/v3/episodefile":
 			if r.URL.Query().Get("seriesId") != "7" {
 				t.Errorf("episodefile query = %v", r.URL.Query())
 			}
 			_ = json.NewEncoder(w).Encode(heldFiles(filepath.Join(root, "Friends (1994)")))
+		case r.URL.Path == "/api/v3/manualimport" && r.Method == http.MethodPost:
+			files, _ := io.ReadAll(r.Body)
+			_, _ = w.Write(files) // nothing against any of them
 		case r.URL.Path == "/api/v3/manualimport":
 			var items []map[string]any
 			_ = filepath.Walk(r.URL.Query().Get("folder"), func(f string, info os.FileInfo, err error) error {

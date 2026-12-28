@@ -329,9 +329,8 @@ func TestDriveThatComesLater(t *testing.T) {
 		d := e.m.Snapshot().Drives
 		return len(d) == 1 && d[0].LastError != ""
 	})
-	if why := e.m.Busy(); why != "" {
-		t.Fatalf("busy with %q", why)
-	}
+	// Not at once: the start looks for kept rips to deliver.
+	eventually(t, "idle", func() bool { return e.m.Busy() == "" })
 	there.Store(true)
 	e.drv.insert("fp-matrix", "THE_MATRIX")
 	if j := e.waitDone(t); j.Stage != StageDone {

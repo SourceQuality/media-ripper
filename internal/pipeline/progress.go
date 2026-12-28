@@ -72,6 +72,10 @@ func progressLines(s Job) ([]string, string) {
 		}
 		var state string
 		switch o, ok := outs[p.Title.ID]; {
+		case ok && o.Import == libraryKept:
+			state = "✅ " + label + " · " + o.Import
+		case ok && o.Import == "imported" && len(o.Library) > 0:
+			state = "✅ " + label + " · imported, replaced " + describeLibrary(o.Library)
 		case ok && o.Import != "" && o.Import != "imported":
 			state = "⚠️ " + label + " · " + o.Import
 		case ok && o.Import == "imported":

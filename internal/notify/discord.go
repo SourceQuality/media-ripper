@@ -519,7 +519,7 @@ func components(ev Event) []any {
 		row = []any{button(3, "Import", "mr:approve:"+ev.JobID), button(4, "Discard", "mr:discard:"+ev.JobID)}
 		title()
 	case ev.Type == "done" && ev.JobID != "":
-		if ev.ImportFailed {
+		if ev.ImportFailed && !ev.InLibrary {
 			row = []any{button(1, "Retry import", "mr:retry:"+ev.JobID)}
 		}
 		title()
