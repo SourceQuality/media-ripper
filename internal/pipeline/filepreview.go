@@ -1,0 +1,246 @@
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Once a title is ripped, its still and its preview are made from the file.
+// That needs no disc and no drive, and works for DVDs, 4K and lone clips
+// too. Every read runs at the lowest priority: another disc may be ripping.
+
+const (
+	// maxPlaying is how many files are converted for a browser at a time.
+	maxPlaying = 2
+	// playWait is how long a preview waits for one of the others to end:
+	// a jump to another place starts the new one before the old one stops.
+	playWait = 5 * time.Second
+)
+
+// lowPriority puts a started command, with all it starts, behind anything
+// else that wants the processor or the disks.
+func lowPriority(cmd *exec.Cmd) {
+	const whoGroup, classIdle = 2, 3 << 13 // of ioprio_set(2)
+	pid := cmd.Process.Pid
+	_ = syscall.Setpriority(syscall.PRIO_PGRP, pid, 19)
+	_, _, _ = syscall.Syscall(syscall.SYS_IOPRIO_SET, whoGroup, uintptr(pid), classIdle)
+}
+
+// review returns a job held for a person, as it was saved.
+func (m *Manager) review(id string) (Job, bool) {
+	raw, ok := m.deps.Store.Review(id)
+	var j Job
+	return j, ok && json.Unmarshal(raw, &j) == nil
+}
+
+// rippedFile finds what a title of a disc was ripped to. held says the
+// disc waits for a person to check its titles.
+func (m *Manager) rippedFile(id string, titleID int) (o Output, uhd, held bool, err error) {
+	j, held := m.review(id)
+	if !held {
+		var ok bool
+		if j, ok = m.Record(id); !ok {
+			return o, false, false, errors.New("no such disc")
+		}
+	}
+	for _, out := range j.Outputs {
+		if out.TitleID == titleID {
+			o = out
+		}
+	}
+	if o.Path == "" {
+		return o, false, held, errors.New("this title has no file yet; previews are made from the ripped file")
+	}
+	st, err := os.Stat(o.Path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && o.Import == "imported":
+		return o, false, held, errors.New("the file was imported and is no longer in the staging folder; play it in your library")
+	case err != nil:
+		return o, false, held, fmt.Errorf("the ripped file cannot be read: %w", err)
+	case !st.Mode().IsRegular():
+		return o, false, held, fmt.Errorf("%s is not a file", o.Path)
+	}
+	for _, t := range j.Titles {
+		if t.ID == titleID {
+			uhd = is4K(t)
+			if o.Duration <= 0 {
+				o.Duration = t.Duration
+			}
+		}
+	}
+	return o, uhd, held, nil
+}
+
+// fileInput is an ffmpeg input option for a path: "file:" keeps a name
+// with a colon in it from being read as a protocol.
+func fileInput(path string) string { return "file:" + path }
+
+// fileThumbnail is a still from a ripped file, kept while the disc waits
+// to be checked.
+func (m *Manager) fileThumbnail(ctx context.Context, id string, titleID int) ([]byte, error) {
+	if err := m.PicturesAvailable(); err != nil {
+		return nil, err
+	}
+	o, _, held, err := m.rippedFile(id, titleID)
+	if err != nil {
+		return nil, err
+	}
+	ctx, done, err := m.readFiles(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	// One at a time: a page asks for all of them at once.
+	select {
+	case m.stillSlot <- struct{}{}:
+		defer func() { <-m.stillSlot }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if b, err := os.ReadFile(m.thumbFile(id, titleID)); err == nil {
+		return b, nil // made while this waited
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	jpg, err := still(func(args ...string) *exec.Cmd { return m.ffmpegCmd(ctx, args...) }, lowPriority, stillWidth,
+		"-ss", seconds(o.Duration/3), "-i", fileInput(o.Path))
+	if err != nil {
+		return nil, err
+	}
+	if held {
+		m.keepStill(id, titleID, jpg)
+	}
+	return jpg, nil
+}
+
+// filePreview streams a ripped file, from start.
+func (m *Manager) filePreview(ctx context.Context, id string, titleID int, start time.Duration, w io.Writer) error {
+	if err := m.PicturesAvailable(); err != nil {
+		return err
+	}
+	o, uhd, _, err := m.rippedFile(id, titleID)
+	if err != nil {
+		return err
+	}
+	ctx, done, err := m.readFiles(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer done()
+	wait := time.NewTimer(playWait)
+	defer wait.Stop()
+	select {
+	case m.playSlots <- struct{}{}:
+		defer func() { <-m.playSlots }()
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-wait.C:
+		return fmt.Errorf("%d previews are playing already; close one first", maxPlaying)
+	}
+	return stream(ctx, m.ffmpegCmd(ctx, streamArgs(uhd, "-ss", seconds(start), "-i", fileInput(o.Path))...), lowPriority, w)
+}
+
+// fileReads are the previews reading one job's files.
+type fileReads struct {
+	reads map[*context.CancelFunc]bool
+	// held counts who is moving the files; nothing new is read then.
+	held int
+	// idle is closed when the last read ends, for a mover that waits.
+	idle chan struct{}
+}
+
+// readFiles registers a read of a job's files, so that holdFiles can end it.
+func (m *Manager) readFiles(ctx context.Context, id string) (context.Context, func(), error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.fileReads[id]
+	if r == nil {
+		r = &fileReads{reads: map[*context.CancelFunc]bool{}}
+		m.fileReads[id] = r
+	}
+	if r.held > 0 {
+		return nil, nil, errors.New("its files are being moved right now")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	r.reads[&cancel] = true
+	return ctx, func() {
+		cancel()
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		delete(r.reads, &cancel)
+		if len(r.reads) > 0 {
+			return
+		}
+		if r.idle != nil {
+			close(r.idle)
+			r.idle = nil
+		}
+		if r.held == 0 {
+			delete(m.fileReads, id)
+		}
+	}, nil
+}
+
+// holdFiles ends the previews of a job's files and keeps new ones out until
+// release is called: a file share may refuse to move a file that is open.
+func (m *Manager) holdFiles(id string) (release func()) {
+	m.mu.Lock()
+	r := m.fileReads[id]
+	if r == nil {
+		r = &fileReads{reads: map[*context.CancelFunc]bool{}}
+		m.fileReads[id] = r
+	}
+	r.held++
+	var idle chan struct{}
+	if len(r.reads) > 0 {
+		if r.idle == nil {
+			r.idle = make(chan struct{})
+		}
+		idle = r.idle
+		for c := range r.reads {
+			(*c)()
+		}
+	}
+	m.mu.Unlock()
+	if idle != nil {
+		select {
+		case <-idle:
+		case <-time.After(10 * time.Second): // move them anyway
+		}
+	}
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if r.held--; r.held == 0 && len(r.reads) == 0 {
+			delete(m.fileReads, id)
+		}
+	}
+}
+
+func (m *Manager) previewDir(id string) string {
+	return filepath.Join(m.Config().StateDir(), "previews", filepath.Base(id))
+}
+
+// forgetStills removes the stills kept for a job.
+func (m *Manager) forgetStills(id string) { _ = os.RemoveAll(m.previewDir(id)) }
+
+// cleanStills removes the stills of discs that no longer wait for anyone,
+// left by a restart.
+func (m *Manager) cleanStills() {
+	dirs, _ := os.ReadDir(m.previewDir(""))
+	for _, d := range dirs {
+		if _, held := m.deps.Store.Review(d.Name()); !held && !strings.HasPrefix(d.Name(), ".") {
+			m.forgetStills(d.Name())
+		}
+	}
+}

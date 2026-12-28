@@ -143,6 +143,7 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 	if err := m.partConflict(job.Snapshot()); err != nil {
 		return Job{}, err
 	}
+	defer m.holdFiles(id)() // the import may move them once more
 	if err := m.restage(job, false); err != nil {
 		return Job{}, err
 	}
@@ -168,6 +169,7 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 		m.log.Warn("write history", "err", err)
 	}
 	_ = m.deps.Store.DeleteReview(id)
+	m.forgetStills(id)
 	m.refreshRecent(s)
 	rt.notifier.Send(context.WithoutCancel(ctx), m.doneEvent(job))
 	return s, nil
@@ -178,6 +180,7 @@ func (m *Manager) DiscardReview(id string) error {
 	if _, ok := m.deps.Store.Review(id); !ok {
 		return errors.New("no such review")
 	}
+	m.forgetStills(id)
 	return m.deps.Store.DeleteReview(id)
 }
 
@@ -259,6 +262,7 @@ func episodeName(id *metadata.Identity, ep int) string {
 // error the files it renamed get their names back. keepWarnings keeps the
 // job's warnings; otherwise they go, as for a new import.
 func (m *Manager) restage(job *Job, keepWarnings bool) (err error) {
+	defer m.holdFiles(job.ID)()
 	var undo [][2]string
 	defer func() {
 		if err != nil {
