@@ -176,6 +176,8 @@ export const outputsOf = j => {
 export const picksOf = j => j.selection?.picks || [];
 export const importFailed = j => j.stage === 'done' && (j.outputs || []).some(o => /^not (imported|placed)/.test(o.import || ''));
 export const needsYou = j => j.stage === 'review' || j.stage === 'labelling' || importFailed(j) || !!j.retry_delivery;
+// What went wrong with a disc: 'rip', 'copy' (the rip is kept) or 'import'.
+export const failure = j => j.retry_delivery ? 'copy' : importFailed(j) ? 'import' : j.stage === 'failed' ? 'rip' : '';
 export const canRetitle = j => !j.contribute && (!terminal(j.stage) ? j.stage !== 'labelling' : j.stage === 'done' && (j.outputs || []).some(o => !o.extra));
 
 export const pickCode = (p, movie) => p.extra ? (p.extra.replace(/s$/, ''))

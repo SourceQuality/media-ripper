@@ -3,6 +3,7 @@
 import { $, $$, esc, get, post, api, jobURL, heading, outcome, verification, terminal, isMovie, isTV, picksOf, outputsOf, pickCode, pickName, importFailed, canRetitle, waitingPart, shareOf, filmName, listWords, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, pad, toast, ask, during } from './lib.js';
 import { identityHTML, readIdentity, wireIdentity, runtimeOf, fits, nameOfIdentity } from './identity.js';
 import { stageText, nameOf, readyAt } from './now.js';
+import { clearButton } from './discs.js';
 import { clock } from './display.js';
 import { stillsHTML, officialHTML, wireOfficial, wirePlay, soFarHTML } from './pictures.js';
 
@@ -281,6 +282,7 @@ export const render = (d, s) => {
     canRetitle(j) ? `<button data-do="title" data-id="${esc(j.id)}">Change title</button>` : '',
     j.stage === 'done' && !j.contribute && j.fingerprint ? `<button data-do="forget" data-fp="${esc(j.fingerprint)}">Allow re-rip</button>` : '',
     j.part ? '<a class="btn" href="#/sets">Show all discs</a>' : '',
+    clearButton(s.history.find(h => h.id === j.id && h.stage === j.stage) || j, s),
     live && !j.ejected ? `<button class="danger" data-do="cancel" data-id="${esc(j.id)}" data-name="${esc(heading(j))}">Cancel</button>` : ''].join('');
   const title = review ? 'Review disc' : labelling ? `Label titles: ${heading(j)}` : heading(j);
   const lead = review ? `Disc label: ${j.label || 'none'}. Not imported yet.` : labelling ? `${name}. Disc label: ${j.label || 'none'}.` : state;

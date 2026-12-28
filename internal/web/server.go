@@ -53,6 +53,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/status", s.status)
 	mux.HandleFunc("GET /api/history", s.history)
+	mux.HandleFunc("POST /api/history/clear", s.clearHistory)
 	mux.HandleFunc("GET /api/series", s.series)
 	mux.HandleFunc("GET /api/config", s.getConfig)
 	mux.HandleFunc("PUT /api/config", s.putConfig)
@@ -165,6 +166,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"drives":           snap.Drives,
 		"recent":           snap.Recent,
 		"reviews":          reviews,
+		"history":          s.Store.HistoryStamp(),
 		"film_sets":        s.Manager.FilmSets(),
 		"previews":         s.Manager.PreviewsAvailable() == nil,
 		"pictures":         s.Manager.PicturesAvailable() == nil,
@@ -193,6 +195,28 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 		h[i] = s.markRetryDelivery(raw)
 	}
 	writeJSON(w, http.StatusOK, h)
+}
+
+// clearHistory removes the records of discs that came to nothing:
+// {"ids": ["20261228-181401-123"]}. Files are not touched.
+func (s *Server) clearHistory(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(in.IDs) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("ids required"))
+		return
+	}
+	n, err := s.Manager.ClearRecords(in.IDs)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"cleared": n})
 }
 
 func (s *Server) series(w http.ResponseWriter, r *http.Request) {

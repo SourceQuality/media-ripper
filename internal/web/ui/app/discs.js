@@ -1,9 +1,9 @@
 // The shelf: every disc that went through, with search. Discs of one film or
 // one season stand together.
-import { esc, heading, outcome, plural, needsYou, fmtBytes, fmtWhen, terminal, isTV, waitingPart, shareOf, filmName, listWords, picksOf } from './lib.js';
+import { $, $$, esc, post, toast, dialog, ask, during, heading, outcome, plural, needsYou, failure, fmtBytes, fmtWhen, terminal, isTV, waitingPart, shareOf, filmName, picksOf } from './lib.js';
 import { link, stageText } from './now.js';
 
-const FILTERS = [['all', 'All', () => true], ['needs', 'Needs attention', needsYou], ['done', 'Ripped', j => j.stage === 'done'], ['failed', 'Failed', j => j.stage === 'failed'], ['other', 'Skipped', j => j.stage === 'skipped' || j.stage === 'cancelled']];
+const FILTERS = [['all', 'All', () => true], ['needs', 'Needs attention', needsYou], ['done', 'Ripped', j => j.stage === 'done'], ['failed', 'Failed', j => !!failure(j)], ['other', 'Skipped', j => j.stage === 'skipped' || j.stage === 'cancelled']];
 export const view = { text: '', filter: 'all', shown: 60 };
 
 export const tabs = cur => `<nav class="choice" aria-label="Shelf">${[['all', '#/discs', 'All discs'], ['sets', '#/sets', 'Sets'], ['list', '#/checklist', 'Checklist']].map(([k, to, n]) => `<a href="${to}"${k === cur ? ' aria-current="page"' : ''}>${n}</a>`).join('')}</nav>`;
@@ -19,6 +19,49 @@ const setOf = j => {
   return isTV(j) ? `tv|${id.tmdb_id || id.tvdb_id || id.title}|${id.season || 1}` : '';
 };
 
+// ---- clearing records ----
+
+const FAILURES = [['rip', 'Failed rips', ''], ['copy', 'Failed copies', 'Not in library. Reinsert the disc to finish.'], ['import', 'Failed imports', 'Not imported. Files stay in the staging folder.']];
+const noteOf = j => (FAILURES.find(f => f[0] === (j.stage === 'review' ? 'import' : failure(j))) || [])[2] || '';
+
+// A disc that went in keeps its record, and so does one still in progress.
+export const clearButton = (j, s) => failure(j) || ['skipped', 'cancelled'].includes(j.stage) || (j.stage === 'review' && !s.status.reviews.includes(j.id))
+  ? `<button data-do="clear" data-id="${esc(j.id)}" data-name="${esc(heading(j))}" data-note="${esc(noteOf(j))}">Clear</button>` : '';
+
+const clear = async ids => {
+  const { cleared } = await post('/api/history/clear', { ids }), left = ids.length - cleared;
+  toast([cleared && `${plural(cleared, 'record')} cleared`, left && `${plural(left, 'record')} in use, not cleared`].filter(Boolean).join('. '), !cleared);
+  return cleared;
+};
+
+// clearFailed asks which kinds go. A failed copy or import has files that
+// are finished from its record, so those are not ticked beforehand.
+const clearFailed = (jobs, refresh) => {
+  const kinds = FAILURES.map(([kind, name, note]) => ({ kind, name, note, ids: jobs.filter(j => failure(j) === kind).map(j => j.id) })).filter(k => k.ids.length);
+  const d = dialog(`<h2>Clear failed records</h2><p>Removes the records, not the files. This cannot be undone.</p>
+    <ul class="kinds">${kinds.map(k => `<li><label class="check"><input type="checkbox" value="${k.kind}"${k.note ? '' : ' checked'}> ${esc(k.name)} (${k.ids.length})</label>${k.note ? `<p class="small soft">${esc(k.note)}</p>` : ''}</li>`).join('')}</ul>
+    <div class="actions end"><button data-close>Cancel</button><button class="danger" data-yes></button></div>`, 'ask');
+  const yes = $('[data-yes]', d), chosen = () => kinds.filter(k => $(`[value=${k.kind}]`, d).checked).flatMap(k => k.ids);
+  const show = () => { const n = chosen().length; yes.textContent = n ? `Clear ${plural(n, 'record')}` : 'Clear'; yes.disabled = !n; };
+  $$('input', d).forEach(x => { x.onchange = show; });
+  yes.onclick = () => during(yes, 'Clearing…', async () => { await clear(chosen()); d.close(); refresh(); });
+  show();
+};
+
+export const actions = {
+  'clear-failed': (b, s, refresh) => clearFailed(found(s), refresh),
+  clear: async (b, s, refresh) => {
+    const { id, name, note } = b.dataset;
+    if (!await ask(`Clear ${name}?`, `Removes the record, not the files. ${note}`.trim(), 'Clear', true)) return;
+    during(b, 'Clearing…', async () => {
+      if (await clear([id]) && location.hash === link({ id })) location.hash = '#/discs';
+      else refresh();
+    });
+  },
+};
+
+// ---- the list ----
+
 const row = (g, s) => {
   const j = g[0], id = j.identity || {}, set = setOf(j), film = set && j.part, outs = g.map(outcome);
   const waiting = film && g.some(waitingPart) && s.status.film_sets.find(f => (id.tmdb_id && f.tmdb_id === id.tmdb_id) || f.title === id.title);
@@ -33,28 +76,33 @@ const row = (g, s) => {
   const sorted = [...g].sort((a, b) => numberOf(a) - numberOf(b)), types = [...new Set(g.map(typeOf).filter(Boolean))];
   return `<tr data-key="${esc(j.id)}"><th scope="row"><a href="${to}">${esc(name)}</a>${chips ? `<span class="chips">${sorted.map(x => `<a class="chip" href="${link(x)}">${numberOf(x) ? `Disc ${numberOf(x)}` : esc(x.label || 'Disc')}</a>`).join('')}${(waiting?.missing || []).map(n => `<span class="chip gone">Disc ${n} missing</span>`).join('')}</span>` : ''}</th>
     <td class="what ${needsYou(j) ? 'you' : mark === 'warn' ? 'care' : mark === 'failed' ? 'bad' : ''}">${esc(text)}</td><td class="wide">${esc(types.join(', '))}</td><td class="num wide">${esc(fmtBytes(g.reduce((n, x) => n + sizeOf(x), 0)))}</td>
-    <td class="num when">${live ? 'Now' : esc(fmtWhen(j.finished_at || j.started_at))}</td></tr>`;
+    <td class="num when${view.filter === 'failed' ? ' wide' : ''}">${live ? 'Now' : esc(fmtWhen(j.finished_at || j.started_at))}</td>${view.filter === 'failed' ? `<td class="num">${clearButton(j, s)}</td>` : ''}</tr>`;
+};
+
+const found = s => {
+  const q = view.text.trim().toLowerCase(), test = FILTERS.find(f => f[0] === view.filter)[2];
+  return s.all.filter(j => test(j) && (!q || [heading(j), j.label, ...picksOf(j).map(p => p.episode_title)].some(x => (x || '').toLowerCase().includes(q))));
 };
 
 export const render = s => {
-  const q = view.text.trim().toLowerCase();
-  const test = FILTERS.find(f => f[0] === view.filter)[2];
-  const found = s.all.filter(j => test(j) && (!q || [heading(j), j.label, ...picksOf(j).map(p => p.episode_title)].some(x => (x || '').toLowerCase().includes(q))));
-  const sets = new Map(), rows = [];
-  for (const j of found) {
+  const sets = new Map(), rows = [], failed = view.filter === 'failed';
+  for (const j of found(s)) {
     const key = setOf(j);
     if (key && sets.has(key)) { sets.get(key).push(j); continue; }
     const g = [j];
     if (key) sets.set(key, g);
     rows.push(g);
   }
+  // What can be done to all the failed discs listed.
+  const bulk = failed && rows.length ? ['<button data-do="clear-failed">Clear failed</button>'] : [];
   const st = s.stats, ripped = st ? (st.discs.done || 0) + (st.discs.review || 0) : 0;
   return `<div class="stack" data-key="discs">
     <div class="pagehead"><h1>Shelf</h1>${tabs('all')}</div>
     ${ripped ? `<p class="lead" data-key="stats">${plural(ripped, 'disc')} ripped, ${fmtBytes(st.bytes)}, ${Math.round(st.video_seconds / 3600)} hours, ${st.verified} verified, ${plural(st.imported, 'title')} imported${st.busy_seconds > 0 ? `, ${(st.bytes / st.busy_seconds / 1e6).toFixed(0)} MB/s average` : ''}</p>` : ''}
     <div class="filters" data-key="filters"><label class="f grow"><span>Search</span><input type="search" id="find-disc" placeholder="Title, episode or disc label"></label>
       <span class="choice" role="group" aria-label="Show">${FILTERS.map(([v, n]) => `<button data-do="filter" data-filter="${v}" aria-pressed="${v === view.filter}">${n}</button>`).join('')}</span></div>
-    ${rows.length ? `<table class="shelf" data-key="shelf"><thead><tr><th scope="col">Title</th><th scope="col">Status</th><th scope="col" class="wide">Disc</th><th scope="col" class="num wide">Size</th><th scope="col" class="num">Date</th></tr></thead><tbody>${rows.slice(0, view.shown).map(g => row(g, s)).join('')}</tbody></table>`
+    ${bulk.length ? `<div class="actions" data-key="bulk"><strong>${rows.length} failed</strong>${bulk.join('')}</div>` : ''}
+    ${rows.length ?`<table class="shelf" data-key="shelf"><thead><tr><th scope="col">Title</th><th scope="col">Status</th><th scope="col" class="wide">Disc</th><th scope="col" class="num wide">Size</th><th scope="col" class="num${failed ? ' wide' : ''}">Date</th>${failed ? '<th scope="col"><span class="sr">Clear</span></th>' : ''}</tr></thead><tbody>${rows.slice(0, view.shown).map(g => row(g, s)).join('')}</tbody></table>`
       : `<p class="lead" data-key="none">${s.all.length ? 'No matches' : 'No discs yet'}</p>`}
     ${rows.length > view.shown ? `<div class="actions" data-key="more"><button data-do="more">Show ${Math.min(60, rows.length - view.shown)} more of ${rows.length}</button></div>` : ''}
   </div>`;

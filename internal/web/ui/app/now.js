@@ -1,6 +1,6 @@
 // The front page: what to do next, a player for each drive, the picture of
 // what is being ripped, and what just finished.
-import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, importFailed, verification, verified, filmName, canRetitle, disc } from './lib.js';
+import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, verification, verified, filmName, canRetitle, disc } from './lib.js';
 import { display, player, ring, seg, clock, mini } from './display.js';
 import { screenHTML } from './pictures.js';
 
@@ -67,8 +67,16 @@ export const needs = s => {
     add('r' + id, `Review ${heading(j)}`, `${size ? `${fmtBytes(size)} ripped. ` : ''}Not imported yet.`, `<a class="btn you" href="${link(j)}">Review</a>`);
   }
   for (const f of s.status.film_sets.filter(f => f.error && !f.joining)) add('f' + f.id, `Joining failed: ${filmName(f)}`, `${cap(f.error)}. Ripped discs are kept.`, `<button class="you" data-do="film-finish" data-id="${esc(f.id)}">Retry</button><a class="btn" href="#/sets">Show discs</a>`);
-  for (const j of s.history.filter(j => j.retry_delivery)) add('d' + j.id, `Copy failed: ${heading(j)}`, [j.error && cap(j.error) + '.', 'Rip kept. Disc not needed.'].filter(Boolean).join(' '), `<button class="you" data-do="redeliver" data-id="${esc(j.id)}">Retry copy</button><a class="btn" href="${link(j)}">Details</a>`);
-  for (const j of s.history.filter(importFailed)) {
+  // More than a few of one kind take one line, or they push everything else
+  // off the page. s.all has a disc being worked on again only as it runs.
+  const failed = (kind, what, more) => {
+    const jobs = s.all.filter(j => failure(j) === kind);
+    if (jobs.length <= 3) return jobs;
+    add(kind, `${jobs.length} ${what} failed`, more, '<button class="you" data-do="show-failed">Show</button>');
+    return [];
+  };
+  for (const j of failed('copy', 'copies', 'Rips kept. Discs not needed.')) add('d' + j.id, `Copy failed: ${heading(j)}`, [j.error && cap(j.error) + '.', 'Rip kept. Disc not needed.'].filter(Boolean).join(' '), `<button class="you" data-do="redeliver" data-id="${esc(j.id)}">Retry copy</button><a class="btn" href="${link(j)}">Details</a>`);
+  for (const j of failed('import', 'imports', 'Files are in the staging folder.')) {
     const why = (j.outputs || []).map(o => o.import || '').find(x => /^not /.test(x)) || '';
     add('i' + j.id, `Import failed: ${heading(j)}`, cap(why.replace(/^not (imported|placed): /, '')), `<button class="you" data-do="retry-import" data-id="${esc(j.id)}">Retry import</button><a class="btn" href="${link(j)}">Details</a>`);
   }

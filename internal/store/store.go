@@ -5,6 +5,7 @@ package store
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -301,6 +302,78 @@ func (s *Store) History(limit int) ([]json.RawMessage, error) {
 	return out, nil
 }
 
+// HistoryStamp changes whenever the history does, so a page can tell that it
+// has to read it again.
+func (s *Store) HistoryStamp() string {
+	st, err := os.Stat(filepath.Join(s.dir, "history.jsonl"))
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d-%d", st.Size(), st.ModTime().UnixNano())
+}
+
+// RemoveHistory deletes every record of the jobs drop says yes to, going by
+// each job's newest one, and returns their ids. A job that is being imported,
+// waits for a review or holds a disc of an unfinished film is not offered: it
+// is finished from its record.
+func (s *Store) RemoveHistory(drop func(id string, newest json.RawMessage) bool) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	path := filepath.Join(s.dir, "history.jsonl")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	needed := map[string]bool{}
+	for id := range s.pending {
+		needed[id] = true
+	}
+	for id := range s.reviews {
+		needed[id] = true
+	}
+	for _, f := range s.films {
+		for _, p := range f.Parts {
+			needed[p.JobID] = true
+		}
+	}
+	lines := bytes.SplitAfter(data, []byte("\n"))
+	ids := make([]string, len(lines)) // "" for a line that is no record, which stays
+	newest := map[string]json.RawMessage{}
+	for i, line := range lines {
+		var rec struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(line, &rec) == nil && rec.ID != "" {
+			ids[i], newest[rec.ID] = rec.ID, json.RawMessage(bytes.TrimSpace(line))
+		}
+	}
+	var gone []string
+	for id, raw := range newest {
+		if needed[id] || !drop(id, raw) {
+			delete(newest, id)
+			continue
+		}
+		gone = append(gone, id)
+	}
+	if len(gone) == 0 {
+		return nil, nil
+	}
+	keep := make([]byte, 0, len(data))
+	for i, line := range lines {
+		if _, going := newest[ids[i]]; !going {
+			keep = append(keep, line...)
+		}
+	}
+	if err := atomicWrite(path, keep); err != nil {
+		return nil, err
+	}
+	sort.Strings(gone)
+	return gone, nil
+}
+
 // SetImportPending marks (or clears) a job whose Radarr/Sonarr import has
 // to run again, because it was cut short by a restart.
 func (s *Store) SetImportPending(id string, pending bool) error {
@@ -470,6 +543,13 @@ func (s *Store) Inventory(jobID string) (DiscInventory, error) {
 		return inv, err
 	}
 	return inv, json.Unmarshal(data, &inv)
+}
+
+// RemoveScan deletes a job's disc scan and disc inventory.
+func (s *Store) RemoveScan(jobID string) {
+	for _, dir := range []string{"scans", "manifests"} {
+		_ = os.Remove(filepath.Join(s.dir, dir, filepath.Base(jobID)+".json"))
+	}
 }
 
 // Secret returns a random key kept in the state folder, creating it on

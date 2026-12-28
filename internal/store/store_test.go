@@ -127,3 +127,59 @@ func TestPendingImportsPersist(t *testing.T) {
 		t.Fatalf("pending = %v", got)
 	}
 }
+
+func TestRemoveHistory(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "history.jsonl")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := func(string, json.RawMessage) bool { return true }
+	if gone, err := s.RemoveHistory(all); err != nil || gone != nil {
+		t.Fatalf("no history yet: %v %v", gone, err)
+	}
+	// Records may be edited by hand: a line that is none stays as it is.
+	lines := `{"id":"a","n":1}
+{"id":"b","n":1}
+{"id":"a","n":2}
+half a rec
+{"n":3}
+{"id":"c","n":1}
+`
+	if err := os.WriteFile(path, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{}
+	gone, err := s.RemoveHistory(func(id string, newest json.RawMessage) bool {
+		seen[id] = string(newest)
+		return id == "a"
+	})
+	if err != nil || len(gone) != 1 || gone[0] != "a" {
+		t.Fatalf("gone = %v %v", gone, err)
+	}
+	if seen["a"] != `{"id":"a","n":2}` {
+		t.Fatalf("judged by %s, not the newest record", seen["a"])
+	}
+	want := strings.NewReplacer(`{"id":"a","n":1}`+"\n", "", `{"id":"a","n":2}`+"\n", "").Replace(lines)
+	if data, _ := os.ReadFile(path); string(data) != want {
+		t.Fatalf("history is now:\n%s", data)
+	}
+	if err := s.AppendHistory(map[string]string{"id": "d"}); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := s.History(1); len(h) != 1 || string(h[0]) != `{"id":"d"}` {
+		t.Fatalf("newest = %s", h)
+	}
+
+	// What is still to be finished is not even offered.
+	if err := s.SetImportPending("b", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveReview("c", map[string]string{"id": "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if gone, err := s.RemoveHistory(all); err != nil || len(gone) != 1 || gone[0] != "d" {
+		t.Fatalf("gone = %v %v", gone, err)
+	}
+}

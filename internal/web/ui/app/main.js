@@ -65,8 +65,8 @@ const refresh = async force => {
     const st = await get('/api/status?lean=1');
     s.status = st;
     s.jobs = [...st.drives.map(d => d.job), ...(st.finishing || [])].filter(j => j && !terminal(j.stage));
-    // The saved history is read again when a disc ends or a person acts.
-    const key = JSON.stringify([st.drives.map(d => [d.job?.id, terminal(d.job?.stage || '') && d.job.stage]), (st.finishing || []).map(j => j.id), st.reviews, st.film_sets.map(f => [f.id, f.updated_at])]);
+    // The saved history is read again when it changes, a disc ends or a person acts.
+    const key = JSON.stringify([st.history, st.drives.map(d => [d.job?.id, terminal(d.job?.stage || '') && d.job.stage]), (st.finishing || []).map(j => j.id), st.reviews, st.film_sets.map(f => [f.id, f.updated_at])]);
     if (force || key !== historyKey || Date.now() - historyAt > 300000) { await loadHistory(); historyKey = key; }
     s.all = [...s.jobs, ...s.history.filter(h => !s.jobs.some(j => j.id === h.id))];
     if (page.name === 'discs' && page.id) await loadDetail(force);
@@ -149,6 +149,7 @@ const actions = {
   },
   filter: b => { discs.view.filter = b.dataset.filter; discs.view.shown = 60; draw(); },
   'season-pick': b => { const f = b.closest('form'); $('input', f).value = b.dataset.ep; sets.view.next[sets.keyOf(f.dataset.series, f.dataset.n)] = +b.dataset.ep; draw(); },
+  'show-failed': () => { Object.assign(discs.view, { filter: 'failed', text: '', shown: 60 }); location.hash = '#/discs'; },
   more: () => { discs.view.shown += 60; draw(); },
   'film-finish': async b => {
     if (b.dataset.ask && !await ask('Finish with missing discs?', b.dataset.ask, 'Finish movie')) return;
@@ -167,6 +168,7 @@ document.addEventListener('click', e => {
   if (!b) return;
   const name = b.dataset.do;
   if (actions[name]) actions[name](b);
+  else if (discs.actions[name]) discs.actions[name](b, s, reload);
   else if (checklist.actions[name]) checklist.actions[name](b, s, loadList, draw);
   else if (discPage.actions[name]) discPage.actions[name](b, detail, reload);
 });
