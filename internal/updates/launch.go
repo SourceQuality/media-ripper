@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -59,4 +60,27 @@ func (d Dir) Launch(version string, service bool) (Process, error) {
 // which picks the version to run. It returns only when that fails.
 func (p Process) Restart() error {
 	return execProcess(p.Installed, os.Args, append(os.Environ(), updatedEnv+"=1"))
+}
+
+// Stuck counts the threads of this process that wait for a device or a share
+// and cannot be stopped until it answers. Restart would block on them.
+func Stuck() (n int) {
+	tasks, _ := filepath.Glob("/proc/self/task/*/stat")
+	for _, task := range tasks {
+		stat, _ := os.ReadFile(task)
+		where, _ := os.ReadFile(filepath.Join(filepath.Dir(task), "wchan"))
+		if stuck(string(stat), string(where)) {
+			n++
+		}
+	}
+	return n
+}
+
+// stuck reads the state in "123 (name) D 1 …", whatever the name contains.
+// where is the kernel function the thread waits in: those of NFS that a
+// restart can end, like rpc_wait_bit_killable, say so. A request that a FUSE
+// file system has begun has no end either, but its state does not tell.
+func stuck(stat, where string) bool {
+	return strings.HasPrefix(stat[strings.LastIndex(stat, ")")+1:], " D ") && !strings.Contains(where, "killable") ||
+		strings.Contains(where, "request_wait_answer")
 }

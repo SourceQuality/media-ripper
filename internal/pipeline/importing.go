@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -141,10 +142,7 @@ func (m *Manager) Background(wait time.Duration, fn func(ctx context.Context)) (
 func (m *Manager) startImport() (ctx context.Context, end func(), err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	ctx = m.runCtx
-	if ctx == nil {
-		ctx = context.Background() // not running, as in tests
-	}
+	ctx = cmp.Or(m.runCtx, m.until, context.Background()) // the last in tests
 	if ctx.Err() != nil {
 		return nil, nil, errors.New("Media Ripper is stopping")
 	}
@@ -214,7 +212,7 @@ func (r *runner) release(job *Job) {
 	defer r.mu.Unlock()
 	if r.job == job {
 		r.job, r.handled = nil, ""
-		r.lastState, r.lastLabel = drive.TrayOpen, ""
+		r.lastState, r.tray, r.lastLabel = drive.TrayOpen, drive.TrayOpen, ""
 	}
 }
 

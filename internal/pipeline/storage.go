@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sourcequality/media-ripper/internal/notify"
@@ -44,12 +45,44 @@ type storageMonitor struct {
 	// downSince is when probes started failing; alerted, that a notice went out.
 	downSince time.Time
 	alerted   bool
+	// hanging counts the looks at the library that a web page gave up on.
+	hanging atomic.Int32
 }
 
 func (s *storageMonitor) get() StorageStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.status
+}
+
+// libraryWait is how long a web page waits for a look at the library.
+var libraryWait = 2 * time.Second
+
+// lookAtLibrary runs a look at files in the library for the web UI and
+// reports whether it ended. On a network share that is down it only ends when
+// the share is back: the page does without what it would find, and no other
+// look is begun before that.
+func (m *Manager) lookAtLibrary(look func()) bool {
+	hanging := &m.storage.hanging
+	if hanging.Load() > 0 {
+		return false
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		look()
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(libraryWait):
+		hanging.Add(1)
+		go func() {
+			<-done
+			hanging.Add(-1)
+		}()
+		return false
+	}
 }
 
 func (m *Manager) watchStorage(ctx context.Context) {

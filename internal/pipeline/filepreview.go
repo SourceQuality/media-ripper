@@ -57,12 +57,16 @@ func (m *Manager) rippedFile(id string, titleID int) (o Output, uhd, held bool, 
 	if o.Path == "" {
 		return o, false, held, errors.New("title not ripped yet")
 	}
-	st, err := os.Stat(o.Path)
+	var st fs.FileInfo
+	var missing error
+	if !m.lookAtLibrary(func() { st, missing = os.Stat(o.Path) }) {
+		return o, false, held, errors.New("library folder is not responding")
+	}
 	switch {
-	case errors.Is(err, fs.ErrNotExist) && o.Import == "imported":
+	case errors.Is(missing, fs.ErrNotExist) && o.Import == "imported":
 		return o, false, held, errors.New("file already moved to the library")
-	case err != nil:
-		return o, false, held, fmt.Errorf("cannot read file: %w", err)
+	case missing != nil:
+		return o, false, held, fmt.Errorf("cannot read file: %w", missing)
 	case !st.Mode().IsRegular():
 		return o, false, held, fmt.Errorf("%s is not a file", o.Path)
 	}

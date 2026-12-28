@@ -570,7 +570,7 @@ func TestLabelFirstSurvivesADisconnect(t *testing.T) {
 // asked anything for it.
 func TestStatusLeavesADriveBeingReadAlone(t *testing.T) {
 	d := &presentDrive{}
-	r := &runner{drv: d, lastState: drive.DiscOK, job: &Job{mu: &sync.Mutex{}, Stage: StageScanning}}
+	r := &runner{drv: d, lastState: drive.DiscOK, tray: drive.DiscOK, job: &Job{mu: &sync.Mutex{}, Stage: StageScanning}}
 	for _, st := range []Stage{StageScanning, StageRipping} {
 		r.job.Stage = st
 		if s := r.status(); s.Status != "disc-ok" || d.statuses.Load() != 0 {

@@ -428,7 +428,7 @@ func (m *Manager) finishOffline(ctx context.Context, snap Job, dir string, copie
 	if _, _, ok := rs.restarted(); !ok {
 		return // not ours to carry on
 	}
-	if !rs.state.Importing && m.needsOCR(job) {
+	if !rs.state.Importing && needsOCR(job.rt, job.Snapshot()) {
 		job.logf("title card OCR needs the disc, reinsert it")
 		return
 	}

@@ -201,6 +201,11 @@ func (s *splitter) run() {
 	defer close(s.done)
 	for {
 		c, err := s.inner.Accept()
+		if t, ok := err.(interface{ Temporary() bool }); ok && t.Temporary() {
+			// Out of open files, for example. The web UI has to outlast it.
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
 		if err != nil {
 			s.err = err
 			return

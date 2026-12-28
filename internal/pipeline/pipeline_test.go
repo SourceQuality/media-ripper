@@ -124,6 +124,7 @@ title=$(eval echo \${$(($#-1))})
 outdir=$(eval echo \${$#})
 [ -n "$FAKE_LOG" ] && echo "$title" >> "$FAKE_LOG"
 if [ "$title" = "$FAKE_FAIL_TITLE" ]; then
+  [ -n "$FAKE_SLOW" ] && sleep "$FAKE_SLOW"
   echo 'MSG:5003,0,0,"Read error","Read error"'
   exit 1
 fi

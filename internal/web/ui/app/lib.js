@@ -39,10 +39,10 @@ export const fmtWhen = t => {
 
 // ---- the server ----
 
-export const api = async (method, url, body) => {
+export const api = async (method, url, body, signal) => {
   let r;
   try {
-    r = await fetch(url, { method, cache: 'no-store', headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    r = await fetch(url, { method, signal, cache: 'no-store', headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
     throw Object.assign(new Error('Cannot reach Media Ripper.'), { offline: true });
   }
@@ -55,7 +55,9 @@ export const api = async (method, url, body) => {
   if (!r.ok) throw Object.assign(new Error((j && j.error) || `Error ${r.status} ${r.statusText}`), { status: r.status });
   return j;
 };
-export const get = url => api('GET', url);
+// limit gives up on a request after ms; older browsers wait.
+export const limit = ms => AbortSignal.timeout?.(ms);
+export const get = (url, signal) => api('GET', url, undefined, signal);
 export const post = (url, body) => api('POST', url, body);
 // untilDone starts something that may take minutes and waits for how it ends.
 export const untilDone = async (method, url) => {

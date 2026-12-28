@@ -320,6 +320,9 @@ func (c *Client) run(ctx context.Context, args []string, onLine func(key string,
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", c.Binary, err)
 	}
+	// makemkvcon is killed when ctx ends, but a program it started can keep
+	// its output open. WaitDelay does not cover that: it starts with Wait.
+	defer context.AfterFunc(ctx, func() { _ = stdout.Close() })()
 	var lines []string
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -337,6 +340,9 @@ func (c *Client) run(ctx context.Context, args []string, onLine func(key string,
 	}
 	if err := sc.Err(); err != nil && !errors.Is(err, io.EOF) {
 		_ = cmd.Wait()
+		if ctx.Err() != nil {
+			return lines, ctx.Err()
+		}
 		return lines, fmt.Errorf("read output: %w", err)
 	}
 	if err := cmd.Wait(); err != nil {
