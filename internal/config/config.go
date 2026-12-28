@@ -162,6 +162,9 @@ type MakeMKV struct {
 	ExtraArgs     []string `yaml:"extra_args" json:"extra_args"`
 	SettingsDir   string   `yaml:"settings_dir" json:"settings_dir"`
 	WriteSettings bool     `yaml:"write_settings" json:"write_settings"`
+	// CheckKey looks at the MakeMKV forum once a day while a beta key is in
+	// use, to warn before it runs out.
+	CheckKey bool `yaml:"check_key" json:"check_key"`
 }
 
 // Metadata configures disc identification.
@@ -334,6 +337,7 @@ func Default() Config {
 			ScanTimeout:   Duration(20 * time.Minute),
 			Retries:       1,
 			WriteSettings: true,
+			CheckKey:      true,
 		},
 		Notify:  Notify{Discord: Discord{Buttons: true}},
 		Updates: Updates{Check: true, Repo: "SourceQuality/media-ripper"},

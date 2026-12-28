@@ -75,6 +75,11 @@ makemkv:
   # to manage that file yourself.
   settings_dir: ""
   write_settings: true
+  # The free beta key runs out every month or two. While one is in use, read
+  # its last day on the MakeMKV forum once a day and tell you (web UI and
+  # notifications) from a week before, with a link to the new one. A
+  # registration key is never looked up.
+  check_key: true
 
 metadata:
   # auto = TMDB when a key is set, then Radarr/Sonarr lookups when they are
