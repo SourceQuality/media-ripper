@@ -147,9 +147,11 @@ type Job struct {
 	// earlier ones are remuxed and delivered alongside; their steps go to
 	// the job log so the stage keeps showing the rip.
 	ripping bool
-	// driveLost: the drive vanished during this job. retryDisc: the job was
-	// given up on for that, and the disc runs again.
-	driveLost, retryDisc bool
+	// driveLost: the drive vanished in the step under way (startReading). readFailed: the job failed reading the disc.
+	// retryDisc: it failed with both, and the disc runs again.
+	driveLost, readFailed, retryDisc bool
+	// port is where the drive is attached (drive.Port).
+	port string
 	// ejectPending: an eject failed; the watcher tries again up to
 	// maxEjectTries times.
 	ejectPending bool
@@ -273,6 +275,15 @@ func newJob(drive string, rt *runtime) *Job {
 		StartedAt: now,
 		Progress:  -1,
 	}
+}
+
+// reading reports whether a job's disc is being read, or about to be.
+func (j *Job) reading() bool {
+	switch j.Stage {
+	case StageQueued, StageScanning, StageIdentifying, StageSelecting, StageRipping:
+		return !j.Ejected
+	}
+	return false
 }
 
 const maxLog = 300

@@ -23,7 +23,12 @@ func (r *runner) present() bool {
 // idle reports whether a runner has no job under way: none, finished, or one
 // paused until its disc is back, which the drive's new runner takes up.
 func (r *runner) idle() bool {
-	job := r.current()
+	r.mu.Lock()
+	job, busy := r.job, r.busy
+	r.mu.Unlock()
+	if busy {
+		return false // or just being finished
+	}
 	if job == nil {
 		return true
 	}
@@ -43,6 +48,30 @@ func (m *Manager) servedElsewhere(r *runner) bool {
 	m.mu.Unlock()
 	for _, o := range others {
 		if o != r && o.port == r.port && o.present() {
+			return true
+		}
+	}
+	return false
+}
+
+// endingElsewhere reports whether this drive's last job still runs under the
+// name the drive had before. It is about to end, and says then what is to
+// become of the disc. One that waits for a person's labels is not.
+func (m *Manager) endingElsewhere(r *runner) bool {
+	if r.port == "" {
+		return false
+	}
+	m.mu.Lock()
+	others := append([]*runner(nil), m.runners...)
+	m.mu.Unlock()
+	for _, o := range others {
+		if o == r || o.port != r.port || o.present() {
+			continue
+		}
+		o.mu.Lock()
+		job, busy := o.job, o.busy
+		o.mu.Unlock()
+		if busy && job != nil && job.Snapshot().Stage != StageLabelling {
 			return true
 		}
 	}

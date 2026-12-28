@@ -14,12 +14,16 @@ import (
 )
 
 // A USB drive can vanish and come back on its own. The loop does not poll
-// while a job runs, so a watcher notices it: a job that fails because of it
-// runs again when the disc is back, an eject that failed is tried again, and
-// a drive that stays away is reported.
+// while a job runs, so a watcher notices it: a job whose disc could not be
+// read while the drive disconnected runs again when the disc is back, an
+// eject that failed is tried again, and a drive that stays away is reported.
+//
+// Which caused which is not known: a drive that disconnects fails the read,
+// and a disc the drive cannot read can make it reset. What is reported is
+// both facts, not a cause.
 
 // maxDriveRetries is how often one disc is run again after the drive
-// dropped; a disc that keeps dropping the drive must not loop forever.
+// disconnected; a disc that does it every time must not loop forever.
 const maxDriveRetries = 3
 
 // maxEjectTries limits eject attempts per disc.
@@ -34,7 +38,22 @@ var (
 	// read errors that fail it come just before the drive disappears.
 	driveFailGrace  = 3 * time.Second
 	ejectRetryEvery = 5 * time.Second
+	// driveSettle is how long a drive that has just come back may say that
+	// it is empty while it still looks for its disc.
+	driveSettle = 20 * time.Second
 )
+
+// driveRetry is what is known of the disc in a drive after a run that ended
+// with the drive disconnecting. It lasts until the disc comes through, fails
+// in some other way or leaves the drive, or a person asks for another go.
+type driveRetry struct {
+	disc string // fingerprint
+	runs int    // in a row
+	// label: the disc was to be labelled first, and was not yet.
+	label bool
+	// gaveUp is the job that failed for good, past the limit.
+	gaveUp *Job
+}
 
 // driveGone reports whether a status error means the device is not there.
 func driveGone(err error) bool {
@@ -54,14 +73,18 @@ func (r *runner) watchDrive(ctx context.Context, d drive.Drive) {
 		}
 		st, checked, err := r.lookAtDrive(d)
 		if err != nil && driveGone(err) {
+			r.mu.Lock()
+			job := r.job
+			r.backAt = time.Now() // not before now
+			r.mu.Unlock()
+			if job != nil { // on every tick: startReading clears it
+				job.set(func(j *Job) { j.driveLost = true })
+			}
 			if lostAt.IsZero() {
 				lostAt = time.Now()
 				r.log.Warn("drive disappeared", "err", err)
-				r.mu.Lock()
-				job := r.job
-				r.mu.Unlock()
 				if job != nil {
-					job.set(func(j *Job) { j.driveLost = true })
+					job.logDrive("drive disconnected")
 				}
 			}
 			if !announced && time.Since(lostAt) >= driveLostAfter && r.m.servedElsewhere(r) {
@@ -75,7 +98,11 @@ func (r *runner) watchDrive(ctx context.Context, d drive.Drive) {
 			continue
 		}
 		if !lostAt.IsZero() {
-			r.log.Info("drive is back", "after", time.Since(lostAt).Round(time.Second).String())
+			away := time.Since(lostAt).Round(time.Second).String()
+			r.log.Info("drive is back", "after", away)
+			if job := r.current(); job != nil {
+				job.logDrive("drive reconnected after " + away)
+			}
 			if announced {
 				r.notifyDrive(ctx, "drive_back", fmt.Sprintf("`%s` answers again.", r.path))
 			}
@@ -137,12 +164,18 @@ func (r *runner) retryEject(ctx context.Context, d drive.Drive, st drive.Status)
 	if job == nil {
 		return false
 	}
-	tries, attempt := 0, false
+	tries, attempt, settled := 0, false, r.settled()
+	if st == drive.DiscOK && r.ejectWaiting() {
+		if fp, _, err := d.Fingerprint(); err == nil && fp != job.Snapshot().Fingerprint {
+			job.set(func(j *Job) { j.ejectPending = false }) // another disc by now
+			return false
+		}
+	}
 	job.set(func(j *Job) {
 		if !j.ejectPending {
 			return
 		}
-		if st == drive.TrayOpen || st == drive.NoDisc {
+		if (st == drive.TrayOpen || st == drive.NoDisc) && settled {
 			j.ejectPending = false // someone took the disc out
 			return
 		}
@@ -164,6 +197,7 @@ func (r *runner) retryEject(ctx context.Context, d drive.Drive, st drive.Status)
 		return true
 	}
 	job.set(func(j *Job) { j.Ejected = true })
+	r.m.clearDriveRetry(r.key())
 	job.logf("ejected after the drive came back")
 	r.log.Info("ejected on retry", "job", job.ID)
 	job.rt.notifier.Send(context.WithoutCancel(ctx), r.m.readyEvent(job))
@@ -188,19 +222,89 @@ func (m *Manager) readyEvent(job *Job) notify.Event {
 	return ev
 }
 
-// pauseForDrive keeps a job that failed because the drive dropped, so it
-// runs again when the disc is back, and reports whether it did. Past the
-// limit the failure stands, and says why.
+// readError is a failure to read the disc, as opposed to one of the steps
+// that follow. Only these can have to do with the drive.
+type readError struct{ error }
+
+func (e readError) Unwrap() error { return e.error }
+
+// startReading begins a step that reads the disc. That the drive was away
+// earlier, while a person labelled the disc or in a step that came through,
+// has nothing to do with this one. If it still is, the watcher says so again.
+func (j *Job) startReading() {
+	j.set(func(j *Job) { j.driveLost = false })
+}
+
+// lostDrive reports whether the drive disconnected during the step under
+// way.
+func (j *Job) lostDrive() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.driveLost
+}
+
+// logDrive notes what the drive did in the job's log, unless the job was
+// over by then.
+func (j *Job) logDrive(msg string) {
+	j.mu.Lock()
+	over := j.Stage.Terminal() && time.Since(j.FinishedAt) > 2*driveFailGrace
+	j.mu.Unlock()
+	if !over {
+		j.logf("%s", msg)
+	}
+}
+
+// waitToRetry waits before the disc is read once more, and reports whether
+// to. A drive that disconnected may not be back by then, or be back under
+// another name; reading it again would only replace the error by one saying
+// that no disc opened. The job then ends with the error it has, and runs
+// again when the disc is back (pauseForDrive). A rip carries on in the same
+// job when the drive is back in time; a scan has nothing to carry on.
+func (m *Manager) waitToRetry(ctx context.Context, job *Job, wait time.Duration, rip bool) bool {
+	runsAgain := !job.Snapshot().Contribute // pauseForDrive leaves these
+	r, _ := m.runner(job.Drive)
+	for deadline := time.Now().Add(wait); ; {
+		lost := runsAgain && job.lostDrive()
+		if lost && (!rip || r != nil && m.servedElsewhere(r)) {
+			return false
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return !lost || m.discReady(job.Drive)
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(min(left, driveWatchEvery/4)):
+		}
+	}
+}
+
+// discReady reports whether a drive is there with its disc ready.
+func (m *Manager) discReady(path string) bool {
+	d, err := m.deps.OpenDrive(path)
+	if err != nil {
+		return false
+	}
+	st, err := d.Status()
+	return err == nil && st == drive.DiscOK
+}
+
+// pauseForDrive keeps a job that could not read the disc while the drive
+// disconnected, so it runs again when the disc is back, and reports whether
+// it did. Past the limit the failure stands, and says so.
 func (m *Manager) pauseForDrive(ctx context.Context, d drive.Drive, job *Job) bool {
 	s := job.Snapshot()
 	if s.Stage != StageFailed || s.Ejected || s.Fingerprint == "" || s.Contribute {
 		return false
 	}
-	lost := func() bool {
-		job.mu.Lock()
-		defer job.mu.Unlock()
-		return job.driveLost
+	job.mu.Lock()
+	reading := job.readFailed
+	job.mu.Unlock()
+	if !reading {
+		return false
 	}
+	lost := job.lostDrive
 	for deadline := time.Now().Add(driveFailGrace); !lost() && time.Now().Before(deadline); {
 		select {
 		case <-ctx.Done():
@@ -211,18 +315,25 @@ func (m *Manager) pauseForDrive(ctx context.Context, d drive.Drive, job *Job) bo
 	if !lost() {
 		return false
 	}
+	key := job.driveKey()
 	m.mu.Lock()
 	if m.driveRetries == nil {
-		m.driveRetries = map[string]int{}
+		m.driveRetries = map[string]*driveRetry{}
 	}
-	m.driveRetries[s.Fingerprint]++
-	n := m.driveRetries[s.Fingerprint]
+	rec := m.driveRetries[key]
+	if rec == nil || rec.disc != s.Fingerprint {
+		rec = &driveRetry{disc: s.Fingerprint}
+		m.driveRetries[key] = rec
+	}
+	rec.runs++
+	rec.label = s.Manual && len(s.Labels) == 0
+	n := rec.runs
 	if n > maxDriveRetries {
-		delete(m.driveRetries, s.Fingerprint)
+		rec.gaveUp = job
 	}
 	m.mu.Unlock()
 	if n > maxDriveRetries {
-		msg := fmt.Sprintf("the drive dropped out %d times on this disc, so it was given up on: %s", maxDriveRetries+1, s.Error)
+		msg := fmt.Sprintf("Drive disconnected on %d attempts in a row. Last error: %s", n, s.Error)
 		job.logf("%s", msg)
 		job.set(func(j *Job) { j.Error = msg })
 		return false
@@ -233,15 +344,15 @@ func (m *Manager) pauseForDrive(ctx context.Context, d drive.Drive, job *Job) bo
 			m.log.Warn("save paused job", "job", job.ID, "err", err)
 		}
 	}
-	m.log.Warn("drive dropped; the job runs again when the disc is back", "drive", job.Drive, "job", job.ID, "try", n, "err", s.Error)
-	job.logf("the drive dropped (%s); running again when it is back, try %d of %d", s.Error, n, maxDriveRetries)
+	m.log.Warn("drive disconnected; the job runs again when the disc is back", "drive", job.Drive, "job", job.ID, "attempt", n, "of", maxDriveRetries+1, "err", s.Error)
+	job.logf("attempt %d of %d failed; retrying when the drive is back", n, maxDriveRetries+1)
 	job.set(func(j *Job) {
-		j.Stage, j.Message, j.Error, j.FinishedAt, j.Elapsed = StageRipping, "waiting for the drive to come back", "", time.Time{}, ""
+		j.Stage, j.Message, j.Error, j.FinishedAt, j.Elapsed = StageRipping, "waiting for drive", "", time.Time{}, ""
 		j.retryDisc = true
 	})
 	m.forget(job) // the next attempt carries on under the same id
 	ev := m.event(job, "interrupted")
-	ev.Summary = "⏸ The drive reset. This disc carries on by itself when the drive is back."
+	ev.Summary = fmt.Sprintf("⏸ Drive disconnected. Resumes when it reconnects (attempt %d of %d).", n+1, maxDriveRetries+1)
 	job.rt.notifier.Send(context.WithoutCancel(ctx), ev)
 	_ = d.Lock(false)
 	return true
@@ -260,11 +371,80 @@ func (m *Manager) forget(job *Job) {
 	m.recent = out
 }
 
-// clearDriveRetries forgets a disc's count once it has come through.
-func (m *Manager) clearDriveRetries(fp string) {
+// key names a drive across the names it comes back under: its port, or its
+// path when that is not known.
+func (r *runner) key() string {
+	if r.port != "" {
+		return r.port
+	}
+	return r.path
+}
+
+// driveKey is the key of the drive the job runs in.
+func (j *Job) driveKey() string {
+	if j.port != "" {
+		return j.port
+	}
+	return j.Drive
+}
+
+func (m *Manager) clearDriveRetry(key string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.driveRetries, fp)
+	delete(m.driveRetries, key)
+}
+
+// driveRetryOf returns what is known of a disc found in a drive. What was
+// known of another disc is over with that disc gone.
+func (m *Manager) driveRetryOf(key, disc string) driveRetry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.driveRetries[key]
+	if rec == nil {
+		return driveRetry{}
+	}
+	if rec.disc != disc {
+		delete(m.driveRetries, key)
+		return driveRetry{}
+	}
+	return *rec
+}
+
+// driveRetryOver forgets the count of a disc whose job ended, unless it
+// ended by giving up on the disc and the disc is still in.
+func (m *Manager) driveRetryOver(job *Job, ejected bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := job.driveKey()
+	rec := m.driveRetries[key]
+	if rec != nil && rec.disc == job.Fingerprint && (ejected || rec.gaveUp != job) {
+		delete(m.driveRetries, key)
+	}
+}
+
+// keepGivenUp leaves a disc alone that was given up on and is still in. The
+// eject at the end of its job fails while the drive is away, and a drive
+// that is back, perhaps under another name, looks like one with a new disc.
+// This runner takes the failed job over, so that its watcher ejects it.
+func (r *runner) keepGivenUp(job *Job, fp string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.handled, r.job = fp, job
+}
+
+// settled reports whether the drive has been there long enough for "no
+// disc" to mean it.
+func (r *runner) settled() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return time.Since(r.backAt) > driveSettle
+}
+
+// setBusy notes whether the loop is running a job, to its very end.
+func (r *runner) setBusy(on bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.busy = on
 }
 
 // savePausedJobs records what a restart needs the moment the service is told
