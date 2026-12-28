@@ -28,7 +28,7 @@ type Notifier struct {
 
 // Event is what gets sent.
 type Event struct {
-	Type  string `json:"type"` // started | label | ready | done | failed | skipped | review | part | storage | expiring | drive_lost | drive_back | test
+	Type  string `json:"type"` // started | label | ready | done | failed | skipped | review | part | storage | expiring | drive_lost | drive_back | makemkv_key | test
 	JobID string `json:"job_id,omitempty"`
 	Drive string `json:"drive"`
 	// DriveName is the drive model, e.g. "HL-DT-ST BD-RE BU40N".
@@ -49,19 +49,28 @@ type Event struct {
 	RetryDelivery bool `json:"retry_delivery,omitempty"`
 	// TitleFixable marks a disc whose title a person can still correct:
 	// its message offers "Wrong title?".
-	TitleFixable bool      `json:"title_fixable,omitempty"`
-	Warnings     []string  `json:"warnings,omitempty"`
-	Label        string    `json:"label,omitempty"`
-	Title        string    `json:"title,omitempty"`
-	Outputs      []string  `json:"outputs,omitempty"`
-	Error        string    `json:"error,omitempty"`
-	Elapsed      string    `json:"elapsed,omitempty"`
-	Time         time.Time `json:"time"`
+	TitleFixable bool     `json:"title_fixable,omitempty"`
+	Warnings     []string `json:"warnings,omitempty"`
+	Label        string   `json:"label,omitempty"`
+	Title        string   `json:"title,omitempty"`
+	Outputs      []string `json:"outputs,omitempty"`
+	Error        string   `json:"error,omitempty"`
+	Elapsed      string   `json:"elapsed,omitempty"`
+	// URL is where to go about it, e.g. the forum post with the new key.
+	URL  string    `json:"url,omitempty"`
+	Time time.Time `json:"time"`
 }
 
 // Send delivers the event; failures are logged, never fatal.
 func (n *Notifier) Send(ctx context.Context, ev Event) {
-	_ = n.send(ctx, ev)
+	_, _ = n.send(ctx, ev)
+}
+
+// Deliver is Send for an event that has to get through: it reports whether
+// at least one target took it, so that the caller can try again.
+func (n *Notifier) Deliver(ctx context.Context, ev Event) bool {
+	taken, _ := n.send(ctx, ev)
+	return taken > 0
 }
 
 // Test sends a test event and reports the first failure, for the
@@ -70,12 +79,14 @@ func (n *Notifier) Test(ctx context.Context) error {
 	if n == nil || (n.WebhookURL == "" && n.NtfyURL == "" && !n.Discord.enabled() && !n.Owner.enabled()) {
 		return errors.New("no notification target is configured")
 	}
-	return n.send(ctx, Event{Type: "test", Title: "Test"})
+	_, err := n.send(ctx, Event{Type: "test", Title: "Test"})
+	return err
 }
 
-func (n *Notifier) send(ctx context.Context, ev Event) error {
+// send returns how many targets took the event, and why others did not.
+func (n *Notifier) send(ctx context.Context, ev Event) (taken int, err error) {
 	if n == nil || (n.WebhookURL == "" && n.NtfyURL == "" && !n.Discord.enabled() && !n.Owner.enabled()) {
-		return nil
+		return 0, nil
 	}
 	if ev.Time.IsZero() {
 		ev.Time = time.Now()
@@ -89,6 +100,7 @@ func (n *Notifier) send(ctx context.Context, ev Event) error {
 	var errs []error
 	report := func(target string, err error) {
 		if err == nil {
+			taken++
 			return
 		}
 		errs = append(errs, fmt.Errorf("%s: %w", target, err))
@@ -103,7 +115,7 @@ func (n *Notifier) send(ctx context.Context, ev Event) error {
 		if n.Discord.enabled() {
 			report("discord", n.Discord.send(ctx, client, ev))
 		}
-		return errors.Join(errs...)
+		return taken, errors.Join(errs...)
 	}
 	if n.WebhookURL != "" {
 		body, _ := json.Marshal(ev)
@@ -122,6 +134,9 @@ func (n *Notifier) send(ctx context.Context, ev Event) error {
 			if ev.Type == "failed" {
 				req.Header.Set("Priority", "high")
 			}
+			if ev.URL != "" {
+				req.Header.Set("Click", ev.URL)
+			}
 			if n.NtfyToken != "" {
 				req.Header.Set("Authorization", "Bearer "+n.NtfyToken)
 			}
@@ -136,7 +151,7 @@ func (n *Notifier) send(ctx context.Context, ev Event) error {
 	if forOwner != nil {
 		report("discord owner", n.Owner.send(ctx, client, *forOwner))
 	}
-	return errors.Join(errs...)
+	return taken, errors.Join(errs...)
 }
 
 // route splits an event between the main Discord channel and the owner's.
@@ -146,7 +161,7 @@ func (n *Notifier) route(ev Event) (forDrive, forOwner *Event) {
 		return &ev, nil
 	}
 	switch ev.Type {
-	case "storage", "expiring", "drive_lost", "drive_back":
+	case "storage", "expiring", "drive_lost", "drive_back", "makemkv_key":
 		return nil, &ev
 	case "review", "test":
 		return &ev, &ev
@@ -234,6 +249,8 @@ func ntfyBody(ev Event) string {
 		return ev.Error
 	case "part":
 		return ev.Summary
+	case "makemkv_key":
+		return ev.Summary + "\n" + ev.URL
 	}
 	return ev.Drive
 }

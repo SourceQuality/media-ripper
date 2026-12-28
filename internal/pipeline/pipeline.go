@@ -93,6 +93,7 @@ type Manager struct {
 	recent  []*Job
 	started time.Time
 	storage storageMonitor
+	beta    betaKeyMonitor
 	// runCtx is Run's context: once it is done the service is stopping,
 	// and jobs ending then are paused, not cancelled.
 	runCtx context.Context
@@ -140,6 +141,7 @@ func New(deps Deps) *Manager {
 		deps.Port = drive.Port
 	}
 	m := &Manager{deps: deps, log: deps.Logger, started: time.Now(), deliverSlot: make(chan struct{}, 1)}
+	m.beta.wake = make(chan struct{}, 1)
 	m.live = &notify.LiveMessages{File: filepath.Join(deps.Config.StateDir(), "discord-messages.json")}
 	m.SetConfig(deps.Config)
 	return m
@@ -161,6 +163,8 @@ func (m *Manager) SetConfig(cfg *config.Config) []string {
 			m.log.Warn("write makemkv settings", "err", err)
 		}
 	}
+	m.lookAtKey(cfg)
+	m.wakeBetaKey()
 	return restart
 }
 
@@ -257,7 +261,7 @@ func (m *Manager) Run(ctx context.Context) error {
 
 	var wg sync.WaitGroup
 	m.resumeFilmSets()
-	wg.Add(7)
+	wg.Add(8)
 	go func() {
 		defer wg.Done()
 		<-ctx.Done()
@@ -278,6 +282,10 @@ func (m *Manager) Run(ctx context.Context) error {
 	go func() {
 		defer wg.Done()
 		m.watchStorage(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		m.watchBetaKey(ctx)
 	}()
 	go func() {
 		defer wg.Done()
