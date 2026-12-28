@@ -10,7 +10,8 @@
     setup = st.setup;
     if (setup) {
       $('#heading').textContent = 'Create your account';
-      $('#intro').textContent = 'Media Ripper has no account yet. Choose the user name and password for this ripper; you will use them to sign in from now on.';
+      $('#intro').textContent = 'This ripper has no account yet. Choose the user name and password you will sign in with from now on.';
+      $('#intro').classList.remove('hidden');
       $('#password').autocomplete = 'new-password';
       $('#confirm-row').classList.remove('hidden');
       $('#submit').textContent = 'Create account';

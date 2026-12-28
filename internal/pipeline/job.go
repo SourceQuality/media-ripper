@@ -242,8 +242,26 @@ func summarize(d *makemkv.Disc) []TitleSummary {
 	return out
 }
 
+// lastJob keeps job ids apart: two drives polled on the same tick can start
+// their jobs within the same millisecond, and the id is the start time.
+var lastJob struct {
+	sync.Mutex
+	at time.Time
+}
+
+func jobStart() time.Time {
+	lastJob.Lock()
+	defer lastJob.Unlock()
+	now := time.Now().Truncate(time.Millisecond)
+	if !now.After(lastJob.at) {
+		now = lastJob.at.Add(time.Millisecond)
+	}
+	lastJob.at = now
+	return now
+}
+
 func newJob(drive string, rt *runtime) *Job {
-	now := time.Now()
+	now := jobStart()
 	return &Job{
 		mu:        &sync.Mutex{},
 		rt:        rt,

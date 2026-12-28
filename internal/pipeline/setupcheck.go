@@ -17,7 +17,7 @@ import (
 // SetupItem is one line of the setup check.
 type SetupItem struct {
 	Name   string `json:"name"`
-	State  string `json:"state"` // ok | warn | bad | off
+	State  string `json:"state"` // ok, warn, bad, off or later (could not be looked at now)
 	Detail string `json:"detail"`
 }
 
@@ -86,7 +86,7 @@ func (m *Manager) SetupCheck(ctx context.Context) []SetupItem {
 func (m *Manager) checkMakeMKV(ctx context.Context, rt *runtime) SetupItem {
 	for _, d := range m.Snapshot().Drives {
 		if d.Job != nil && !d.Job.Stage.Terminal() {
-			return SetupItem{"MakeMKV", "ok", "busy with a disc right now, so its version was not asked for"}
+			return SetupItem{"MakeMKV", "later", "not checked while a disc is being ripped; check again when the drives are idle"}
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)

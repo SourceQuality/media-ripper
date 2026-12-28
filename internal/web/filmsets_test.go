@@ -103,7 +103,9 @@ func TestAppConnectionTest(t *testing.T) {
 		}
 	}))
 	defer app.Close()
-	_, do := testServer(t, func(cfg *config.Config) { cfg.Arr.Radarr.URL, cfg.Arr.Radarr.APIKey = "http://saved.invalid", "saved-key" })
+	_, do := testServer(t, func(cfg *config.Config) {
+		cfg.Arr.Radarr.URL, cfg.Arr.Radarr.APIKey = "http://saved.invalid", "saved-key"
+	})
 	if code, body := do("POST", "/api/arr/radarr/test", `{"url":"`+app.URL+`"}`); code != http.StatusBadGateway || !strings.Contains(body, "enter the API key") || len(keys) != 0 {
 		t.Fatalf("other address without a key: %d %s, keys sent %v", code, body, keys)
 	}
@@ -121,5 +123,27 @@ func TestSetupCheck(t *testing.T) {
 	code, body := do("GET", "/api/setup-check", "")
 	if code != 200 || !strings.Contains(body, `"MakeMKV"`) || !strings.Contains(body, `"bad"`) || !strings.Contains(body, "no optical drive found") {
 		t.Fatalf("setup check: %d %s", code, body)
+	}
+}
+
+// Every page file the browser asks for is served, with a type it accepts for
+// a module, and the addresses from before the redesign still lead somewhere.
+func TestPagesServed(t *testing.T) {
+	cfg := config.Default()
+	cfg.Output.Path, cfg.Auth.Enabled = t.TempDir(), false
+	st, _ := store.Open(t.TempDir())
+	srv := httptest.NewServer((&Server{Manager: pipeline.New(pipeline.Deps{Config: &cfg, Store: st}), Store: st}).Handler())
+	defer srv.Close()
+	for path, typ := range map[string]string{"/": "text/html", "/style.css": "text/css", "/theme.js": "javascript", "/history.html": "text/html", "/settings.html": "text/html",
+		"/app/main.js": "javascript", "/app/lib.js": "javascript", "/app/now.js": "javascript", "/app/disc.js": "javascript", "/app/discs.js": "javascript",
+		"/app/sets.js": "javascript", "/app/settings.js": "javascript", "/app/identity.js": "javascript"} {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Content-Type"), typ) {
+			t.Errorf("%s: %d %s", path, resp.StatusCode, resp.Header.Get("Content-Type"))
+		}
 	}
 }

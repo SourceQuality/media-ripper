@@ -148,7 +148,7 @@ this disc back in". The JSON webhook and ntfy still get every event.
 
 **A wrong title** is fixed from the disc's Discord message (**It's a movie**
 or **It's a TV show**, then pick it from Radarr's or Sonarr's search) or with
-**Wrong title?** on its card in the web UI, which has the same switch. It
+**Change title** in the web UI, which has the same switch. It
 works while the disc rips (the files are renamed and imported as corrected
 once the copying is done), while it waits for review, and after it is done:
 files the app did not take are imported again, and a movie Radarr took is
@@ -159,7 +159,7 @@ Sonarr took are left to Sonarr unless the disc turns out to be a movie.
 Switching between movie and TV, or naming an unidentified disc, chooses the
 titles again by the usual rules: the main feature for a movie, the
 episode-length titles in playback order from where the season stopped for TV
-(set them one by one in **Review** if that is wrong). When those titles were
+(set them one by one with **Check titles** if that is wrong). When those titles were
 not ripped, a disc still in the drive is ripped again straight away, reusing
 what was ripped; a disc already out is ripped as corrected the next time it
 goes in, though it was ripped before. A wrong movie or series that
@@ -291,21 +291,30 @@ media-ripper eject /dev/sr0
 title list, the lookup result, which titles were picked and why each other
 title was skipped.
 
-The web UI on port 8080 shows each drive, the current rip with progress and
-ETA, and a history with per-job logs. Buttons: Cancel, Eject, and Rip (which
-forces a disc that was ripped before). The Settings page edits every key in
-the config file; Save validates, writes the file and applies the change to
-the running daemon. Drives, workspace, the listen address and logging need a
-restart, and the page says so. Keys set through `MR_*` environment variables
-show as locked, since the environment would win again on the next start.
-Saving rewrites the file without comments, so keep `config.example.yaml` as
-the reference. `GET /api/status`, `/api/history`, `/api/series` and
+The web UI on port 8080 has four pages. **Now** starts with whatever needs a
+person (titles to check, a disc to label, an import that failed), then shows
+each drive and what just finished. **Discs** lists everything ripped, with
+search; a disc's own page has its titles, files and log, and every action:
+check titles, change the title, retry an import or a delivery, rip it again
+next time, or add it to TheDiscDB. **Sets** has films on several discs, box
+sets, and the episode each TV season goes on with. **Settings** edits every
+key in the config file: Save validates, writes the file and applies the change
+to the running daemon. Drives, workspace, the listen address and logging need
+a restart, and the page says so. Keys set through `MR_*` environment variables
+are marked "set outside", since the environment would win again on the next
+start. Radarr and Sonarr can be tested before saving, and **Setup check** goes
+through everything a rip depends on. Saving rewrites the file without
+comments, so keep `config.example.yaml` as the reference.
+
+`GET /api/status`, `/api/history`, `/api/series`, `/api/film-sets` and
 `/api/config` give the same as JSON (`PUT /api/config` saves);
-`POST /api/series/reset` with `{"series":"tmdb:1668","season":1}` restarts
-episode numbering for a season.
+`POST /api/series/next` with `{"series":"tmdb:1668","season":1,"next":5}` sets
+the episode the next disc of a season starts with, and `/api/series/reset`
+starts the season over.
 
 State lives in `workspace/state/`: `history.jsonl`, `discs.json` (ripped
-fingerprints) and `series.json` (next episode per season). All plain JSON;
+fingerprints), `series.json` (next episode per season) and `filmsets.json`
+(films waiting for more discs). All plain JSON;
 delete an entry to make the daemon forget it.
 
 ## HTTPS
@@ -349,6 +358,33 @@ and imported, bytes and hours delivered, verified discs, reviews waiting,
 drive activity and speeds, and the library storage's state, probe time and
 free space. `GET /api/stats` has the same totals as JSON; the History page
 shows them.
+
+## Films on several discs
+
+Some films are split over two or more discs. Each disc is ripped as usual, but
+what it gives waits in `_incoming/_parts/` until every disc is there. The page
+and the notification say which disc to put in next; the order does not matter,
+and other discs can go in between. Then the discs are joined into one file,
+which goes into the library (or to Radarr) like any film.
+
+- **Recognised by itself:** a disc whose label or TheDiscDB entry has a disc
+  number and whose feature is 25% to 80% of the film's listed length. A bonus
+  disc of a film that was already ripped whole is not taken for a part.
+- **Marked by you:** for other discs, tick **This movie is split over several
+  discs** when checking its titles, labelling it, or with **Change title**, and
+  say which disc it is.
+- **On the Sets page** you can finish a film without a missing disc, say that
+  there are more discs, or stop waiting (the files stay in `_parts`).
+
+Joining needs `mkvmerge` (mkvtoolnix; in the Docker image and installed by the
+Debian installer). Nothing is re-encoded, and chapters carry on from disc to
+disc. A sound track or subtitle that is not on every disc cannot run through
+the whole film; the disc's page names the ones that end early or were left
+out. While joining, the library needs room for the film twice.
+
+With `output.split_films: parts` the discs stay separate files,
+`Film (2001) - part1.mkv` and so on, which Plex and Jellyfin play as one film.
+With Radarr they are always joined, because Radarr keeps one file per movie.
 
 ## TV episode numbering
 

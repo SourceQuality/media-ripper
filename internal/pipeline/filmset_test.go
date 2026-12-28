@@ -293,3 +293,16 @@ func TestDetectPart(t *testing.T) {
 		t.Fatalf("bonus disc taken for part %+v", p)
 	}
 }
+
+// Two drives can start a disc in the same millisecond; their records must
+// not be mixed up.
+func TestJobIDsAreUnique(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 500; i++ {
+		id := newJob("/dev/fake0", nil).ID
+		if seen[id] {
+			t.Fatalf("job id %s twice", id)
+		}
+		seen[id] = true
+	}
+}
