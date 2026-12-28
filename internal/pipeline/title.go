@@ -87,6 +87,11 @@ func (m *Manager) CorrectTitle(ctx context.Context, id string, e ReviewEdit) (Jo
 	if err := validEdit(&e); err != nil {
 		return Job{}, "", err
 	}
+	done, err := m.work(id)
+	if err != nil {
+		return Job{}, "", err
+	}
+	defer done()
 	titleMu.Lock()
 	defer titleMu.Unlock()
 	if raw, ok := m.deps.Store.Review(id); ok {

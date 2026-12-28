@@ -218,16 +218,28 @@ func (m *Manager) finishEjected(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	type pausedRip struct {
+		snap Job
+		dir  string
+		done func()
+	}
+	var waiting []pausedRip
 	for _, e := range entries {
 		dir := filepath.Join(cfg.RipDir(), e.Name())
 		snap, err := readPaused(dir)
 		if err != nil || !snap.Ejected || snap.Selection == nil {
 			continue // the disc's runner resumes it when the disc is in
 		}
-		if ctx.Err() != nil {
-			return
+		if done, err := m.work(snap.ID); err == nil {
+			waiting = append(waiting, pausedRip{*snap, dir, done})
 		}
-		m.finishOffline(ctx, *snap, dir)
+	}
+	// One after another, which can take hours.
+	for _, p := range waiting {
+		if ctx.Err() == nil {
+			m.finishOffline(ctx, p.snap, p.dir)
+		}
+		p.done()
 	}
 }
 

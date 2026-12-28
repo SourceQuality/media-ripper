@@ -139,6 +139,10 @@ type Manager struct {
 	joining map[string]bool
 	// checklist is a person's own list of discs, as last read.
 	checklist checklistCache
+	// working counts, by job, the work being done from a saved record;
+	// clearing are the jobs whose record is being removed.
+	working  map[string]int
+	clearing map[string]bool
 	// asked counts what people asked for that is still being done.
 	asked atomic.Int32
 	// used is when that last changed, and previewed when a preview last
