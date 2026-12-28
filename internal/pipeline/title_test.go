@@ -43,6 +43,9 @@ type fakeApp struct {
 	// it from answering once it has imported.
 	hold, down, away bool
 	refuses          string
+	// spells is how it names its files in the file browser, when it does so
+	// in another way than in its list.
+	spells *strings.Replacer
 	// gate, when set, has it look at a folder only once that is closed;
 	// looks counts the times it was asked to.
 	gate     chan struct{}
@@ -429,6 +432,10 @@ func (a *fakeApp) serve(w http.ResponseWriter, r *http.Request) {
 		out := a.list(id)
 		a.mu.Unlock()
 		write(out)
+	case p == "/api/v3/filesystem" && a.spells != nil:
+		answer := httptest.NewRecorder()
+		folderFor(answer, r)
+		_, _ = a.spells.WriteString(w, answer.Body.String())
 	case p == "/api/v3/filesystem":
 		folderFor(w, r)
 	case p == "/api/v3/manualimport" && r.Method == http.MethodPost:

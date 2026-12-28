@@ -153,14 +153,22 @@ func TestLibraryEndpoints(t *testing.T) {
 			Library: []pipeline.AppFile{{ID: 3, Path: filepath.Join(lib, "film.mkv"), Size: 9, Quality: "Remux-1080p"}}}}}); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := do("POST", "/api/jobs/one/keep-library", ""); code != 200 || !strings.Contains(body, `"import": "library file kept"`) {
+	shown := `{"library": [{"id": 3, "size": 9}]}`
+	for _, body := range []string{"", "{}", `{"library": [{"id": 3, "size": 8}]}`} {
+		for _, path := range []string{"/api/jobs/one/keep-library", "/api/jobs/one/replace-library"} {
+			if code, got := do("POST", path, body); code != 400 {
+				t.Fatalf("%s %s: %d %s", path, body, code, got)
+			}
+		}
+	}
+	if code, body := do("POST", "/api/jobs/one/keep-library", shown); code != 200 || !strings.Contains(body, `"import": "library file kept"`) {
 		t.Fatalf("keep: %d %s", code, body)
 	}
 	if _, err := os.Stat(staged); !os.IsNotExist(err) {
 		t.Fatal("still there")
 	}
 	for _, path := range []string{"/api/jobs/one/keep-library", "/api/jobs/one/replace-library", "/api/jobs/none/keep-library"} {
-		if code, body := do("POST", path, ""); code != 400 {
+		if code, body := do("POST", path, shown); code != 400 {
 			t.Fatalf("%s: %d %s", path, code, body)
 		}
 	}

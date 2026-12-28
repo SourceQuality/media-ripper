@@ -22,6 +22,10 @@ func write(t *testing.T, path string, size int) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if filepath.Ext(path) == ".mkv" && size >= 21 {
+		cutMKV(t, path, size, size) // a whole one
+		return
+	}
 	if err := os.WriteFile(path, make([]byte, size), 0o644); err != nil {
 		t.Fatal(err)
 	}

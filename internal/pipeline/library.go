@@ -50,7 +50,30 @@ func (o Output) held() bool { return o.contested() && !o.Replace }
 
 // keepable reports whether a contested file can be given up for the library's.
 func (o Output) keepable() bool {
-	return len(o.Lacks) == 0 && !slices.ContainsFunc(o.Library, cutOffFile)
+	return len(o.Lacks) == 0 && !o.libraryCutOff() && !o.unsure()
+}
+
+// libraryCutOff reports whether the library has only a part of the file.
+func (o Output) libraryCutOff() bool { return slices.ContainsFunc(o.Library, cutOffFile) }
+
+// unsure reports whether the library may have only the first part of the file:
+// what it has is smaller, and could not be checked.
+func (o Output) unsure() bool {
+	return slices.ContainsFunc(o.Library, func(f AppFile) bool { return f.Unread && f.Size < o.Size })
+}
+
+// sameChoice reports whether a disc still waits for a choice between the
+// library files that a person was shown. Others may have come since.
+func sameChoice(s Job, shown []AppFile) bool {
+	var now []AppFile
+	for _, o := range s.Outputs {
+		if o.contested() {
+			now = append(now, o.Library...)
+		}
+	}
+	return slices.EqualFunc(now, shown, func(a, b AppFile) bool {
+		return a.ID == b.ID && a.Size == b.Size && a.CutOff == b.CutOff
+	})
 }
 
 // shown reports whether these are the library's files that a person was shown.
@@ -62,6 +85,11 @@ func (o Output) shown(files []arr.File) bool {
 
 // hold has a file wait for a person to choose between it and the library's.
 func (o *Output) hold(kind arr.Kind, library []AppFile, lacks []string) {
+	for i, f := range library { // one found cut off stays so while it can't be read
+		if n := slices.IndexFunc(o.Library, func(w AppFile) bool { return w.CutOff && w.ID == f.ID && w.Size == f.Size }); f.Unread && n >= 0 {
+			library[i] = o.Library[n]
+		}
+	}
 	o.Library, o.Lacks, o.Replace = library, lacks, false
 	o.Import = fmt.Sprintf("not imported: %s already has %s", appName(kind), describeLibrary(library))
 	if len(lacks) > 0 {
@@ -180,14 +208,34 @@ func warnHeld(job *Job, kind arr.Kind) {
 	job.warn(fmt.Sprintf("%s already has %s", kind, what))
 }
 
-var errNothingHeld = errors.New("no library file to choose")
+// heldWarnings brings the warnings about files that are held back up to date.
+// Those about files that failed for another reason stay.
+func heldWarnings(job *Job, kind arr.Kind) {
+	job.set(func(j *Job) {
+		if onlyHeld(*j) {
+			j.Warnings = withoutApp(j.Warnings, kind)
+		}
+		j.Warnings = slices.DeleteFunc(slices.Clone(j.Warnings), func(w string) bool { return strings.HasPrefix(w, string(kind)+" already has ") })
+	})
+	warnHeld(job, kind)
+}
+
+var (
+	errNothingHeld   = errors.New("no library file to choose")
+	errChoiceChanged = errors.New("library files have changed, choose again")
+)
 
 // ReplaceLibrary imports a disc's files that were held back, in the place of
-// those that Radarr or Sonarr has. They delete theirs.
-func (m *Manager) ReplaceLibrary(ctx context.Context, id string) (Job, error) {
+// those that Radarr or Sonarr has. They delete theirs. shown are the library
+// files that the person chose to have replaced, in the order of the outputs.
+func (m *Manager) ReplaceLibrary(ctx context.Context, id string, shown []AppFile) (Job, error) {
 	return m.retryImport(ctx, id, true, func(job *Job) error {
-		if !slices.ContainsFunc(job.Snapshot().Outputs, Output.contested) {
+		s := job.Snapshot()
+		if !slices.ContainsFunc(s.Outputs, Output.contested) {
 			return errNothingHeld
+		}
+		if !sameChoice(s, shown) {
+			return errChoiceChanged
 		}
 		job.set(func(j *Job) {
 			for i, o := range j.Outputs {
@@ -215,7 +263,7 @@ func (m *Manager) only(job *Job) func(id string, raw json.RawMessage) any {
 // in their place, and deletes them from the staging folder. The app's files
 // are looked up again first: nothing is deleted unless they are those that
 // the person was shown, and on the app's disk.
-func (m *Manager) KeepLibrary(ctx context.Context, id string) (Job, error) {
+func (m *Manager) KeepLibrary(ctx context.Context, id string, shown []AppFile) (Job, error) {
 	release, err := m.claim(id)
 	if err != nil {
 		return Job{}, err
@@ -228,6 +276,9 @@ func (m *Manager) KeepLibrary(ctx context.Context, id string) (Job, error) {
 	s := job.Snapshot()
 	if s.Stage != StageDone || !slices.ContainsFunc(s.Outputs, Output.contested) {
 		return Job{}, errNothingHeld
+	}
+	if !sameChoice(s, shown) {
+		return Job{}, errChoiceChanged
 	}
 	client := m.rt.Load().arrFor(s.Identity)
 	if client == nil {
@@ -271,8 +322,9 @@ func (m *Manager) KeepLibrary(ctx context.Context, id string) (Job, error) {
 		}
 		if !reflect.DeepEqual(now, o) { // the choice is another one than was shown
 			job.set(func(j *Job) { j.Outputs[i] = now })
+			heldWarnings(job, client.Kind)
 			record()
-			return Job{}, kept
+			return Job{}, cmp.Or(kept, errChoiceChanged)
 		}
 		if !give[i] && o.keepable() {
 			return Job{}, kept
@@ -294,6 +346,7 @@ func (m *Manager) KeepLibrary(ctx context.Context, id string) (Job, error) {
 		job.set(func(j *Job) { j.Outputs[i].Import, j.Outputs[i].Replace = libraryKept, false })
 	}
 	job.set(func(j *Job) { j.Warnings = importWarnings(*j, client.Kind) })
+	heldWarnings(job, client.Kind)
 	if now := job.Snapshot(); !slices.ContainsFunc(mainOutputs(now.Outputs), func(o Output) bool { return !o.settled() }) {
 		m.placeExtras(job, client, t.item)
 	}
@@ -333,14 +386,18 @@ func (m *Manager) whyNotGiveUp(ctx context.Context, lib *appFiles, client *arr.C
 	if err != nil {
 		return "", fmt.Errorf("%w, nothing deleted", err)
 	}
-	if !slices.Equal(lacks, o.Lacks) || !slices.ContainsFunc(o.Library, cutOffFile) && slices.ContainsFunc(now, cutOffFile) {
-		o.hold(client.Kind, now, lacks)
+	is := *o
+	is.hold(client.Kind, now, lacks)
+	if !slices.Equal(lacks, o.Lacks) || is.libraryCutOff() && !o.libraryCutOff() || is.unsure() && !o.unsure() {
+		*o = is
 	}
 	switch {
-	case len(o.Lacks) > 0:
-		return fmt.Sprintf("%s has no %s", app, strings.Join(o.Lacks, ", ")), nil
-	case slices.ContainsFunc(o.Library, cutOffFile):
+	case len(is.Lacks) > 0:
+		return fmt.Sprintf("%s has no %s", app, strings.Join(is.Lacks, ", ")), nil
+	case is.libraryCutOff():
 		return app + "'s file is incomplete", nil
+	case is.unsure():
+		return fmt.Sprintf("could not check whether %s's file is complete", app), nil
 	}
 	return "", nil
 }

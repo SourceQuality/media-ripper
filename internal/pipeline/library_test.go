@@ -54,6 +54,26 @@ func (e *env) bluray(t *testing.T, j Job, episodes ...int) {
 	}
 }
 
+// shown are the library files that a person sees in a disc's dialog.
+func (e *env) shown(id string) []AppFile {
+	var files []AppFile
+	j, _ := e.m.Record(id)
+	for _, o := range j.Outputs {
+		if o.contested() {
+			files = append(files, o.Library...)
+		}
+	}
+	return files
+}
+
+func (e *env) keep(ctx context.Context, id string) (Job, error) {
+	return e.m.KeepLibrary(ctx, id, e.shown(id))
+}
+
+func (e *env) replace(ctx context.Context, id string) (Job, error) {
+	return e.m.ReplaceLibrary(ctx, id, e.shown(id))
+}
+
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
@@ -86,12 +106,12 @@ func TestLibraryFileNotReplacedUnasked(t *testing.T) {
 	if r, err := e.m.RetryImport(ctx, j.ID); err != nil || !onlyHeld(r) || app.started() != 0 {
 		t.Fatalf("retried: %v %+v", err, r.Outputs)
 	}
-	e.check(t, ImportCheck{Missing: 1})
+	e.check(t, ImportCheck{InLibrary: 1})
 	if worthRetrying(j) {
 		t.Fatal("tried again by itself, over and over")
 	}
 
-	r, err := e.m.ReplaceLibrary(ctx, j.ID)
+	r, err := e.replace(ctx, j.ID)
 	if err != nil || importFailed(r) || len(r.Warnings) != 0 {
 		t.Fatalf("replaced: %v %+v %q", err, r.Outputs, r.Warnings)
 	}
@@ -105,7 +125,7 @@ func TestLibraryFileNotReplacedUnasked(t *testing.T) {
 	if lines, _ := progressLines(r); len(lines) != 1 || !strings.Contains(lines[0], "imported, replaced Remux-1080p") {
 		t.Fatalf("lines = %q", lines)
 	}
-	if _, err := e.m.ReplaceLibrary(ctx, j.ID); !errors.Is(err, errNotFailed) {
+	if _, err := e.replace(ctx, j.ID); !errors.Is(err, errNotFailed) {
 		t.Fatalf("again: %v", err)
 	}
 }
@@ -142,7 +162,7 @@ func TestKeepLibraryFile(t *testing.T) {
 	j := e.failed(t, "film", film("Wrong Movie", 2000, 1), guessedWEB, "Wrong Movie (2000)/a.mkv", 1000, "_extras/film/Making Of.mkv", 50)
 	j.Outputs[1].Extra, j.Outputs[1].Import = "Featurettes", ""
 	e.bluray(t, j)
-	if _, err := e.m.KeepLibrary(ctx, "film"); !errors.Is(err, errNothingHeld) {
+	if _, err := e.keep(ctx, "film"); !errors.Is(err, errNothingHeld) {
 		t.Fatalf("before it was held: %v", err)
 	}
 	r, err := e.m.RetryImport(ctx, "film")
@@ -154,7 +174,7 @@ func TestKeepLibraryFile(t *testing.T) {
 	// Nothing is deleted unless the library's file is there.
 	refused := func(what, want string) {
 		t.Helper()
-		if r, err := e.m.KeepLibrary(ctx, "film"); err == nil || !strings.Contains(err.Error(), want) || !exists(staged) {
+		if r, err := e.keep(ctx, "film"); err == nil || !strings.Contains(err.Error(), want) || !exists(staged) {
 			t.Fatalf("%s: %v %+v", what, err, r.Outputs)
 		}
 		if got, _ := e.m.Record("film"); !onlyHeld(got) {
@@ -182,7 +202,7 @@ func TestKeepLibraryFile(t *testing.T) {
 	refused("another rip by now", "another file by now")
 	write(t, staged, 1000)
 
-	r, err = e.m.KeepLibrary(ctx, "film")
+	r, err = e.keep(ctx, "film")
 	if err != nil || r.Outputs[0].Import != libraryKept || importFailed(r) || len(r.Warnings) != 0 || r.Elapsed != j.Elapsed {
 		t.Fatalf("kept: %v %+v %q", err, r.Outputs, r.Warnings)
 	}
@@ -200,7 +220,7 @@ func TestKeepLibraryFile(t *testing.T) {
 	if _, err := e.m.RetryImport(ctx, "film"); !errors.Is(err, errNotFailed) {
 		t.Fatalf("retry: %v", err)
 	}
-	if _, err := e.m.KeepLibrary(ctx, "film"); !errors.Is(err, errNothingHeld) {
+	if _, err := e.keep(ctx, "film"); !errors.Is(err, errNothingHeld) {
 		t.Fatalf("again: %v", err)
 	}
 	e.check(t, ImportCheck{})
@@ -248,7 +268,7 @@ func TestReplaceCarriesOn(t *testing.T) {
 			e.m.retryFailedImports(context.Background(), arr.Radarr, map[string]int{}, time.Now().Add(24*time.Hour))
 			return nil
 		},
-		"chosen again": func(e *env) error { _, err := e.m.ReplaceLibrary(context.Background(), "film"); return err },
+		"chosen again": func(e *env) error { _, err := e.replace(context.Background(), "film"); return err },
 	} {
 		t.Run(name, func(t *testing.T) { replaceCarriesOn(t, again) })
 	}
@@ -263,7 +283,7 @@ func replaceCarriesOn(t *testing.T, again func(*env) error) {
 		t.Fatalf("held: %v %+v", err, r.Outputs)
 	}
 	app.set(func() { app.down = true })
-	r, err := e.m.ReplaceLibrary(ctx, "film")
+	r, err := e.replace(ctx, "film")
 	if err != nil || !importFailed(r) || onlyHeld(r) || !worthRetrying(r) || !r.Outputs[0].Replace || !exists(lib) {
 		t.Fatalf("Radarr away: %v %+v", err, r.Outputs)
 	}
@@ -290,7 +310,7 @@ func TestReplacedNamedAfterInterruption(t *testing.T) {
 	if o := j.Outputs[0]; !o.Replace || len(o.Library) != 1 || o.held() {
 		t.Fatalf("interrupted: %+v", j.Outputs)
 	}
-	if _, err := e.m.KeepLibrary(context.Background(), j.ID); err == nil || !strings.Contains(err.Error(), "is importing the rip") || !exists(j.Outputs[0].Path) {
+	if _, err := e.keep(context.Background(), j.ID); err == nil || !strings.Contains(err.Error(), "is importing the rip") || !exists(j.Outputs[0].Path) {
 		t.Fatalf("kept the library's file during the import: %v", err)
 	}
 	app.letGo()
@@ -318,7 +338,7 @@ func TestReplaceOnlyTheFileShown(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := app.hasFile(t, it, "second.mkv", "Remux-1080p", 6000)
-	r, err := e.m.ReplaceLibrary(ctx, "film")
+	r, err := e.replace(ctx, "film")
 	if err != nil || !onlyHeld(r) || r.Outputs[0].Library[0].Path != second || !exists(second) || app.started() != 0 {
 		t.Fatalf("%v %+v", err, r.Outputs)
 	}
@@ -345,7 +365,7 @@ func TestHeldEpisodes(t *testing.T) {
 	if clearable(r) {
 		t.Fatal("a disc that is partly in can be cleared")
 	}
-	r, err = e.m.KeepLibrary(ctx, "disc")
+	r, err = e.keep(ctx, "disc")
 	if err != nil || r.Outputs[0].Import != libraryKept || r.Outputs[1].Import != "imported" || importFailed(r) || !exists(lib) || exists(r.Outputs[0].Path) {
 		t.Fatalf("%v %+v", err, r.Outputs)
 	}

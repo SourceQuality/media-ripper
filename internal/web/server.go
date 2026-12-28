@@ -741,7 +741,11 @@ func (s *Server) retryImport(w http.ResponseWriter, r *http.Request) {
 // Radarr/Sonarr has.
 func (s *Server) replaceLibrary(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	s.importing(w, func(ctx context.Context) (any, error) { return s.Manager.ReplaceLibrary(ctx, id) },
+	shown, ok := shownFiles(w, r)
+	if !ok {
+		return
+	}
+	s.importing(w, func(ctx context.Context) (any, error) { return s.Manager.ReplaceLibrary(ctx, id, shown) },
 		func() any { return s.running(id) })
 }
 
@@ -749,8 +753,24 @@ func (s *Server) replaceLibrary(w http.ResponseWriter, r *http.Request) {
 // ones Radarr/Sonarr has.
 func (s *Server) keepLibrary(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	s.importing(w, func(ctx context.Context) (any, error) { return s.Manager.KeepLibrary(ctx, id) },
+	shown, ok := shownFiles(w, r)
+	if !ok {
+		return
+	}
+	s.importing(w, func(ctx context.Context) (any, error) { return s.Manager.KeepLibrary(ctx, id, shown) },
 		func() any { return s.running(id) })
+}
+
+// shownFiles reads the library files that a person chose about.
+func shownFiles(w http.ResponseWriter, r *http.Request) ([]pipeline.AppFile, bool) {
+	var in struct {
+		Library []pipeline.AppFile `json:"library"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid library files"))
+		return nil, false
+	}
+	return in.Library, true
 }
 
 // checkImports compares the failed imports with Radarr and Sonarr and marks

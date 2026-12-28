@@ -327,9 +327,10 @@ func (c *Client) qualityProfileID(ctx context.Context) (int, error) {
 // WaitReady waits after Add until Sonarr has loaded the new series'
 // episodes. Sonarr fills them in with a background refresh; an import
 // started before that matches nothing and still reports "completed".
-// Radarr knows a movie as soon as it is added.
+// Radarr knows a movie as soon as it is added, but lists the files that its
+// folder has already only after such a refresh.
 func (c *Client) WaitReady(ctx context.Context, it Item, wait time.Duration) error {
-	if c.Kind != Sonarr || it.ID == 0 {
+	if it.ID == 0 {
 		return nil
 	}
 	poll := c.Poll
@@ -338,14 +339,16 @@ func (c *Client) WaitReady(ctx context.Context, it Item, wait time.Duration) err
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		eps, err := c.Episodes(ctx, it.ID)
-		if err != nil {
+		if c.Kind == Radarr {
+			// Without an answer the import goes on, as it always did.
+			if busy, err := c.refreshing(ctx, it.ID); err != nil || !busy || time.Now().After(deadline) {
+				return ctx.Err()
+			}
+		} else if eps, err := c.Episodes(ctx, it.ID); err != nil {
 			return err
-		}
-		if len(eps) > 0 {
+		} else if len(eps) > 0 {
 			return nil
-		}
-		if time.Now().After(deadline) {
+		} else if time.Now().After(deadline) {
 			return fmt.Errorf("sonarr had not loaded the episodes of %s after %s", it.Title, wait)
 		}
 		select {
@@ -354,6 +357,17 @@ func (c *Client) WaitReady(ctx context.Context, it Item, wait time.Duration) err
 		case <-time.After(poll):
 		}
 	}
+}
+
+// refreshing reports whether Radarr is reading a movie's data and folder.
+func (c *Client) refreshing(ctx context.Context, movieID int) (bool, error) {
+	list, err := c.commands(ctx)
+	return slices.ContainsFunc(list, func(q appCommand) bool {
+		var body struct {
+			MovieIDs []int `json:"movieIds"`
+		}
+		return q.Name == "RefreshMovie" && q.pending() && json.Unmarshal(q.Body, &body) == nil && slices.Contains(body.MovieIDs, movieID)
+	}), err
 }
 
 // Episodes lists a library series' episodes (Sonarr only).
@@ -847,13 +861,18 @@ type commandFile struct {
 	SeriesID int    `json:"seriesId"`
 }
 
+// pending reports whether the app has not finished the command.
+func (q appCommand) pending() bool {
+	return strings.EqualFold(q.Status, "queued") || strings.EqualFold(q.Status, "started")
+}
+
 // importing returns the files that the app is importing by this command or
 // has queued.
 func (q appCommand) importing() []commandFile {
 	var body struct {
 		Files []commandFile `json:"files"`
 	}
-	if st := strings.ToLower(q.Status); q.Name != "ManualImport" || st != "queued" && st != "started" || json.Unmarshal(q.Body, &body) != nil {
+	if q.Name != "ManualImport" || !q.pending() || json.Unmarshal(q.Body, &body) != nil {
 		return nil
 	}
 	return body.Files

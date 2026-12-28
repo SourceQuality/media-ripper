@@ -523,7 +523,7 @@ func knownTitle(kind arr.Kind, id *metadata.Identity) bool {
 	return kind == arr.Radarr && id.TMDBID > 0 || kind == arr.Sonarr && id.TVDBID > 0 || id.Year > 0
 }
 
-// arrReadyWait bounds how long a newly added series may take to load.
+// arrReadyWait bounds how long a newly added title may take to load.
 var arrReadyWait = 2 * time.Minute
 
 func absInt(n int) int {
@@ -730,11 +730,13 @@ func (t *heldTitle) inPlaceOf(s Job, o Output) (files []arr.File, lacks []string
 	}
 	has := map[int]bool{}
 	for _, f := range t.files {
-		if slices.ContainsFunc(t.episodes[f.ID], func(e arr.Episode) bool {
-			in := e.Season == season && e.Number >= first && e.Number <= last
-			has[e.Number] = has[e.Number] || in
-			return in
-		}) {
+		in := false
+		for _, e := range t.episodes[f.ID] {
+			if e.Season == season && e.Number >= first && e.Number <= last {
+				has[e.Number], in = true, true
+			}
+		}
+		if in {
 			files = append(files, f)
 		}
 	}

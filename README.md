@@ -133,7 +133,9 @@ the disc is listed under Needs attention as **Already in library**, and
 **Choose file** shows the quality and size of both files. **Keep library file**
 deletes the rip from the staging folder, after a check that the app still has
 its own file. **Replace library file** imports the rip, and the app deletes its
-file (into its recycling bin, if it has one).
+file (into its recycling bin, if it has one). A library file that media-ripper
+can't read is marked "not checked", and the rip can only be given up for it if
+the library's file is not smaller.
 
 An import that was interrupted can leave the first part of a film in the
 library, and the app lists it as if it was whole. media-ripper finds these when

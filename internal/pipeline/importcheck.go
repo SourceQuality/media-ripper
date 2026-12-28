@@ -29,9 +29,11 @@ import (
 // ImportCheck is what comparing the failed imports with the apps found, in
 // discs.
 type ImportCheck struct {
-	Imported int `json:"imported"` // there after all, and marked so
-	Missing  int `json:"missing"`  // not there, or not all of it
-	Unknown  int `json:"unknown"`  // not checked: Error says why
+	Imported   int `json:"imported"`   // there after all, and marked so
+	InLibrary  int `json:"in_library"` // the app has another file in their place
+	Incomplete int `json:"incomplete"` // the app has only a part of a file
+	Missing    int `json:"missing"`    // not there
+	Unknown    int `json:"unknown"`    // not checked: Error says why
 	// Error is why the first of the unknown ones was not checked.
 	Error string `json:"error,omitempty"`
 }
@@ -152,7 +154,12 @@ func (l *appFiles) onDisk(ctx context.Context, client *arr.Client, f arr.File) (
 			l.folders[key][x] = true
 		}
 	}
-	return l.folders[key][arr.File{Path: f.Path, Size: f.Size}], nil
+	for x := range l.folders[key] { // Windows does not mind the case, and spells it its own way
+		if x.Size == f.Size && strings.EqualFold(x.Path, f.Path) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // inLibrary finds a title in the app's library. Unlike ensureInLibrary it
@@ -199,8 +206,17 @@ func (m *Manager) CheckImports(ctx context.Context) (ImportCheck, error) {
 	return m.checkImports(ctx, true)
 }
 
+// unread reports whether a library file in the place of one of a disc's could
+// not be checked for being complete.
+func unread(s Job) bool {
+	return slices.ContainsFunc(s.Outputs, func(o Output) bool {
+		return o.held() && slices.ContainsFunc(o.Library, func(f AppFile) bool { return f.Unread })
+	})
+}
+
 // checkImports looks at the imports that an app was still working on or gave
-// no reason for, or at all of them.
+// no reason for and at library files that could not be read before, or at all
+// failed imports.
 func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, error) {
 	m.checkMu.Lock()
 	defer m.checkMu.Unlock()
@@ -225,14 +241,14 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 	lost := map[string]arr.Kind{} // the app is no longer at work on them
 	cut := &cutOffFiles{m: m, rips: map[string]map[string]cutOffRip{}}
 	defer func() {
-		m.importsLost(ctx, lost)
 		m.importsCutOff(ctx, cut.rips)
+		m.importsLost(ctx, lost)
 	}()
 	for _, s := range recs {
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
-		if !importFailed(s) || !all && !stillImporting(s) && !unexplained(s) || m.beingWorkedOn(s.ID) {
+		if !importFailed(s) || !all && !stillImporting(s) && !unexplained(s) && !unread(s) || m.beingWorkedOn(s.ID) {
 			continue // one that is being imported now will tell by itself
 		}
 		if !slices.ContainsFunc(mainOutputs(s.Outputs), func(o Output) bool { return !o.settled() }) {
@@ -250,7 +266,7 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 			continue
 		}
 		h.item = t.item
-		left := 0
+		left, other, part := 0, 0, 0 // not there; of these, another file or a part of it is
 		var away error
 		for _, o := range mainOutputs(s.Outputs) {
 			if o.settled() {
@@ -264,6 +280,11 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 				h.found[o.Path] = o.Size
 			} else {
 				left++
+				if o.libraryCutOff() {
+					part++
+				} else if o.contested() {
+					other++
+				}
 			}
 		}
 		if err != nil {
@@ -277,14 +298,22 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 				}
 				for _, o := range mainOutputs(s.Outputs) {
 					if _, ok := h.found[o.Path]; !ok && !o.settled() && away == nil {
-						_, away = cut.look(ctx, client, t, s, o)
+						var ok bool
+						if ok, away = cut.look(ctx, client, t, s, o); ok {
+							part++
+						}
 					}
 				}
 			}
 		}
-		if away != nil {
+		switch {
+		case away != nil:
 			unknown(away)
-		} else if left > 0 {
+		case part > 0:
+			res.Incomplete++
+		case left > 0 && other == left:
+			res.InLibrary++
+		case left > 0:
 			res.Missing++
 		}
 		if len(h.found) == 0 {
@@ -309,20 +338,10 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 			if ctx.Err() != nil {
 				return res, ctx.Err()
 			}
-			if busy, err := lib.importing(ctx, c.client, c.job); err != nil || busy {
-				continue
-			}
-			t, err := lib.title(ctx, c.client, c.job)
-			if err != nil {
-				continue
-			}
-			if _, ok, err := lib.find(ctx, c.client, t, c.job, c.out); err != nil || ok {
-				continue
-			}
-			if ok, err := cut.look(ctx, c.client, t, c.job, c.out); err != nil {
+			if part, err := m.stagedForPart(ctx, lib, cut, c); err != nil {
 				unknown(err)
-			} else if ok {
-				res.Missing++
+			} else if part {
+				res.Incomplete++
 			}
 		}
 	}
@@ -358,6 +377,22 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 	return res, nil
 }
 
+// stagedForPart reports whether the app has only a part of a file that is on
+// record as imported.
+func (m *Manager) stagedForPart(ctx context.Context, lib *appFiles, cut *cutOffFiles, c stagedCopy) (bool, error) {
+	if busy, err := lib.importing(ctx, c.client, c.job); err != nil || busy {
+		return false, err
+	}
+	t, err := lib.title(ctx, c.client, c.job)
+	if err != nil {
+		return false, err
+	}
+	if _, ok, err := lib.find(ctx, c.client, t, c.job, c.out); err != nil || ok {
+		return false, err
+	}
+	return cut.look(ctx, c.client, t, c.job, c.out)
+}
+
 // cutOffFiles are discs' files that the library has only the first part of, by
 // disc and path. Once the library does not answer it is not asked again.
 type cutOffFiles struct {
@@ -371,9 +406,11 @@ type cutOffRip struct {
 	held Output // held for a person to have the library's replaced
 }
 
-// look adds a file if the app has a cut-off one in its place.
+// look adds a file if the app has a cut-off one in its place, and reports
+// that. One that waits for a choice is brought up to date when the library's
+// file could not be read before.
 func (c *cutOffFiles) look(ctx context.Context, client *arr.Client, t *heldTitle, s Job, o Output) (bool, error) {
-	if len(t.files) == 0 || o.Replace || !o.keepable() || t.loadEpisodes(ctx, client) != nil {
+	if len(t.files) == 0 || o.Replace || len(o.Lacks) > 0 || o.libraryCutOff() || t.loadEpisodes(ctx, client) != nil {
 		return false, nil
 	}
 	files, lacks := t.inPlaceOf(s, o)
@@ -381,7 +418,14 @@ func (c *cutOffFiles) look(ctx context.Context, client *arr.Client, t *heldTitle
 		return false, c.away
 	}
 	var library []AppFile
-	if library, c.away = c.m.lookedAt(client, files); !slices.ContainsFunc(library, cutOffFile) {
+	library, c.away = c.m.lookedAt(client, files)
+	cut := slices.ContainsFunc(library, cutOffFile)
+	isUnread := func(f AppFile) bool { return f.Unread }
+	read := o.held() && o.shown(files) && slices.ContainsFunc(o.Library, isUnread) && !slices.ContainsFunc(library, isUnread)
+	if !cut && !read {
+		if n := slices.IndexFunc(library, isUnread); c.away == nil && (Output{Size: o.Size, Library: library}).unsure() {
+			return false, fmt.Errorf("cannot read %s", client.LocalPath(library[n].Path))
+		}
 		return false, c.away
 	}
 	if s.DiscType == "" && hasBlurayTitles(s) {
@@ -394,7 +438,7 @@ func (c *cutOffFiles) look(ctx context.Context, client *arr.Client, t *heldTitle
 		c.rips[s.ID] = map[string]cutOffRip{}
 	}
 	c.rips[s.ID][o.Path] = rip
-	return true, nil
+	return cut, c.away
 }
 
 // importsCutOff records them.
@@ -408,23 +452,32 @@ func (m *Manager) importsCutOff(ctx context.Context, cut map[string]map[string]c
 			continue // work on it has just begun
 		}
 		if s, ok := m.Record(id); ok && s.Stage == StageDone {
-			s.Outputs = slices.Clone(s.Outputs)
-			for i, o := range s.Outputs {
-				if rip, ok := rips[o.Path]; ok && o.Extra == "" && o.Import == rip.was {
-					s.Outputs[i] = rip.held
-				}
-			}
-			kind := m.importer(s)
-			s.Warnings = withoutApp(s.Warnings, kind)
-			job := m.jobOf(s)
-			warnHeld(job, kind)
-			if _, err := m.deps.Store.UpdateHistory(m.only(job)); err != nil {
-				m.log.Warn("write history", "err", err)
-			}
-			m.refreshRecent(job.Snapshot())
-			m.log.Info("library file is incomplete", "job", id, "title", displayTitleSnap(s))
+			m.holdCutOff(s, rips)
 		}
 		release()
+	}
+}
+
+func (m *Manager) holdCutOff(s Job, rips map[string]cutOffRip) {
+	s.Outputs = slices.Clone(s.Outputs)
+	found, part := false, false
+	for i, o := range s.Outputs {
+		if rip, ok := rips[o.Path]; ok && o.Extra == "" && o.Import == rip.was {
+			s.Outputs[i], found = rip.held, true
+			part = part || rip.held.libraryCutOff()
+		}
+	}
+	if !found {
+		return // tried again meanwhile
+	}
+	job := m.jobOf(s)
+	heldWarnings(job, m.importer(s))
+	if _, err := m.deps.Store.UpdateHistory(m.only(job)); err != nil {
+		m.log.Warn("write history", "err", err)
+	}
+	m.refreshRecent(job.Snapshot())
+	if part {
+		m.log.Info("library file is incomplete", "job", s.ID, "title", displayTitleSnap(s))
 	}
 }
 
@@ -444,11 +497,14 @@ func (m *Manager) importsLost(ctx context.Context, lost map[string]arr.Kind) {
 			why := fmt.Sprintf("%s: restarted during the import", kind)
 			outs := slices.Clone(s.Outputs)
 			for i, o := range outs {
-				if strings.HasPrefix(o.Import, "not imported") {
+				if strings.HasPrefix(o.Import, "not imported") && !o.held() {
 					outs[i].Import = "not imported: " + why
 				}
 			}
 			s.Outputs, s.Warnings = outs, append(withoutApp(s.Warnings, kind), fmt.Sprintf("%s import failed: %s", kind, why))
+			job := m.jobOf(s)
+			heldWarnings(job, kind)
+			s = job.Snapshot()
 			if err := m.deps.Store.AppendHistory(historyRecord(s)); err != nil {
 				m.log.Warn("write history", "err", err)
 			}
@@ -558,9 +614,8 @@ var (
 )
 
 // watchImportChecks checks all failed imports once, after the start, and
-// after that the ones an app was still working on or gave no reason for. A
-// person can have them all
-// checked at any time.
+// after that the ones that may have changed by themselves. A person can have
+// them all checked at any time.
 func (m *Manager) watchImportChecks(ctx context.Context) {
 	all := true
 	t := time.NewTimer(importCheckFirst)
@@ -578,7 +633,7 @@ func (m *Manager) watchImportChecks(ctx context.Context) {
 		case err != nil:
 			m.log.Warn("check failed imports", "err", err)
 		case res != ImportCheck{}:
-			m.log.Info("failed imports checked", "imported", res.Imported, "missing", res.Missing, "unknown", res.Unknown, "why", res.Error)
+			m.log.Info("failed imports checked", "imported", res.Imported, "in library", res.InLibrary, "incomplete", res.Incomplete, "missing", res.Missing, "unknown", res.Unknown, "why", res.Error)
 		}
 		if err == nil && res.Unknown == 0 { // else an app was away: all of them again
 			all = false

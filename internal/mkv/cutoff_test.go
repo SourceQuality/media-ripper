@@ -17,13 +17,11 @@ func TestCutOff(t *testing.T) {
 		"whole":                 {whole, false},
 		"one byte short":        {whole[:len(whole)-1], true},
 		"cut off early":         {whole[:100], true},
-		"cut off in its header": {whole[:len(ebml)+6], false},
+		"cut off in its header": {whole[:len(ebml)+6], true},
 		"longer":                {cat(whole, []byte{1, 2, 3}), false},
 		"of unknown length":     {unknown, false},
 		"being written":         {segment(info, tracks), false},
-		"empty":                 {nil, false},
-		"zeros":                 {make([]byte, 5000), false},
-		"something else":        {[]byte("hello, this is not a film at all"), false},
+		"empty":                 {nil, true},
 	} {
 		p := filepath.Join(t.TempDir(), "a.mkv")
 		if err := os.WriteFile(p, tc.data, 0o644); err != nil {
@@ -31,6 +29,22 @@ func TestCutOff(t *testing.T) {
 		}
 		if got, size, err := CutOff(p); got != tc.want || size != int64(len(tc.data)) || err != nil {
 			t.Errorf("%s: %v %d %v", name, got, size, err)
+		}
+	}
+	other := filepath.Join(t.TempDir(), "b.mkv")
+	if err := os.WriteFile(other, make([]byte, 5000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if cut, _, err := CutOff(other); cut || err == nil {
+		t.Errorf("no MKV file: %v %v", cut, err)
+	}
+	for size, name := range []string{"empty.mp4", "b.m2ts"} {
+		other := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(other, make([]byte, size), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if cut, _, err := CutOff(other); cut || err != nil {
+			t.Errorf("%s: %v %v", name, cut, err)
 		}
 	}
 	if cut, _, err := CutOff(filepath.Join(t.TempDir(), "none.mkv")); cut || err == nil {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -434,5 +436,44 @@ func TestFollowImportAppAway(t *testing.T) {
 	c := New(Radarr, config.ArrApp{Enabled: true, URL: srv.URL, APIKey: "k"}, time.Second, nil)
 	if found, err := c.FollowImport(context.Background(), []string{"/in/a.mkv"}, 0, time.Second); found || err == nil {
 		t.Fatalf("whether it is importing is not known: %v, %v", found, err)
+	}
+}
+
+// Radarr lists what a new movie's folder has already only after it has read
+// the folder, in the background. An import before that would replace it.
+func TestWaitReadyForNewMovie(t *testing.T) {
+	refresh := func(id int, status string) string {
+		return fmt.Sprintf(`{"id":%d,"name":"RefreshMovie","status":%q,"body":{"movieIds":[%d]}}`, id, status, id)
+	}
+	var asked int
+	var answers []string // the last one stays
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/command" {
+			t.Errorf("unexpected %s", r.URL)
+		}
+		a := answers[min(asked, len(answers)-1)]
+		asked++
+		if a == "" {
+			w.WriteHeader(404)
+			return
+		}
+		_, _ = io.WriteString(w, "["+a+"]")
+	}))
+	defer srv.Close()
+	c := New(Radarr, config.ArrApp{Enabled: true, URL: srv.URL, APIKey: "k"}, 5*time.Second, nil)
+	c.Poll = time.Millisecond
+	for name, tc := range map[string]struct {
+		answers []string
+		asked   int
+	}{
+		"reads it":       {[]string{refresh(7, "queued"), refresh(7, "started") + "," + refresh(8, "queued"), refresh(7, "completed") + "," + refresh(8, "started")}, 3},
+		"has read it":    {[]string{refresh(7, "completed")}, 1},
+		"does not say":   {[]string{""}, 1},
+		"never finishes": {[]string{refresh(7, "started")}, 0},
+	} {
+		asked, answers = 0, tc.answers
+		if err := c.WaitReady(context.Background(), Item{ID: 7}, 50*time.Millisecond); err != nil || tc.asked > 0 && asked != tc.asked {
+			t.Errorf("%s: %v, asked %d times", name, err, asked)
+		}
 	}
 }
