@@ -9,8 +9,8 @@
     if (!st.enabled || st.signed_in) { location.replace(next()); return; }
     setup = st.setup;
     if (setup) {
-      $('#heading').textContent = 'Create your account';
-      $('#intro').textContent = 'This ripper has no account yet. Choose the user name and password you will sign in with from now on.';
+      $('#heading').textContent = 'Create account';
+      $('#intro').textContent = 'Set the user name and password for this server.';
       $('#intro').classList.remove('hidden');
       $('#password').autocomplete = 'new-password';
       $('#confirm-row').classList.remove('hidden');
@@ -20,7 +20,7 @@
   $('#login').onsubmit = e => {
     e.preventDefault();
     const msg = $('#message');
-    if (setup && $('#password').value !== $('#confirm').value) { msg.textContent = 'The passwords do not match'; return; }
+    if (setup && $('#password').value !== $('#confirm').value) { msg.textContent = 'Passwords do not match'; return; }
     $('#submit').disabled = true;
     msg.textContent = setup ? 'Creating…' : 'Signing in…';
     fetch(setup ? '/api/auth/setup' : '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },

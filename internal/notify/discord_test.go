@@ -83,7 +83,7 @@ func TestDiscordWebhookAndTest(t *testing.T) {
 		t.Fatalf("ready messages: %v", got.body[1:])
 	}
 	embed := got.body[1]["embeds"].([]any)[0].(map[string]any)
-	if embed["title"] != "Ready for the next disc" || !strings.Contains(embed["description"].(string), "is finished") {
+	if embed["title"] != "Insert next disc" || !strings.Contains(embed["description"].(string), "is finished") {
 		t.Fatalf("ready embed = %v", embed)
 	}
 }
@@ -108,7 +108,7 @@ func TestDiscordInviteURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := u.Query()
-	if u.Host != "discord.com" || q.Get("client_id") != "42" || q.Get("scope") != "bot" || q.Get("permissions") != "19456" {
+	if u.Host != "discord.com" || q.Get("client_id") != "42" || q.Get("scope") != "bot" || q.Get("permissions") != "52224" {
 		t.Fatalf("invite = %s", u)
 	}
 }
@@ -327,11 +327,11 @@ func TestOwnerGetsTheDetails(t *testing.T) {
 		}
 	}
 	m := send(Event{Type: "failed", Drive: "/dev/sr0", Title: "x", Error: "makemkvcon mkv: exit status 11"})
-	if !strings.Contains(m["owner"], "exit status 11") || m["friend"] != "Put this disc back in to try again." {
+	if !strings.Contains(m["owner"], "exit status 11") || m["friend"] != "Reinsert the disc to retry." {
 		t.Fatalf("failed = %v", m)
 	}
 	m = send(Event{Type: "failed", Drive: "/dev/sr0", JobID: "j", Title: "x", Error: "mkdir: denied", RetryDelivery: true})
-	if !strings.Contains(m["friend"], "Nothing for you to do") || strings.Contains(m["friend"], "mkdir") {
+	if !strings.Contains(m["friend"], "Retrying automatically") || strings.Contains(m["friend"], "mkdir") {
 		t.Fatalf("failed copy = %v", m)
 	}
 	if m := send(Event{Type: "ready", Title: "x"}); len(m) != 1 || m["friend"] == "" {

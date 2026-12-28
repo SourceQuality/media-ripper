@@ -129,7 +129,7 @@ an hour and six hours later; only a success is announced. A refusal, such as
 If copying a finished rip fails (the share was unreachable, say), the rip is
 kept in the workspace and the disc is not needed again. The job runs again
 by itself as soon as the library storage answers, or offers **Retry
-delivery** in the web UI and on Discord. Only titles that were never ripped
+copy** in the web UI and on Discord. Only titles that were never ripped
 need the disc. A kept rip is removed at the first start after
 `output.resume_max_age`; a notice goes out a day before.
 
@@ -143,11 +143,16 @@ A drive gone for over 30 seconds is reported, and again when it is back.
 
 **When someone else feeds the drive,** set `notify.discord.owner_channel_id`
 or `owner_webhook_url`: technical events and failure details go there, and
-the main channel gets plain messages like "Ready for the next disc" and "Put
-this disc back in". The JSON webhook and ntfy still get every event.
+the main channel gets plain messages like "Insert next disc" and
+"Reinsert the disc to retry". The JSON webhook and ntfy still get every event.
 
-**A wrong title** is fixed from the disc's Discord message (**It's a movie**
-or **It's a TV show**, then pick it from Radarr's or Sonarr's search) or with
+**The LCD panel** of the web UI is in the Discord messages too, updated every
+30 seconds while a disc runs. The bot needs the "Attach Files" permission for
+it: open the invite link in Settings again, or allow it in the channel. Turn
+it off with `notify.discord.panel: false`.
+
+**A wrong title** is fixed from the disc's Discord message (**Set as movie**
+or **Set as TV show**, then pick it from Radarr's or Sonarr's search) or with
 **Change title** in the web UI, which has the same switch. It
 works while the disc rips (the files are renamed and imported as corrected
 once the copying is done), while it waits for review, and after it is done:
@@ -317,7 +322,7 @@ Useful knobs:
 - `makemkv.check_key` (on by default) warns before a beta key runs out. While
   one is in use, its last day is read from the
   [forum post](https://forum.makemkv.com/forum/viewtopic.php?t=1053) once a
-  day. From a week before, the **Now** page and your notifications say so with
+  day. From a week before, the **Drives** page and your notifications say so with
   a link to the post, and again when the new key is there. If the forum cannot
   be read, **Setup check** says that.
 
@@ -338,24 +343,25 @@ media-ripper eject /dev/sr0
 title list, the lookup result, which titles were picked and why each other
 title was skipped.
 
-The web UI on port 8080 has five pages. **Now** starts with whatever needs a
-person (titles to check, a disc to label, an import that failed), then shows
-each drive and what just finished. **Discs** lists everything ripped, with
-search; a disc's own page has its titles, files and log, and every action:
-check titles, change the title, retry an import or a delivery, rip it again
-next time, or add it to TheDiscDB. **Checklist** compares your own list of
-discs with what is ripped (see above). **Sets** has films on several discs, box
-sets, and the episode each TV season goes on with. **Settings** edits every
-key in the config file: Save validates, writes the file and applies the change
-to the running daemon. Drives, workspace, the listen address and logging need
-a restart, and the page says so. Keys set through `MR_*` environment variables
-are marked "set outside", since the environment would win again on the next
-start. Radarr and Sonarr can be tested before saving, and **Setup check** goes
-through everything a rip depends on. Saving rewrites the file without
-comments, so keep `config.example.yaml` as the reference.
+The web UI on port 8080 has three pages:
 
-**Seeing what a title is.** While you check titles, each has a still from the
-ripped file and a Play button, which works for DVDs, Blu-rays and 4K alike (4K
+- **Drives** shows each drive as a disc player: what it is doing, a picture
+  from the rip, and when the disc is done. Discs that need labels or a review,
+  failed copies and failed imports are listed under **Needs attention**. Set
+  `drive_names` to name the drives.
+- **Shelf** lists every disc, with search. A disc's page has its titles, files
+  and log, and its actions: review, change title, retry import or copy, allow
+  re-rip, submit to TheDiscDB. **Sets** has multi-disc movies, box sets and the
+  next episode of each TV season. **Checklist** compares your own list of
+  discs with what is ripped (see above).
+- **Settings** opens on the setup check and edits every key in the config
+  file. Save validates, writes the file and applies the change to the running
+  daemon. Settings that need a restart are marked, and keys set through `MR_*`
+  environment variables are read-only. Saving rewrites the file without
+  comments, so keep `config.example.yaml` as the reference.
+
+**Seeing what a title is.** During a review, each title has four stills from
+the ripped file and a Play button, which works for DVDs, Blu-rays and 4K alike (4K
 shows about one picture a second, with its sound). A TV episode also gets its
 official picture next to it, which follows the season and episode you type. It
 comes from Sonarr when the series is in it, else from TMDB when
@@ -414,7 +420,7 @@ doubling to 5 minutes).
 
 - **Locked out?** `sudo -u media-ripper media-ripper passwd -config
   /etc/media-ripper/config.yaml` sets a new password, then restart the service.
-- **Scripts and Prometheus** use an API token from Settings → Sign-in, sent
+- **Scripts and Prometheus** use an API token from Settings → Security, sent
   as `Authorization: Bearer <token>`. It is shown once; only its hash is kept.
 - `auth.enabled: false` turns sign-in off. Only do that on a network nobody
   else can reach.
@@ -424,10 +430,10 @@ doubling to 5 minutes).
 `GET /metrics` (with an API token, see Sign-in) serves Prometheus text: discs by result, titles delivered
 and imported, bytes and hours delivered, verified discs, reviews waiting,
 drive activity and speeds, and the library storage's state, probe time and
-free space. `GET /api/stats` has the same totals as JSON; the History page
+free space. `GET /api/stats` has the same totals as JSON; the Shelf page
 shows them.
 
-## Films on several discs
+## Multi-disc movies
 
 Some films are split over two or more discs. Each disc is ripped as usual, but
 what it gives waits in `_incoming/_parts/` until every disc is there. The page
@@ -443,11 +449,11 @@ which goes into the library (or to Radarr) like any film.
   usual one, and a disc without a number that is much shorter than the film.
   This works with and without Radarr. It does not apply to discs TheDiscDB
   verified, or with `arr.import_policy: always`.
-- **Marked by you:** for other discs, tick **This movie is split over several
-  discs** when checking its titles, labelling it, or with **Change title**, and
+- **Marked by you:** for other discs, tick **Movie spans
+  multiple discs** when checking its titles, labelling it, or with **Change title**, and
   say which disc it is.
-- **On the Sets page** you can finish a film without a missing disc, say that
-  there are more discs, or stop waiting (the files stay in `_parts`).
+- **On the Sets page** you can finish a film without a missing disc, add or
+  remove a disc, or remove the set (the files stay in `_parts`).
 
 Joining needs `mkvmerge` (mkvtoolnix; in the Docker image and installed by the
 Debian installer). Nothing is re-encoded, and chapters carry on from disc to

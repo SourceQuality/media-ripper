@@ -300,7 +300,7 @@ type user struct {
 func (b *Bot) answer(ctx context.Context, in Interaction) {
 	if len(b.Allowed) > 0 && !contains(b.Allowed, in.UserID) {
 		_ = b.post(ctx, fmt.Sprintf("/interactions/%s/%s/callback", in.ID, in.Token),
-			map[string]any{"type": 4, "data": map[string]any{"content": "You are not allowed to do that here.", "flags": 64}})
+			map[string]any{"type": 4, "data": map[string]any{"content": "Not allowed.", "flags": 64}})
 		return
 	}
 	who := in.UserName
@@ -323,13 +323,13 @@ func (b *Bot) answer(ctx context.Context, in Interaction) {
 		}
 	}
 	// 7: update the pressed message as the response.
-	working := map[string]any{"type": 7, "data": map[string]any{"content": fmt.Sprintf("⏳ Working on it — %s", who), "components": []any{}, "allowed_mentions": none}}
+	working := map[string]any{"type": 7, "data": map[string]any{"content": fmt.Sprintf("⏳ Processing (%s)", who), "components": []any{}, "allowed_mentions": none}}
 	if err := b.post(ctx, callback, working); err != nil {
 		b.log().Warn("discord: acknowledge", "err", err)
 		return
 	}
 	result := b.Handle(ctx, in)
-	edit := map[string]any{"content": fmt.Sprintf("%s — %s", result, who), "components": []any{}, "allowed_mentions": none}
+	edit := map[string]any{"content": fmt.Sprintf("%s (%s)", result, who), "components": []any{}, "allowed_mentions": none}
 	err := b.request(ctx, http.MethodPatch, b.originalPath(in), edit)
 	if err != nil && !in.Ephemeral && in.ChannelID != "" && in.MessageID != "" {
 		// The interaction token lasts 15 minutes; the bot's own message

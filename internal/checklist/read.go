@@ -84,11 +84,11 @@ type address struct {
 func addresses(link string) ([]address, error) {
 	link = strings.TrimSpace(link)
 	if link == "" {
-		return nil, errors.New("no link to a sheet is set")
+		return nil, errors.New("no sheet link")
 	}
 	u, err := url.Parse(link)
 	if err != nil || u.Scheme != "https" || u.Host != "docs.google.com" {
-		return nil, errors.New("this is not a Google Sheets link; it should start with https://docs.google.com/spreadsheets/")
+		return nil, errors.New("not a Google Sheets link (https://docs.google.com/spreadsheets/…)")
 	}
 	gid := u.Query().Get("gid")
 	if f, err := url.ParseQuery(u.Fragment); err == nil && gid == "" {
@@ -125,10 +125,10 @@ func addresses(link string) ([]address, error) {
 		// copied, so the whole workbook is read and the tab found by name.
 		return []address{{build("/spreadsheets/d/"+m[1]+"/export", url.Values{"format": {"xlsx"}}), false}}, nil
 	}
-	return nil, errors.New("this is not a link to a Google Sheet")
+	return nil, errors.New("not a Google Sheets link")
 }
 
-var errPrivate = errors.New("Google asks for a sign-in: the sheet is not published. In the sheet, choose File, Share, Publish to web, and paste the link it gives you")
+var errPrivate = errors.New("sheet is not published. Use File, Share, Publish to web in Google Sheets")
 
 // client follows Google's redirects to its download servers and nowhere else.
 func (r *Reader) client() *http.Client {
@@ -143,7 +143,7 @@ func (r *Reader) client() *http.Client {
 			case len(via) > 6:
 				return errors.New("Google redirected too many times")
 			case req.URL.Scheme != "https" || (host != "docs.google.com" && !strings.HasSuffix(host, ".googleusercontent.com")):
-				return fmt.Errorf("Google sent the request on to %s, which is not one of its download servers", host)
+				return fmt.Errorf("redirected to unexpected host %s", host)
 			}
 			return nil
 		},
@@ -195,7 +195,7 @@ func fetch(ctx context.Context, c *http.Client, addr string) ([]byte, error) {
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			if strings.Contains(ue.Err.Error(), "Location header") { // quotes the address
-				ue.Err = errors.New("Google sent the request on to an address that cannot be read")
+				ue.Err = errors.New("redirected to an invalid address")
 			}
 			return nil, &url.Error{Op: "read", URL: "the sheet", Err: ue.Err}
 		}
@@ -206,16 +206,16 @@ func fetch(ctx context.Context, c *http.Client, addr string) ([]byte, error) {
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return nil, errPrivate
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
-		return nil, errors.New("Google does not know this link. It may have stopped being published; copy it again from File, Share, Publish to web")
+		return nil, errors.New("link not found, publish the sheet again (File, Share, Publish to web)")
 	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("Google answered %s", resp.Status)
+		return nil, fmt.Errorf("Google returned %s", resp.Status)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxDownload+1))
 	if err != nil {
 		return nil, &url.Error{Op: "read", URL: "the sheet", Err: err}
 	}
 	if len(data) > maxDownload {
-		return nil, errors.New("the sheet is larger than 32 MB; publish only the tab with the list")
+		return nil, errors.New("sheet is larger than 32 MB, publish only the list tab")
 	}
 	return data, nil
 }
@@ -226,9 +226,9 @@ func (r *Reader) parse(data []byte, oneTab bool) (Sheet, error) {
 	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		return parseWorkbook(data, r.Tab, oneTab)
 	case bytes.HasPrefix(head, []byte("<!doctype html")) || bytes.HasPrefix(head, []byte("<html")):
-		return Sheet{}, errors.New("Google sent a web page instead of the list. Publish the tab again and choose Microsoft Excel (.xlsx) instead of Web page")
+		return Sheet{}, errors.New("link is a web page, publish as Microsoft Excel (.xlsx) instead")
 	case oneTab:
 		return parseCSV(data, r.Tab)
 	}
-	return Sheet{}, errors.New("Google sent something that is not a workbook")
+	return Sheet{}, errors.New("link is not a workbook")
 }

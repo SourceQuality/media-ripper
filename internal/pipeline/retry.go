@@ -41,7 +41,7 @@ func (m *Manager) retryImport(ctx context.Context, id string, announce bool) (Jo
 	if job == nil {
 		snap, ok := m.Record(id)
 		if !ok {
-			return Job{}, errors.New("no such job")
+			return Job{}, errors.New("disc not found")
 		}
 		job = new(Job)
 		*job = snap
@@ -49,11 +49,11 @@ func (m *Manager) retryImport(ctx context.Context, id string, announce bool) (Jo
 	}
 	s := job.Snapshot()
 	if !importFailed(s) {
-		return Job{}, errors.New("nothing is waiting to be imported for this disc")
+		return Job{}, errors.New("nothing to import for this disc")
 	}
 	client := rt.arrFor(s.Identity)
 	if client == nil {
-		return Job{}, errors.New("Radarr/Sonarr is not set up for this disc")
+		return Job{}, errors.New("Radarr/Sonarr is not configured")
 	}
 	for _, o := range s.Outputs {
 		if o.Import != "imported" {

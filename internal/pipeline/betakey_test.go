@@ -31,16 +31,16 @@ func TestKeyNotice(t *testing.T) {
 		"plenty of time":          {mine("2027-02-28", "mine", "2027-02-28"), "", nil},
 		"eight days":              {mine("2027-02-01", "mine", "2027-02-01"), "", nil},
 		"new key long before":     {mine("2027-02-28", "next", "2027-03-31"), "", nil},
-		"a week":                  {mine("2027-01-31", "mine", "2027-01-31"), "soon", []string{"runs out in 7 days", "31 January 2027", "NO NEXT"}},
-		"a week, new one there":   {mine("2027-01-31", "next", "2027-02-28"), "soon+new", []string{"in 7 days", "has a new one, valid until 28 February 2027"}},
+		"a week":                  {mine("2027-01-31", "mine", "2027-01-31"), "soon", []string{"expires in 7 days", "31 January 2027", "NO NEXT"}},
+		"a week, new one there":   {mine("2027-01-31", "next", "2027-02-28"), "soon+new", []string{"in 7 days", "New key available, valid until 28 February 2027"}},
 		"tomorrow":                {mine("2027-01-25", "mine", "2027-01-25"), "soon", []string{"tomorrow"}},
 		"last day":                {mine("2027-01-24", "mine", "2027-01-24"), "soon", []string{"today"}},
-		"day after":               {mine("2027-01-23", "mine", "2027-01-23"), "expired", []string{"has run out", "NO NEXT"}},
-		"run out, new one there":  {mine("2026-12-31", "next", "2027-02-28"), "expired+new", []string{"has run out", "28 February 2027"}},
+		"day after":               {mine("2027-01-23", "mine", "2027-01-23"), "expired", []string{"expired", "NO NEXT"}},
+		"run out, new one there":  {mine("2026-12-31", "next", "2027-02-28"), "expired+new", []string{"expired", "28 February 2027"}},
 		"run out, forum is later": {mine("2026-11-30", "next", "2026-12-31"), "expired", []string{"NO NEXT"}},
-		"new one has no date":     {mine("2027-01-24", "next", ""), "soon+new", []string{"has a new one."}},
-		"replaced on the forum":   {old(mine("", "next", "2027-02-28")), "outdated+new", []string{"an old one", "28 February 2027"}},
-		"replaced, forum is late": {old(mine("", "next", "2027-01-23")), "outdated", []string{"an old one", "NO NEXT"}},
+		"new one has no date":     {mine("2027-01-24", "next", ""), "soon+new", []string{"New key available."}},
+		"replaced on the forum":   {old(mine("", "next", "2027-02-28")), "outdated+new", []string{"outdated", "28 February 2027"}},
+		"replaced, forum is late": {old(mine("", "next", "2027-01-23")), "outdated", []string{"outdated", "NO NEXT"}},
 		"on the forum again":      {old(mine("2027-03-31", "mine", "2027-03-31")), "", nil},
 		"just put in":             {mine("", "next", "2027-02-28"), "", nil},
 		"nothing known":           {store.BetaKeys{}, "", nil},
@@ -173,7 +173,7 @@ func TestBetaKeyRunsOut(t *testing.T) {
 	e.m.announceBetaKey()
 	e.m.announceBetaKey()
 	_, got := f.seen()
-	if len(got) != 1 || !strings.Contains(got[0].Summary, "not on the MakeMKV forum yet") || got[0].Type != "makemkv_key" || !strings.Contains(got[0].Title, "in 3 days") || got[0].URL != makemkv.BetaKeyURL {
+	if len(got) != 1 || !strings.Contains(got[0].Summary, "No new key on the MakeMKV forum yet") || got[0].Type != "makemkv_key" || !strings.Contains(got[0].Title, "in 3 days") || got[0].URL != makemkv.BetaKeyURL {
 		t.Fatalf("notices = %+v", got)
 	}
 
@@ -191,7 +191,7 @@ func TestBetaKeyRunsOut(t *testing.T) {
 	if reads != 2 {
 		t.Fatalf("the forum was read %d times", reads)
 	}
-	if len(got) != 2 || !strings.Contains(got[1].Summary, "has a new one, valid until") || !strings.Contains(got[1].Summary, "settings, under MakeMKV") {
+	if len(got) != 2 || !strings.Contains(got[1].Summary, "New key available, valid until") || !strings.Contains(got[1].Summary, "Settings, MakeMKV") {
 		t.Fatalf("notices = %+v", got)
 	}
 	if n := e.m.BetaKey(); n == nil || !n.Newer || !n.InSettings {
@@ -249,7 +249,7 @@ func TestOldBetaKeyStaysOld(t *testing.T) {
 	if err := e.st.SaveBetaKeys(k); err != nil {
 		t.Fatal(err)
 	}
-	if n := e.m.BetaKey(); n == nil || n.level != "outdated" || !strings.Contains(n.Detail, "not on the MakeMKV forum yet") {
+	if n := e.m.BetaKey(); n == nil || n.level != "outdated" || !strings.Contains(n.Detail, "No new key on the MakeMKV forum yet") {
 		t.Fatalf("notice = %+v", n)
 	}
 	f.set(betaKeyFor("c"), time.Now().AddDate(0, 2, 0), http.StatusOK)
@@ -275,7 +275,7 @@ func TestBetaKeyForumRefuses(t *testing.T) {
 		t.Fatalf("setup check: %q, warn %v", detail, warn)
 	}
 	// Its last day is known from before.
-	for days, title := range map[int]string{90: "", 3: "in 3 days", -2: "has run out"} {
+	for days, title := range map[int]string{90: "", 3: "in 3 days", -2: "expired"} {
 		k := e.st.BetaKeys()
 		k.Until[keyID(betaKeyFor("a"))] = time.Now().AddDate(0, 0, days).Format(betaKeyDay)
 		if err := e.st.SaveBetaKeys(k); err != nil {
@@ -284,7 +284,7 @@ func TestBetaKeyForumRefuses(t *testing.T) {
 		if detail, warn := e.m.betaKeyState(); !warn || !strings.Contains(detail, "403") || !strings.Contains(detail, title) {
 			t.Errorf("%d days, setup check: %q, warn %v", days, detail, warn)
 		}
-		if n := e.m.BetaKey(); (n == nil) != (title == "") || n != nil && (strings.Contains(n.Detail, "yet") || !strings.Contains(n.Detail, "could not be read")) {
+		if n := e.m.BetaKey(); (n == nil) != (title == "") || n != nil && (strings.Contains(n.Detail, "yet") || !strings.Contains(n.Detail, "could not be reached")) {
 			t.Errorf("%d days: notice %+v", days, n)
 		}
 	}

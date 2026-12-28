@@ -36,11 +36,11 @@ type NoGuide string
 func (e NoGuide) Error() string { return string(e) }
 
 const (
-	errNoGuide NoGuide = "official episode pictures show up here once Sonarr has the show, or with a TMDB key in the settings"
-	errNotTMDB NoGuide = "official episode pictures show up here once Sonarr has the show; the settings say not to look things up on TMDB"
+	errNoGuide NoGuide = "episode pictures need the show in Sonarr or a TMDB key"
+	errNotTMDB NoGuide = "episode pictures need the show in Sonarr (TMDB is disabled)"
 )
 
-func errNoSeason(source string) NoGuide { return NoGuide(source + " does not list this season") }
+func errNoSeason(source string) NoGuide { return NoGuide("season not found on " + source) }
 
 // SeasonRef names a season of a show by the ids its sources know it by.
 type SeasonRef struct {
@@ -93,7 +93,7 @@ func (c *guideCache) entry(ref SeasonRef) (e *guideEntry, fresh bool) {
 	if c.byRef == nil || len(c.byRef) >= guidesKept {
 		c.byRef = map[SeasonRef]*guideEntry{}
 	}
-	e = &guideEntry{done: make(chan struct{}), err: errors.New("the lookup was cut short")}
+	e = &guideEntry{done: make(chan struct{}), err: errors.New("lookup interrupted")}
 	c.byRef[ref] = e
 	return e, true
 }
@@ -226,7 +226,7 @@ func (m *Manager) EpisodePicture(ctx context.Context, ref SeasonRef, episode int
 		}
 	}
 	if address == "" {
-		return nil, "", fmt.Errorf("%s has no picture of episode %d", g.Source, episode)
+		return nil, "", fmt.Errorf("no %s picture for episode %d", g.Source, episode)
 	}
 	ctx, cancel := context.WithTimeout(ctx, pictureLimit)
 	defer cancel()
@@ -240,7 +240,7 @@ func (m *Manager) EpisodePicture(ctx context.Context, ref SeasonRef, episode int
 	}
 	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
 		if len(via) > 3 || pictureURL(r.URL.String()) != r.URL.String() {
-			return errors.New("the picture has moved to another site")
+			return errors.New("picture redirected to another site")
 		}
 		return nil
 	}
@@ -257,12 +257,12 @@ func (m *Manager) EpisodePicture(ctx context.Context, ref SeasonRef, episode int
 		return nil, "", err
 	}
 	if len(img) > maxPicture {
-		return nil, "", errors.New("the picture is too large")
+		return nil, "", errors.New("picture too large")
 	}
 	// By its contents, not by what the site calls it.
 	switch kind = http.DetectContentType(img); kind {
 	case "image/jpeg", "image/png", "image/webp":
 		return img, kind, nil
 	}
-	return nil, "", fmt.Errorf("%s did not send a picture", req.URL.Host)
+	return nil, "", fmt.Errorf("no picture returned by %s", req.URL.Host)
 }

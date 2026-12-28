@@ -503,7 +503,7 @@ func TestReviewHoldApproveAndRemember(t *testing.T) {
 	if again.Stage != StageDone || again.Identity.Source != sourceManual || again.Selection.Picks[0].Episode != 5 {
 		t.Fatalf("reinserted: stage=%s identity=%+v picks=%+v", again.Stage, again.Identity, again.Selection.Picks)
 	}
-	if !strings.HasPrefix(again.Verification, "✅ Confirmed by you") {
+	if !strings.HasPrefix(again.Verification, "✅ Confirmed manually") {
 		t.Fatalf("verification = %q", again.Verification)
 	}
 }
@@ -556,19 +556,19 @@ func TestDiscordActions(t *testing.T) {
 	if j.Stage != StageReview {
 		t.Fatalf("stage = %s", j.Stage)
 	}
-	if got := e.m.DiscordAction(ctx, "mr:approve:"+j.ID); !strings.HasPrefix(got, "✅ Approved and imported 2") {
+	if got := e.m.DiscordAction(ctx, "mr:approve:"+j.ID); !strings.HasPrefix(got, "✅ Imported 2") {
 		t.Fatalf("approve: %q", got)
 	}
 	if files, _ := filepath.Glob(filepath.Join(root, "Friends (1994)", "*.mkv")); len(files) != 2 {
 		t.Fatalf("imported %v", files)
 	}
-	if got := e.m.DiscordAction(ctx, "mr:approve:"+j.ID); !strings.Contains(got, "no such review") {
+	if got := e.m.DiscordAction(ctx, "mr:approve:"+j.ID); !strings.Contains(got, "disc is not waiting for review") {
 		t.Fatalf("second approve: %q", got)
 	}
-	if got := e.m.DiscordAction(ctx, "mr:eject:fake0"); got != "Tray opened" {
+	if got := e.m.DiscordAction(ctx, "mr:eject:fake0"); got != "Ejected" {
 		t.Fatalf("eject: %q", got)
 	}
-	if got := e.m.DiscordAction(ctx, "nonsense"); got != "Unknown button" {
+	if got := e.m.DiscordAction(ctx, "nonsense"); got != "Unknown action" {
 		t.Fatalf("unknown: %q", got)
 	}
 }

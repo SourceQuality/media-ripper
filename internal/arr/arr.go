@@ -561,7 +561,7 @@ type File struct {
 // MovieFiles lists the files Radarr holds for a movie.
 func (c *Client) MovieFiles(ctx context.Context, movieID int) ([]File, error) {
 	if c.Kind != Radarr {
-		return nil, errors.New("movie files are Radarr's")
+		return nil, errors.New("movies need Radarr")
 	}
 	var raw []struct {
 		ID   int    `json:"id"`
@@ -630,7 +630,7 @@ func (c *Client) Remove(ctx context.Context, itemID int) error {
 func (c *Client) ImportInto(ctx context.Context, folder string, movieID int, size int64, opts ImportOptions) (ImportResult, error) {
 	res := ImportResult{Rejected: map[string][]string{}, ItemID: movieID}
 	if c.Kind != Radarr {
-		return res, errors.New("only Radarr imports into a chosen movie here")
+		return res, errors.New("movies need Radarr")
 	}
 	var preview []map[string]any
 	q := url.Values{"folder": {folder}, "movieId": {strconv.Itoa(movieID)}, "filterExistingFiles": {"true"}}
@@ -662,7 +662,7 @@ func (c *Client) ImportInto(ctx context.Context, folder string, movieID int, siz
 		if len(res.Rejected) == 0 {
 			return res, fmt.Errorf("%s found no video file of %d bytes in %s", c.Kind, size, folder)
 		}
-		return res, fmt.Errorf("%s would not take the file: %s", c.Kind, describeRejected(res.Rejected))
+		return res, fmt.Errorf("%s rejected the file: %s", c.Kind, describeRejected(res.Rejected))
 	}
 	cmd, err := c.runCommand(ctx, map[string]any{"name": "ManualImport", "files": files, "importMode": "move"}, opts.Wait)
 	if err != nil {
@@ -791,7 +791,7 @@ func (c *Client) About(ctx context.Context) (About, error) {
 		return a, err
 	}
 	if status.AppName != "" && !strings.EqualFold(status.AppName, string(c.Kind)) {
-		return a, fmt.Errorf("that address is %s, not %s", status.AppName, c.Kind)
+		return a, fmt.Errorf("this is %s, not %s", status.AppName, c.Kind)
 	}
 	a.Version = status.Version
 	var roots []struct {
