@@ -5,13 +5,19 @@ import (
 	"context"
 	"errors"
 	"image/jpeg"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sourcequality/media-ripper/internal/makemkv"
+	"github.com/sourcequality/media-ripper/internal/selector"
 )
 
 // logFFmpeg replaces ffmpeg and returns the file its calls are logged to.
@@ -264,5 +270,164 @@ func TestRealPreviewsOfFiles(t *testing.T) {
 				t.Errorf("preview holds %s %v", out, err)
 			}
 		})
+	}
+}
+
+func TestHDRStillsHaveTrueColours(t *testing.T) {
+	// The same yellow as a Blu-ray has it and as a 4K disc does.
+	yellow := []string{"-f", "lavfi", "-i", "color=c=0xBFBF00:size=640x360:rate=4:duration=1,format=gbrp"}
+	sdr := "zscale=pin=bt709:tin=bt709:min=gbr:rin=pc:p=bt709:t=bt709:m=bt709:r=tv"
+	for name, tc := range map[string]struct{ filter, format string }{
+		"sdr": {sdr, "yuv420p"},
+		"hdr": {sdr + ",format=yuv444p,zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt2020:t=smpte2084:m=2020_ncl:r=tv:npl=203", "yuv420p10le"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := sampleFilm(t, "c.mkv", append(yellow, "-vf", tc.filter+",format="+tc.format, "-c:v", "ffv1")...)
+			e := setup(t, movieInfo, fakeProvider{matrixID()})
+			img, err := still(func(args ...string) *exec.Cmd { return e.m.ffmpegCmd(context.Background(), args...) }, nil, 160, "-i", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pic, err := jpeg.Decode(bytes.NewReader(img))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, g, b, _ := pic.At(80, 45).RGBA()
+			for i, d := range []int{int(r>>8) - 0xBF, int(g>>8) - 0xBF, int(b >> 8)} {
+				if d < -14 || d > 14 {
+					t.Errorf("colour %d is off by %d", i, d)
+				}
+			}
+		})
+	}
+}
+
+// ---- who waits for whom ----
+
+// pausedBrowser takes nothing until its deadline is set, as a paused player.
+type pausedBrowser struct {
+	asked, deadline chan struct{}
+	once            sync.Once
+}
+
+func newPausedBrowser() *pausedBrowser {
+	return &pausedBrowser{asked: make(chan struct{}), deadline: make(chan struct{})}
+}
+
+func (p *pausedBrowser) Write([]byte) (int, error) {
+	p.once.Do(func() { close(p.asked) })
+	<-p.deadline
+	return 0, os.ErrDeadlineExceeded
+}
+
+func (p *pausedBrowser) SetWriteDeadline(time.Time) error { close(p.deadline); return nil }
+
+func TestPausedPlayerHoldsUpNobody(t *testing.T) {
+	e := setup(t, movieInfo, fakeProvider{matrixID()})
+	dir := t.TempDir()
+	e.m.deps.FFmpeg = filepath.Join(dir, "ffmpeg")
+	if err := os.WriteFile(e.m.deps.FFmpeg, []byte("#!/bin/sh\nexec cat /dev/zero\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	film := filepath.Join(dir, "film.mkv")
+	if err := os.WriteFile(film, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SaveReview("held", Job{ID: "held", Outputs: []Output{{Path: film, TitleID: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	paused, ended := newPausedBrowser(), make(chan error, 1)
+	go func() { ended <- e.m.Preview(context.Background(), "held", 1, 0, paused) }()
+	<-paused.asked
+	start := time.Now()
+	e.m.holdFiles("held")()
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("waited %s for a paused player", took)
+	}
+	if err := <-ended; err != nil {
+		t.Error(err)
+	}
+}
+
+// Files that are playing are let go of before they are handed over: when an
+// import is retried, and when a film's discs are put together.
+func TestPlayingEndsWhenFilesMove(t *testing.T) {
+	play := func(t *testing.T, e *env, ctx context.Context, j Job) (ended func()) {
+		t.Helper()
+		log := logFFmpeg(t, e)
+		t.Setenv("FAKE_FFMPEG_SLOW", "30")
+		playing := make(chan error, 1)
+		go func() { playing <- e.m.Preview(ctx, j.ID, j.Outputs[0].TitleID, 0, &bytes.Buffer{}) }()
+		for callsIn(log)[0] == "" {
+			select {
+			case err := <-playing:
+				t.Fatalf("does not play: %v", err)
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+		return func() {
+			t.Helper()
+			select {
+			case <-playing:
+			case <-time.After(2 * time.Second):
+				t.Error("still playing")
+			}
+		}
+	}
+	t.Run("import", func(t *testing.T) {
+		var up atomic.Bool
+		e, _ := radarrEnv(t, func(r *http.Request) bool { return !up.Load() })
+		waits := handoffRetryWaits
+		handoffRetryWaits = nil
+		defer func() { handoffRetryWaits = waits }()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go e.m.Run(ctx)
+		e.drv.insert("fp-matrix", "THE_MATRIX")
+		j := e.waitDone(t)
+		ended := play(t, e, ctx, j)
+		up.Store(true)
+		if r, err := e.m.RetryImport(ctx, j.ID); err != nil || importFailed(r) {
+			t.Fatalf("%+v %v", r.Outputs, err)
+		}
+		ended()
+	})
+	t.Run("join", func(t *testing.T) {
+		d1, d2 := halfInfo("LONG_FILM_DISC_1", "1:40:00"), halfInfo("LONG_FILM_DISC_2", "1:47:00")
+		e, _ := filmEnv(t, d1, longFilm())
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go e.m.Run(ctx)
+		ended := play(t, e, ctx, e.rip(t, "fp-1", d1, "LONG_FILM_DISC_1"))
+		if last := e.rip(t, "fp-2", d2, "LONG_FILM_DISC_2"); last.Part.State != partJoined {
+			t.Fatalf("%+v %v", last.Part, last.Warnings)
+		}
+		ended()
+	})
+}
+
+// A film from several discs lists files of the others too.
+func TestOutputOfATitle(t *testing.T) {
+	pick := func(id int, extra string) selector.Pick {
+		return selector.Pick{Title: &makemkv.Title{ID: id}, Extra: extra}
+	}
+	film, bonus, theirs := Output{Path: "film", TitleID: 0}, Output{Path: "bonus", TitleID: 3, Extra: "Featurettes"}, Output{Path: "theirs", TitleID: 0, Extra: "Featurettes"}
+	joined := Job{Selection: &selector.Selection{Picks: []selector.Pick{pick(0, ""), pick(3, "Featurettes")}}, Outputs: []Output{film, bonus, theirs}, Part: &DiscPart{Number: 2, Total: 2}}
+	parts := joined
+	parts.Outputs = []Output{{Path: "part1", TitleID: 0}, {Path: "part2", TitleID: 0}}
+	first := parts
+	first.Part = &DiscPart{Number: 1, Total: 2}
+	for _, tc := range []struct {
+		job   Job
+		title int
+		want  string
+	}{
+		{joined, 0, "film"}, {joined, 3, "bonus"}, {joined, 7, ""},
+		{parts, 0, "part2"}, {first, 0, "part1"},
+		{Job{Outputs: []Output{theirs}}, 0, "theirs"},
+	} {
+		if got := outputOf(tc.job, tc.title).Path; got != tc.want {
+			t.Errorf("title %d: %q, want %q", tc.title, got, tc.want)
+		}
 	}
 }

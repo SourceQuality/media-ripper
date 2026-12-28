@@ -440,6 +440,9 @@ func (m *Manager) joinFilm(ctx context.Context, job *Job, set store.FilmSet) err
 		return ctx.Err()
 	}
 	defer func() { <-m.deliverSlot }()
+	for _, n := range numbers {
+		defer m.holdFiles(set.Parts[n].JobID)()
+	}
 
 	var inputs []string
 	var size int64

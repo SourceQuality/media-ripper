@@ -87,7 +87,7 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 		return fmt.Errorf("%s: %w", c.Kind, err)
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if resp.StatusCode == http.StatusUnauthorized {
 		return fmt.Errorf("%s: invalid api key", c.Kind)
 	}
@@ -204,6 +204,21 @@ func (c *Client) InLibrary(ctx context.Context, it Item) (Item, bool, error) {
 		p := parseItem(r)
 		if (c.Kind == Radarr && p.TMDBID == it.TMDBID) || (c.Kind == Sonarr && p.TVDBID == it.TVDBID) {
 			return p, true, nil
+		}
+	}
+	return Item{}, false, nil
+}
+
+// SeriesByTMDB finds a series in Sonarr by its TMDB id. Sonarr filters by
+// the TVDB id only, so this reads the whole list.
+func (c *Client) SeriesByTMDB(ctx context.Context, id int) (Item, bool, error) {
+	var raw []map[string]any
+	if err := c.do(ctx, http.MethodGet, "/series", nil, nil, &raw); err != nil {
+		return Item{}, false, err
+	}
+	for _, r := range raw {
+		if it := parseItem(r); id > 0 && it.TMDBID == id {
+			return it, true, nil
 		}
 	}
 	return Item{}, false, nil

@@ -311,7 +311,7 @@ ripped file and a Play button, which works for DVDs, Blu-rays and 4K alike (4K
 shows about one picture a second, with its sound). A TV episode also gets its
 official picture next to it, which follows the season and episode you type. It
 comes from Sonarr when the series is in it, else from TMDB when
-`metadata.tmdb_api_key` is set. Files that were not handed to Radarr or Sonarr
+`metadata.tmdb_api_key` is set and `metadata.provider` is `auto` or `tmdb`. Files that were not handed to Radarr or Sonarr
 can be played from the disc's page. While you *label* a disc nothing is ripped
 yet, so there the stills come from the disc itself: that takes an ffmpeg with
 libbluray, and works for playlists on Blu-rays, not for DVDs or lone clips.

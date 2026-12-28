@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -200,31 +201,66 @@ func still(command func(args ...string) *exec.Cmd, started func(*exec.Cmd), widt
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	jpg, logf := filepath.Join(tmp, "t.jpg"), filepath.Join(tmp, "log")
-	errFile, err := os.Create(logf)
-	if err != nil {
-		return nil, err
-	}
-	args := append([]string{"-hide_banner", "-loglevel", "error", "-skip_frame", "nokey"}, input...)
-	// The display shape, which on a DVD is not that of its pixels.
-	args = append(args, "-map", "0:v:0", "-frames:v", "1", "-vf", fmt.Sprintf("scale=%d:trunc(%d/dar/2)*2,setsar=1", width, width),
-		"-f", "image2", "-c:v", "mjpeg", "-q:v", "4", "-y", jpg)
-	cmd := command(args...)
-	cmd.Stderr = errFile
-	if err = cmd.Start(); err == nil {
-		if started != nil {
-			started(cmd)
+	run := func(name string, args ...string) (jpg, log []byte, err error) {
+		out := filepath.Join(tmp, name)
+		errFile, err := os.Create(out + ".log")
+		if err != nil {
+			return nil, nil, err
 		}
-		err = cmd.Wait()
+		cmd := command(append(args, "-f", "image2", "-c:v", "mjpeg", "-q:v", "4", "-y", out)...)
+		cmd.Stderr = errFile
+		if err = cmd.Start(); err == nil {
+			if started != nil {
+				started(cmd)
+			}
+			err = cmd.Wait()
+		}
+		errFile.Close()
+		endGroup(cmd)
+		jpg, _ = os.ReadFile(out)
+		log, _ = os.ReadFile(out + ".log")
+		return jpg, log, err
 	}
-	errFile.Close()
-	endGroup(cmd)
-	out, rerr := os.ReadFile(jpg)
-	if rerr != nil || len(out) == 0 {
-		log, _ := os.ReadFile(logf)
+	// The display shape, which on a DVD is not that of its pixels.
+	shape, small := fmt.Sprintf("scale=%d:trunc(%d/dar/2)*2", width, width), filepath.Join(tmp, "small.mkv")
+	one := []string{"-map", "0:v:0", "-frames:v", "1", "-vf"}
+	args := append([]string{"-hide_banner", "-loglevel", "level+info", "-skip_frame", "nokey"}, input...)
+	args = append(append(args, one...), shape+",setsar=1", "-f", "matroska", "-c:v", "ffv1", "-y", small)
+	args = append(append(args, one...), shape+jpegColours+",setsar=1")
+	jpg, log, err := run("t.jpg", args...)
+	if len(jpg) == 0 {
 		return nil, fmt.Errorf("ffmpeg: %v %s", err, lastLine(string(log)))
 	}
-	return out, nil
+	// A JPEG cannot say that it is HDR, and would look grey. When this
+	// ffmpeg cannot convert it, a grey picture is better than none.
+	if curve := hdrCurve(string(log)); curve != "" {
+		if sdr, _, _ := run("sdr.jpg", append(append([]string{"-hide_banner", "-nostdin", "-loglevel", "level+error", "-i", small}, one...), fmt.Sprintf(toSDR, curve)+jpegColours)...); len(sdr) > 0 {
+			jpg = sdr
+		}
+	}
+	return jpg, nil
+}
+
+const (
+	// jpegColours, on a scale filter, converts to the colours of a JPEG.
+	jpegColours = ":out_color_matrix=bt601:out_range=pc"
+	// toSDR shows HDR's 203 nits as white, and what is brighter up to about
+	// 1000 without washing it out.
+	toSDR = "zscale=tin=%s:min=2020_ncl:pin=bt2020:rin=tv:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:desat=0:peak=5," +
+		"zscale=t=bt709:m=bt709:r=tv,format=yuv420p,scale=in_color_matrix=bt709"
+)
+
+// hdrCurve finds in ffmpeg's log which of the HDR curves its first video
+// has, or "".
+func hdrCurve(log string) string {
+	_, after, _ := strings.Cut(log, " Video: ")
+	line, _, _ := strings.Cut(after, "\n")
+	for _, curve := range []string{"smpte2084", "arib-std-b67"} {
+		if strings.Contains(line, curve) {
+			return curve
+		}
+	}
+	return ""
 }
 
 // makeThumbnails prepares a still of every title while the disc waits.
@@ -349,6 +385,17 @@ func stream(ctx context.Context, cmd *exec.Cmd, started func(*exec.Cmd), w io.Wr
 	if started != nil {
 		started(cmd)
 	}
+	// A paused browser takes no more: a write to it would wait for ever, and
+	// so would whoever ended this to have the disc or the file.
+	if d, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		cut := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() { _ = d.SetWriteDeadline(time.Now()); close(cut) })
+		defer func() {
+			if !stop() {
+				<-cut
+			}
+		}()
+	}
 	copied := make(chan error, 1)
 	go func() { _, err := io.Copy(w, pr); copied <- err }()
 	err = cmd.Wait()
@@ -361,7 +408,16 @@ func stream(ctx context.Context, cmd *exec.Cmd, started func(*exec.Cmd), w io.Wr
 	return nil
 }
 
+// lastLine is the last line of ffmpeg's log, or the last error in it when
+// it says which lines are.
 func lastLine(s string) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
+	for _, l := range slices.Backward(lines) {
+		for _, level := range []string{"[error] ", "[fatal] "} {
+			if _, text, ok := strings.Cut(l, level); ok {
+				return text
+			}
+		}
+	}
 	return lines[len(lines)-1]
 }

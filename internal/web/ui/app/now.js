@@ -1,6 +1,6 @@
 // The front page: what needs a person, what each drive is doing, and what
 // just finished.
-import { esc, disc, discFor, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, pickCode, pickName, importFailed, verification, filmName, canRetitle } from './lib.js';
+import { esc, disc, discFor, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, importFailed, verification, filmName, canRetitle } from './lib.js';
 import { liveHTML } from './pictures.js';
 
 const link = j => `#/discs/${encodeURIComponent(j.id)}`;
@@ -49,7 +49,7 @@ export const needs = s => {
 // One line per title that stays put while its state moves on.
 const titleLines = j => {
   const picks = picksOf(j), movie = isMovie(j);
-  const outs = Object.fromEntries((j.outputs || []).map(o => [o.title_id, o]));
+  const outs = outputsOf(j);
   const acts = Object.fromEntries((j.activities || []).map(a => [`${a.kind}:${a.item}`, a]));
   const items = new Set();
   const lines = picks.map((p, i) => ({ p, i })).sort((a, b) => (a.p.season || 0) - (b.p.season || 0) || (a.p.episode || 0) - (b.p.episode || 0) || a.i - b.i).map(({ p, i }) => {

@@ -1,6 +1,6 @@
 // One disc: what it is, what came of it, and everything a person can do
 // about it, from checking its titles to adding it to TheDiscDB.
-import { $, $$, esc, get, post, api, jobURL, discFor, heading, outcome, verified, verification, terminal, isMovie, isTV, picksOf, pickCode, pickName, importFailed, canRetitle, waitingPart, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, toast, ask, during } from './lib.js';
+import { $, $$, esc, get, post, api, jobURL, discFor, heading, outcome, verified, verification, terminal, isMovie, isTV, picksOf, outputsOf, pickCode, pickName, importFailed, canRetitle, waitingPart, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, toast, ask, during } from './lib.js';
 import { identityHTML, readIdentity, wireIdentity, kindOf } from './identity.js';
 import { stageText } from './now.js';
 import { shotsHTML, wireShots, openPlayer } from './pictures.js';
@@ -8,7 +8,7 @@ import { shotsHTML, wireShots, openPlayer } from './pictures.js';
 // ---- checking a disc held before import ----
 
 const reviewForm = (j, pictures) => {
-  const tv = !isMovie(j), outs = Object.fromEntries((j.outputs || []).map(o => [o.title_id, o]));
+  const tv = !isMovie(j), outs = outputsOf(j);
   const film = j.identity?.runtime || 0, main = picksOf(j).filter(p => !p.extra);
   const short = !tv && !j.part && film > 0 && main.length === 1 && main[0].title.duration < film * .8;
   const numbered = !tv && !j.part && !short && /(^|[ _.-])(disc|disk|dvd|bd|d)[ _.-]*0*[1-9]\d?($|[ _.-])/i.test(j.label || '');
@@ -19,11 +19,11 @@ const reviewForm = (j, pictures) => {
     ${numbered ? `<p class="note-box">The label (${esc(j.label)}) says this is one of several discs. Its length fits the listed movie, but a longer cut can be split into halves that long. If the movie goes on on another disc, tick “This movie is split over several discs”.</p>` : ''}
     ${identityHTML(j, 'rev')}
     <h3>${picksOf(j).length === 1 ? 'The title it ripped' : 'The titles it ripped'}</h3>
-    <ul class="keep-list">${picksOf(j).map(p => `<li data-title="${p.title.id}">${shotsHTML(j, p.title.id, p.title.duration, !pictures ? 'No still: ffmpeg is missing' : outs[p.title.id] ? '' : 'No file')}<div class="fields">
+    <ul class="keep-list">${picksOf(j).map(p => `<li data-title="${p.title.id}">${shotsHTML(j, p.title.id, outs[p.title.id]?.duration || p.title.duration, !pictures ? 'No still: ffmpeg is missing' : outs[p.title.id] ? '' : 'No file')}<div class="fields">
       <label class="check"><input type="checkbox" data-r="keep" checked> Title ${p.title.id}</label>
       <span class="soft">${esc(fmtDur(p.title.duration))}</span><span class="soft">${esc(fmtBytes(outs[p.title.id]?.size || p.title.size_bytes))}</span>
       <label class="check" data-tv${tv ? '' : ' hidden'}>Episode <input type="number" min="1" data-r="ep" value="${p.episode || ''}"></label>
-      <span class="grow soft" data-ep-name>${esc(p.episode_title || p.title.source_file || '')}</span></div></li>`).join('')}</ul>
+      <span class="grow soft" data-ep-name="${esc(p.title.source_file || '')}">${esc(p.episode_title || p.title.source_file || '')}</span></div></li>`).join('')}</ul>
     <p class="small soft" data-guide-note hidden></p>
     <p class="small soft">Unticked titles are not imported. Their files stay in the staging folder.</p>
     <div class="actions"><button class="primary" data-r="approve">Import</button><button type="button" data-r="discard">Discard</button></div>
@@ -168,7 +168,7 @@ const sendLog = (id, btn) => {
 // ---- the page ----
 
 const titleRows = (j, pictures) => {
-  const picks = Object.fromEntries(picksOf(j).map(p => [p.title.id, p])), outs = Object.fromEntries((j.outputs || []).map(o => [o.title_id, o]));
+  const picks = Object.fromEntries(picksOf(j).map(p => [p.title.id, p])), outs = outputsOf(j);
   const skips = Object.fromEntries((j.selection?.skipped || []).map(s => [s.title_id, s]));
   // Records without a scan still know what was picked.
   const titles = (j.titles || []).length ? j.titles : picksOf(j).map(p => ({ id: p.title.id, duration: p.title.duration, chapters: p.title.chapters, size_bytes: p.title.size_bytes, source: p.title.source_file }));

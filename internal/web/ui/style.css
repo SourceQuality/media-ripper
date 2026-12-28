@@ -182,7 +182,7 @@ pre { margin: 0; font: .85rem/1.55 var(--code); white-space: pre-wrap; overflow-
 .label-list li { display: grid; grid-template-columns: 11rem minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: .5rem 1.25rem; align-items: start; padding: 1rem 0; border-top: 1px solid var(--line); }
 .label-list .shots { flex-direction: column; }
 /* contain: black bars and all, so that two pictures can be compared. */
-.thumb { display: grid; place-items: center; width: 100%; aspect-ratio: 16/9; border-radius: .4rem; background: var(--blank); color: var(--soft); font-size: .85rem; text-align: center; overflow: hidden; }
+.thumb { display: grid; grid-template: 100% / 100%; place-items: center; width: 100%; aspect-ratio: 16/9; border-radius: .4rem; background: var(--blank); color: var(--soft); font-size: .85rem; text-align: center; overflow: hidden; }
 .thumb img { width: 100%; height: 100%; object-fit: contain; background: #000; }
 .shots { display: flex; gap: .75rem; min-width: 0; }
 .shots figure { margin: 0; width: 11rem; min-width: 0; }

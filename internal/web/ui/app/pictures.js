@@ -14,35 +14,44 @@ export const shotsHTML = (j, tid, dur, why = '') => `<div class="shots">
     <figcaption>${why ? '' : `<button type="button" class="plain" data-play="${tid}" data-dur="${Math.round((dur || 0) / 1e9)}">Play title ${tid}</button>`}</figcaption></figure>
   <figure data-official hidden><div class="thumb"></div><figcaption></figcaption></figure></div>`;
 
-const guides = {};
-const guideFor = query => guides[query] ??= get('/api/episodes?' + query).catch(e => { delete guides[query]; return { error: e.message, status: e.status, episodes: [] }; });
-
 // wireShots plays titles and keeps the official pictures in step with what
 // the form says each title is. episodeOf returns a row's season and episode,
 // or null when it is no episode.
 export const wireShots = (form, j, episodeOf) => {
   $$('[data-play]', form).forEach(b => b.onclick = () => openPlayer(j, b.dataset.play, +b.dataset.dur));
+  // What was said about each season, kept while the form is open.
+  const guides = new Map(), note = $('[data-guide-note]', form);
+  const guideFor = query => {
+    if (!guides.has(query)) guides.set(query, get('/api/episodes?' + query).catch(e => {
+      setTimeout(() => guides.delete(query), 20000); // then it may be asked again
+      return { episodes: [], error: `${e.status === 404 ? cap(e.message) : `The official episode pictures could not be looked up: ${e.message}`}.` };
+    }));
+    return guides.get(query);
+  };
+  // The name a title came with belongs to the episode it came as.
+  const episodeKey = (li, id) => JSON.stringify([id.tvdb_id, id.tmdb_id, episodeOf(li, id)]);
+  const names = $$('[data-ep-name]', form).map(el => ({ el, li: el.closest('[data-title]'), text: el.textContent }));
+  for (const n of names) n.key = episodeKey(n.li, readIdentity(form));
+  const show = (li, at, g, query) => {
+    const box = $('[data-official]', li), name = $('[data-ep-name]', li), e = g.episodes.find(x => x.number === at.episode);
+    if (name && e?.title) name.textContent = e.title;
+    box.hidden = !!g.error;
+    if (g.error) { note.textContent = g.error; note.hidden = false; return; }
+    const src = e?.picture ? `/api/episodes/picture?${query}&episode=${at.episode}` : '';
+    if (!src || src !== $('img', box)?.getAttribute('src')) $('.thumb', box).innerHTML = src ? `<img alt="Official picture of episode ${at.episode}" src="${esc(src)}">` : e ? 'No official picture' : 'No such episode';
+    $('figcaption', box).textContent = e ? `S${pad(at.season)}E${pad(at.episode)} on ${g.source}: ${e.title || 'no title'}${e.runtime ? `, ${Math.round(e.runtime / 6e10)} min` : ''}` : `Season ${at.season} has no episode ${at.episode} on ${g.source}`;
+  };
   let asked = 0, timer;
-  const update = async () => {
-    const me = ++asked, id = readIdentity(form), note = $('[data-guide-note]', form);
-    const known = id.kind === 'tv' && (id.tvdb_id || id.tmdb_id);
-    let problem = '';
+  const update = () => {
+    const me = ++asked, id = readIdentity(form), known = id.kind === 'tv' && (id.tvdb_id || id.tmdb_id);
+    note.hidden = true;
+    for (const n of names) n.el.textContent = n.key === episodeKey(n.li, id) ? n.text : n.el.dataset.epName;
     for (const li of $$('[data-title]', form)) {
-      const box = $('[data-official]', li), at = known && episodeOf(li, id);
-      if (!at || !(at.season > 0) || !(at.episode > 0)) { box.hidden = true; continue; }
+      const at = known && episodeOf(li, id);
+      if (!at || !(at.season > 0) || !(at.episode > 0)) { $('[data-official]', li).hidden = true; continue; }
       const query = new URLSearchParams({ tvdb_id: id.tvdb_id, tmdb_id: id.tmdb_id, season: at.season }).toString();
-      const g = await guideFor(query);
-      if (me !== asked) return;
-      const e = g.episodes.find(x => x.number === at.episode);
-      if (g.error) problem = `${g.status === 404 ? cap(g.error) : `The official episode pictures could not be looked up: ${g.error}`}.`;
-      box.hidden = !!g.error;
-      if (g.error) continue;
-      if (e && $('[data-ep-name]', li)) $('[data-ep-name]', li).textContent = e.title;
-      const src = e?.picture ? `/api/episodes/picture?${query}&episode=${at.episode}` : '', shown = $('img', box)?.getAttribute('src') || '';
-      if (src !== shown || !src) $('.thumb', box).innerHTML = src ? `<img alt="Official picture of episode ${at.episode}" src="${esc(src)}">` : e ? 'No official picture' : 'No such episode';
-      $('figcaption', box).textContent = e ? `S${pad(at.season)}E${pad(at.episode)} on ${g.source}: ${e.title || 'no title'}${e.runtime ? `, ${Math.round(e.runtime / 6e10)} min` : ''}` : `Season ${at.season} has no episode ${at.episode} on ${g.source}`;
+      guideFor(query).then(g => { if (me === asked) show(li, at, g, query); });
     }
-    if (note) { note.textContent = problem; note.hidden = !problem; }
   };
   form.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(update, 250); });
   update();

@@ -89,3 +89,31 @@ case "$*" in *mjpeg*) for last; do :; done; printf JPEGDATA > "$last" ;; *) prin
 		}
 	}
 }
+
+// A browser that is paused stops reading; its preview can still be ended.
+func TestPausedPreviewCanBeEnded(t *testing.T) {
+	ended := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pw := &previewWriter{w: w}
+		timer := time.AfterFunc(300*time.Millisecond, func() { _ = pw.SetWriteDeadline(time.Now()) })
+		defer timer.Stop()
+		for b := make([]byte, 1<<20); ; {
+			if _, err := pw.Write(b); err != nil {
+				ended <- err
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	resp, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		srv.CloseClientConnections()
+		t.Fatal("still waits for the browser")
+	}
+}

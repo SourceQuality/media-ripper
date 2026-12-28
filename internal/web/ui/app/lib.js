@@ -159,6 +159,17 @@ export const heading = j => {
 export const verified = j => !!(j.hash_matched || (j.catalog_matched > 0 && j.catalog_matched === j.catalog_compared) || j.identity?.source === 'manual');
 // The server's sentence starts with an emoji; the page has its own marks.
 export const verification = j => (j.verification || '').replace(/^[^\p{L}\p{N}]+/u, '');
+// outputsOf gives each title's file, by title. A film put together from
+// several discs also lists files of the other discs, whose titles have
+// numbers of their own: extras, and parts that are not joined.
+export const outputsOf = j => {
+  const extras = new Set(picksOf(j).filter(p => p.extra).map(p => p.title.id)), out = {};
+  for (const { title_id: id } of j.outputs || []) {
+    const all = j.outputs.filter(o => o.title_id === id), fits = all.filter(o => !!o.extra === extras.has(id));
+    out[id] = (!extras.has(id) && fits[j.part?.number - 1]) || fits[0] || all[0];
+  }
+  return out;
+};
 export const picksOf = j => j.selection?.picks || [];
 export const importFailed = j => j.stage === 'done' && (j.outputs || []).some(o => /^not (imported|placed)/.test(o.import || ''));
 export const needsYou = j => j.stage === 'review' || j.stage === 'labelling' || importFailed(j) || !!j.retry_delivery;

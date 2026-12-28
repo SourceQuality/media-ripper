@@ -742,8 +742,8 @@ func seasonRef(r *http.Request) pipeline.SeasonRef {
 // ?season=) and which have an official picture.
 func (s *Server) episodes(w http.ResponseWriter, r *http.Request) {
 	g, err := s.Manager.Guide(r.Context(), seasonRef(r))
-	switch {
-	case errors.Is(err, pipeline.ErrNoGuide), errors.Is(err, pipeline.ErrNoSeason):
+	switch no := pipeline.NoGuide(""); {
+	case errors.As(err, &no):
 		writeErr(w, http.StatusNotFound, err)
 	case err != nil:
 		writeErr(w, http.StatusBadGateway, err)
@@ -791,6 +791,11 @@ func (s *Server) titlePreview(w http.ResponseWriter, r *http.Request) {
 type previewWriter struct {
 	w       http.ResponseWriter
 	started bool
+}
+
+// SetWriteDeadline frees a write that waits for a browser that is paused.
+func (p *previewWriter) SetWriteDeadline(t time.Time) error {
+	return http.NewResponseController(p.w).SetWriteDeadline(t)
 }
 
 func (p *previewWriter) Write(b []byte) (int, error) {

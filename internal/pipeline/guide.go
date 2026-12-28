@@ -22,18 +22,25 @@ import (
 
 const (
 	guideKept    = time.Hour
+	guideFailed  = 20 * time.Second // before a source that failed is asked again
 	guidesKept   = 50
+	sonarrLimit  = 15 * time.Second // so that TMDB gets its turn
+	guideLimit   = 45 * time.Second
 	maxPicture   = 5 << 20
 	pictureLimit = 20 * time.Second
 )
 
-// These say, for people, why there is nothing to compare with.
-var (
-	// ErrNoGuide: nothing that is set up knows the show.
-	ErrNoGuide = errors.New("official episode pictures show up here once Sonarr has the show, or with a TMDB key in the settings")
-	// ErrNoSeason: TMDB was asked, and does not have it.
-	ErrNoSeason = errors.New("TMDB does not list this season")
+// NoGuide says, for people, why there is nothing to compare a season with.
+type NoGuide string
+
+func (e NoGuide) Error() string { return string(e) }
+
+const (
+	errNoGuide NoGuide = "official episode pictures show up here once Sonarr has the show, or with a TMDB key in the settings"
+	errNotTMDB NoGuide = "official episode pictures show up here once Sonarr has the show; the settings say not to look things up on TMDB"
 )
+
+func errNoSeason(source string) NoGuide { return NoGuide(source + " does not list this season") }
 
 // SeasonRef names a season of a show by the ids its sources know it by.
 type SeasonRef struct {
@@ -56,39 +63,69 @@ type Guide struct {
 }
 
 type guideCache struct {
-	mu   sync.Mutex
-	byID map[SeasonRef]keptGuide
+	mu    sync.Mutex // never held while a source is asked
+	byRef map[SeasonRef]*guideEntry
 }
 
-type keptGuide struct {
-	Guide
+// guideEntry is a lookup: under way until done is closed, then its result.
+type guideEntry struct {
+	done  chan struct{}
+	guide Guide
+	err   error
 	until time.Time
+}
+
+// entry returns the lookup of a season, and whether it is a new one that
+// the caller has to carry out.
+func (c *guideCache) entry(ref SeasonRef) (e *guideEntry, fresh bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.byRef[ref]; e != nil {
+		select {
+		case <-e.done:
+			if time.Now().Before(e.until) {
+				return e, false
+			}
+		default:
+			return e, false
+		}
+	}
+	if c.byRef == nil || len(c.byRef) >= guidesKept {
+		c.byRef = map[SeasonRef]*guideEntry{}
+	}
+	e = &guideEntry{done: make(chan struct{}), err: errors.New("the lookup was cut short")}
+	c.byRef[ref] = e
+	return e, true
 }
 
 func (c *guideCache) forget() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.byID = nil
+	c.byRef = nil
 }
 
-// Guide looks up the episodes of a season.
+// Guide looks up the episodes of a season. A page asks for all its pictures
+// at once, and one lookup serves them all.
 func (m *Manager) Guide(ctx context.Context, ref SeasonRef) (Guide, error) {
-	// Held while looking up: a page asks for all its pictures at once, and
-	// one answer serves them all.
-	m.guides.mu.Lock()
-	defer m.guides.mu.Unlock()
-	if g, ok := m.guides.byID[ref]; ok && time.Now().Before(g.until) {
-		return g.Guide, nil
+	e, fresh := m.guides.entry(ref)
+	if fresh {
+		defer close(e.done)
+		// It goes on when this page leaves: others may wait for it.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), guideLimit)
+		defer cancel()
+		e.guide, e.err = m.lookupGuide(ctx, ref)
+		e.until = time.Now().Add(guideKept)
+		if e.err != nil {
+			e.until = time.Now().Add(guideFailed)
+		}
+		return e.guide, e.err
 	}
-	g, err := m.lookupGuide(ctx, ref)
-	if err != nil {
-		return Guide{}, err
+	select {
+	case <-e.done:
+		return e.guide, e.err
+	case <-ctx.Done():
+		return Guide{}, ctx.Err()
 	}
-	if m.guides.byID == nil || len(m.guides.byID) >= guidesKept {
-		m.guides.byID = map[SeasonRef]keptGuide{}
-	}
-	m.guides.byID[ref] = keptGuide{g, time.Now().Add(guideKept)}
-	return g, nil
 }
 
 func (m *Manager) lookupGuide(ctx context.Context, ref SeasonRef) (Guide, error) {
@@ -96,20 +133,33 @@ func (m *Manager) lookupGuide(ctx context.Context, ref SeasonRef) (Guide, error)
 	cfg := rt.cfg.Metadata
 	sonarr := Guide{Source: "Sonarr"}
 	var sonarrErr, tmdbErr error
-	if rt.sonarr != nil && ref.TVDBID > 0 {
-		it, ok, err := rt.sonarr.InLibrary(ctx, arr.Item{TVDBID: ref.TVDBID})
+	if rt.sonarr != nil && (ref.TVDBID > 0 || ref.TMDBID > 0) {
+		ctx, cancel := context.WithTimeout(ctx, sonarrLimit)
+		defer cancel()
+		var it arr.Item
+		var ok bool
+		var err error
+		if ref.TVDBID > 0 {
+			it, ok, err = rt.sonarr.InLibrary(ctx, arr.Item{TVDBID: ref.TVDBID})
+		} else {
+			it, ok, err = rt.sonarr.SeriesByTMDB(ctx, ref.TMDBID)
+		}
 		if err == nil && ok {
 			var eps []arr.Episode
 			eps, err = rt.sonarr.Season(ctx, it.ID, ref.Season)
 			for _, e := range eps {
 				sonarr.add(e.Number, e.Title, e.Runtime, e.Picture)
 			}
+			if err == nil && len(eps) == 0 {
+				err = errNoSeason("Sonarr")
+			}
 		}
 		if sonarrErr = err; sonarr.pictures() {
 			return sonarr, nil
 		}
 	}
-	if cfg.TMDBAPIKey != "" && (cfg.Provider == "auto" || cfg.Provider == "tmdb") {
+	useTMDB := cfg.Provider == "auto" || cfg.Provider == "tmdb"
+	if cfg.TMDBAPIKey != "" && useTMDB {
 		t := metadata.NewTMDB(cfg.TMDBAPIKey, cfg.Language, cfg.Timeout.D())
 		if m.deps.HTTPClient != nil {
 			t.Client = m.deps.HTTPClient
@@ -121,7 +171,7 @@ func (m *Manager) lookupGuide(ctx context.Context, ref SeasonRef) (Guide, error)
 			tmdb.add(e.Number, e.Title, e.Runtime, e.Picture)
 		}
 		if tmdbErr == nil && len(eps) == 0 {
-			tmdbErr = ErrNoSeason
+			tmdbErr = errNoSeason("TMDB")
 		}
 		if tmdb.pictures() || len(sonarr.Episodes) == 0 && len(tmdb.Episodes) > 0 {
 			return tmdb, nil
@@ -134,8 +184,10 @@ func (m *Manager) lookupGuide(ctx context.Context, ref SeasonRef) (Guide, error)
 		return Guide{}, sonarrErr
 	case tmdbErr != nil:
 		return Guide{}, tmdbErr
+	case cfg.TMDBAPIKey != "" && !useTMDB:
+		return Guide{}, errNotTMDB
 	}
-	return Guide{}, ErrNoGuide
+	return Guide{}, errNoGuide
 }
 
 func (g *Guide) add(number int, title string, runtime time.Duration, picture string) {

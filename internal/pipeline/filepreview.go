@@ -53,11 +53,7 @@ func (m *Manager) rippedFile(id string, titleID int) (o Output, uhd, held bool, 
 			return o, false, false, errors.New("no such disc")
 		}
 	}
-	for _, out := range j.Outputs {
-		if out.TitleID == titleID {
-			o = out
-		}
-	}
+	o = outputOf(j, titleID)
 	if o.Path == "" {
 		return o, false, held, errors.New("this title has no file yet; previews are made from the ripped file")
 	}
@@ -79,6 +75,32 @@ func (m *Manager) rippedFile(id string, titleID int) (o Output, uhd, held bool, 
 		}
 	}
 	return o, uhd, held, nil
+}
+
+// outputOf returns the file of a title, or nothing. A film put together
+// from several discs also lists files of the other discs, whose titles have
+// numbers of their own: extras, and parts that are not joined.
+func outputOf(j Job, titleID int) Output {
+	extra := false
+	if j.Selection != nil {
+		for _, p := range j.Selection.Picks {
+			extra = extra || p.Title.ID == titleID && p.Extra != ""
+		}
+	}
+	var fits, other []Output
+	for _, o := range j.Outputs {
+		switch {
+		case o.TitleID != titleID:
+		case (o.Extra != "") == extra:
+			fits = append(fits, o)
+		default:
+			other = append(other, o)
+		}
+	}
+	if j.Part != nil && !extra && j.Part.Number >= 1 && j.Part.Number <= len(fits) {
+		return fits[j.Part.Number-1]
+	}
+	return append(append(fits, other...), Output{})[0]
 }
 
 // fileInput is an ffmpeg input option for a path: "file:" keeps a name

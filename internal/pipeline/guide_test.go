@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sourcequality/media-ripper/internal/config"
 )
@@ -23,8 +24,8 @@ func guideEnv(t *testing.T, episodes string, web func(r *http.Request) (int, str
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v3/series":
-			if r.URL.Query().Get("tvdbId") == "79168" {
-				_, _ = w.Write([]byte(`[{"id":7,"tvdbId":79168,"title":"Friends"}]`))
+			if id := r.URL.Query().Get("tvdbId"); id == "79168" || id == "" {
+				_, _ = w.Write([]byte(`[{"id":3,"tvdbId":1,"title":"Another"},{"id":7,"tvdbId":79168,"tmdbId":1668,"title":"Friends"}]`))
 				return
 			}
 			_, _ = w.Write([]byte(`[]`))
@@ -67,6 +68,10 @@ func TestGuideFromSonarr(t *testing.T) {
 	if !g.Episodes[0].Picture || g.Episodes[1].Picture || !g.Episodes[2].Picture {
 		t.Errorf("%+v", g.Episodes)
 	}
+	// Most discs are identified by TMDB, whose id Sonarr knows as well.
+	if g, err := e.m.Guide(ctx, SeasonRef{TMDBID: 1668, Season: 1}); err != nil || g.Source != "Sonarr" || len(g.Episodes) != 3 {
+		t.Errorf("by the TMDB id: %+v %v", g, err)
+	}
 	img, kind, err := e.m.EpisodePicture(ctx, ref, 1)
 	if err != nil || kind != "image/jpeg" || !bytes.Equal(img, []byte(jpegBytes)) {
 		t.Errorf("%q %s %v", img, kind, err)
@@ -79,8 +84,16 @@ func TestGuideFromSonarr(t *testing.T) {
 	if got := strings.Join(*asked, " "); got != "artworks.thetvdb.com/banners/1.jpg" {
 		t.Errorf("asked %s", got)
 	}
-	if _, err := e.m.Guide(ctx, SeasonRef{TVDBID: 5, Season: 1}); !errors.Is(err, ErrNoGuide) {
+	if _, err := e.m.Guide(ctx, SeasonRef{TVDBID: 5, Season: 1}); !errors.Is(err, errNoGuide) {
 		t.Errorf("a show nobody has: %v", err)
+	}
+	if _, err := e.m.Guide(ctx, SeasonRef{TVDBID: 79168, Season: 11}); !errors.Is(err, errNoSeason("Sonarr")) {
+		t.Errorf("a season Sonarr does not have: %v", err)
+	}
+	e.cfg.Metadata.Provider, e.cfg.Metadata.TMDBAPIKey = "arr", "key"
+	e.m.SetConfig(e.cfg)
+	if _, err := e.m.Guide(ctx, SeasonRef{TVDBID: 5, Season: 1}); !errors.Is(err, errNotTMDB) {
+		t.Errorf("a key that is not to be used: %v", err)
 	}
 }
 
@@ -106,6 +119,50 @@ func TestGuideFromTMDB(t *testing.T) {
 	}
 	if _, _, err := e.m.EpisodePicture(ctx, ref, 1); err == nil {
 		t.Error("a web page was taken for a picture")
+	}
+}
+
+// A source that does not answer holds up nobody who saves the settings, is
+// asked once for all who wait, and not again straight after.
+func TestGuideFromASlowSource(t *testing.T) {
+	started, answer := make(chan struct{}, 9), make(chan struct{})
+	e, asked := guideEnv(t, `[]`, func(r *http.Request) (int, string) {
+		started <- struct{}{}
+		<-answer
+		return http.StatusUnauthorized, ""
+	})
+	e.cfg.Metadata.Provider, e.cfg.Metadata.TMDBAPIKey = "auto", "key"
+	e.m.SetConfig(e.cfg)
+	ref, ctx, failed := SeasonRef{TMDBID: 1668, Season: 1}, context.Background(), make(chan error, 5)
+	look := func(ctx context.Context) { _, err := e.m.Guide(ctx, ref); failed <- err }
+	go look(ctx)
+	<-started
+	gone, leave := context.WithCancel(ctx)
+	leave()
+	if look(gone); !errors.Is(<-failed, context.Canceled) {
+		t.Error("a page that left still waits")
+	}
+	saved := make(chan struct{})
+	go func() { e.m.SetConfig(e.cfg); close(saved) }()
+	select {
+	case <-saved:
+	case <-time.After(10 * time.Second):
+		t.Fatal("saving the settings waits for the lookup")
+	}
+	close(answer)
+	if <-failed == nil {
+		t.Error("no error")
+	}
+	for range cap(failed) {
+		go look(ctx)
+	}
+	for range cap(failed) {
+		if <-failed == nil {
+			t.Error("no error")
+		}
+	}
+	if len(*asked) != 2 { // once before the settings were saved, once after
+		t.Errorf("asked %d times", len(*asked))
 	}
 }
 
