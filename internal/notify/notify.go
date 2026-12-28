@@ -28,7 +28,7 @@ type Notifier struct {
 
 // Event is what gets sent.
 type Event struct {
-	Type  string `json:"type"` // started | label | ready | done | failed | skipped | review | storage | expiring | drive_lost | drive_back | test
+	Type  string `json:"type"` // started | label | ready | done | failed | skipped | review | part | storage | expiring | drive_lost | drive_back | test
 	JobID string `json:"job_id,omitempty"`
 	Drive string `json:"drive"`
 	// DriveName is the drive model, e.g. "HL-DT-ST BD-RE BU40N".
@@ -150,6 +150,11 @@ func (n *Notifier) route(ev Event) (forDrive, forOwner *Event) {
 		return nil, &ev
 	case "review", "test":
 		return &ev, &ev
+	case "part":
+		if len(ev.Warnings) == 0 {
+			return &ev, nil
+		}
+		return &ev, &ev
 	case "failed":
 		plain := ev
 		plain.RetryDelivery = false
@@ -199,6 +204,8 @@ func ntfyTitle(ev Event) string {
 		return "Ready for the next disc"
 	case "review":
 		return "Waiting for review: " + name
+	case "part":
+		return "Put in the next disc: " + name
 	case "label":
 		return "Label the titles: " + name
 	case "drive_lost":
@@ -225,6 +232,8 @@ func ntfyBody(ev Event) string {
 		return fmt.Sprintf("%d files, %s", len(ev.Outputs), ev.Elapsed)
 	case "failed":
 		return ev.Error
+	case "part":
+		return ev.Summary
 	}
 	return ev.Drive
 }

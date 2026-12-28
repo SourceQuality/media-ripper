@@ -73,8 +73,8 @@ func (d *Discord) send(ctx context.Context, client *http.Client, ev Event) error
 	// One message per disc: what happens to a disc after it started is
 	// shown by editing its message, not by posting another.
 	switch ev.Type {
-	case "interrupted", "review", "done", "failed":
-		if id := d.live(ev.JobID, "", ev.Type == "done" || ev.Type == "failed"); id != "" && ev.JobID != "" {
+	case "interrupted", "review", "part", "done", "failed":
+		if id := d.live(ev.JobID, "", ev.Type == "done" || ev.Type == "part" || ev.Type == "failed"); id != "" && ev.JobID != "" {
 			if _, ok := payload["components"]; !ok {
 				payload["components"] = []any{} // the Cancel button goes
 			}
@@ -280,6 +280,11 @@ func discordEmbed(ev Event) map[string]any {
 		e["title"], e["color"] = "Waiting for review: "+name, colorAmber
 		e["description"] = ev.Match + "\nThe files are in staging. Approve or correct the titles in the web UI's Review section; nothing is imported until then."
 		field(itemsHeading(ev.Items), strings.Join(ev.Items, "\n"), false)
+	case "part":
+		e["title"], e["color"] = "💿 Waiting for the next disc: "+name, colorBlue
+		e["description"] = strings.TrimSpace(ev.Match + "\n**" + ev.Summary + "**")
+		field(itemsHeading(ev.Items), strings.Join(ev.Items, "\n"), false)
+		field("Warnings", strings.Join(ev.Warnings, "\n"), false)
 	case "failed":
 		e["title"], e["color"] = "❌ Failed: "+name, colorRed
 		e["description"] = ev.Error
@@ -363,6 +368,8 @@ func components(ev Event) []any {
 		if ev.ImportFailed {
 			row = []any{button(1, "Retry import", "mr:retry:"+ev.JobID)}
 		}
+		title()
+	case ev.Type == "part" && ev.JobID != "":
 		title()
 	case ev.Type == "started" && ev.JobID != "":
 		row = []any{button(2, "Cancel", "mr:cancel:"+ev.JobID)}

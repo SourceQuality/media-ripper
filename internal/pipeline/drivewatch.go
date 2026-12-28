@@ -181,6 +181,9 @@ func (m *Manager) readyEvent(job *Job) notify.Event {
 		ev.Summary = fmt.Sprintf("**%s** was skipped and the tray is open.", displayTitleSnap(snap))
 	case StageDone, StageReview, StageCancelled:
 		ev.Summary = fmt.Sprintf("**%s** is finished and the tray is open.", displayTitleSnap(snap))
+		if line := m.partLine(snap); line != "" && snap.Stage == StageDone {
+			ev.Summary = fmt.Sprintf("**%s** is ripped and the tray is open. %s", displayTitleSnap(snap), line)
+		}
 	}
 	return ev
 }

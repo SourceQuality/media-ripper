@@ -43,8 +43,12 @@ func needsReview(s Job, rt *runtime) bool {
 	if s.HashMatched || s.CatalogMatched > 0 && s.CatalogMatched == s.CatalogCompared {
 		return false
 	}
-	if policy == PolicyConfident && s.Identity.Kind == metadata.KindMovie && s.Identity.Runtime > 0 && s.Selection != nil && len(s.Selection.Picks) == 1 {
-		d := s.Selection.Picks[0].Title.Duration - s.Identity.Runtime
+	if policy == PolicyConfident && s.Identity.Kind == metadata.KindMovie && s.Identity.Runtime > 0 && s.Selection != nil && len(s.Selection.Picks) == 1 && len(mainOutputs(s.Outputs)) > 0 {
+		d := s.Selection.Picks[0].Title.Duration
+		if s.Part != nil && s.Part.State == partJoined {
+			d = mainOutputs(s.Outputs)[0].Duration // every disc's part
+		}
+		d -= s.Identity.Runtime
 		if d < 0 {
 			d = -d
 		}
@@ -54,9 +58,9 @@ func needsReview(s Job, rt *runtime) bool {
 }
 
 // holdForReview ends a job with its files in staging, waiting for a person.
-func (m *Manager) holdForReview(job *Job) {
+func (m *Manager) holdForReview(job *Job, why string) {
 	job.setStage(StageReview, "waiting for review")
-	job.logf("held for review: titles not verified (arr.import_policy %s)", job.rt.cfg.Arr.ImportPolicy)
+	job.logf("held for review: %s", why)
 	if err := m.deps.Store.SaveReview(job.ID, job.Snapshot()); err != nil {
 		m.log.Warn("save review", "job", job.ID, "err", err)
 	}
@@ -86,6 +90,10 @@ type ReviewEdit struct {
 	TVDBID   int           `json:"tvdb_id"`
 	Season   int           `json:"season"`
 	Episodes map[int]int   `json:"episodes"`
+	// Part and Parts: the disc is disc Part of a movie on Parts discs. 0
+	// leaves that as it is, -1 says the disc holds the whole movie.
+	Part  int `json:"part,omitempty"`
+	Parts int `json:"parts,omitempty"`
 	// KeepExtras keeps the disc's extras that Episodes does not list, for a
 	// correction that only names the title.
 	KeepExtras bool `json:"-"`
@@ -132,12 +140,14 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 		}
 	})
 	setNextEpisode(job)
+	if err := m.partConflict(job.Snapshot()); err != nil {
+		return Job{}, err
+	}
 	if err := m.restage(job, false); err != nil {
 		return Job{}, err
 	}
 	job.logf("approved by a person")
-	m.arrHandoff(ctx, job)
-	job.setStage(StageDone, "done")
+	m.settle(ctx, job)
 
 	s := job.Snapshot()
 	if err := m.deps.Store.SetDiscMatch(s.Fingerprint, matchOf(s)); err != nil {
@@ -159,12 +169,7 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 	}
 	_ = m.deps.Store.DeleteReview(id)
 	m.refreshRecent(s)
-	ev := m.event(job, "done")
-	ev.Elapsed, ev.Error = s.Elapsed, strings.Join(s.Warnings, "; ")
-	for _, o := range s.Outputs {
-		ev.Outputs = append(ev.Outputs, o.Path)
-	}
-	rt.notifier.Send(context.WithoutCancel(ctx), ev)
+	rt.notifier.Send(context.WithoutCancel(ctx), m.doneEvent(job))
 	return s, nil
 }
 
@@ -183,6 +188,9 @@ func applyEdit(job *Job, e *ReviewEdit) error {
 	}
 	if strings.TrimSpace(e.Title) == "" {
 		return errors.New("title is required")
+	}
+	if err := validPart(e); err != nil {
+		return err
 	}
 	if len(e.Episodes) == 0 {
 		return errors.New("keep at least one title")
@@ -233,6 +241,7 @@ func applyEdit(job *Job, e *ReviewEdit) error {
 	sel.Picks = picks
 	job.Identity, job.Selection = &id, &sel
 	job.Catalog, job.CatalogMatched, job.CatalogCompared = "", 0, 0
+	applyPart(job, *e)
 	return nil
 }
 
@@ -313,6 +322,9 @@ func matchOf(s Job) store.DiscMatch {
 		if p.Extra == "" {
 			m.Episodes[p.Title.ID] = p.Episode
 		}
+	}
+	if s.Part != nil {
+		m.Part, m.Parts = s.Part.Number, s.Part.Total
 	}
 	if len(s.Labels) > 0 {
 		m.Labels, _ = json.Marshal(s.Labels)

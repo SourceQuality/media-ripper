@@ -126,6 +126,8 @@ type Job struct {
 	// PendingTitle is a person's correction waiting to be applied when the
 	// copying is done ("The Matrix (1999)").
 	PendingTitle string `json:"pending_title,omitempty"`
+	// Part: the disc holds one part of a film that spans several.
+	Part *DiscPart `json:"part,omitempty"`
 
 	cancel func()
 	// titleChange is that correction; titleFixed is set once the titles are
@@ -321,7 +323,7 @@ func (j *Job) Snapshot() Job {
 		StartedAt: j.StartedAt, FinishedAt: j.FinishedAt, Elapsed: j.Elapsed, DryRun: j.DryRun, Contribute: j.Contribute, Manual: j.Manual,
 		Identity: j.Identity, Selection: j.Selection, Error: j.Error, Current: j.Current, Total: j.Total, Ejected: j.Ejected, Catalog: j.Catalog, CatalogDisc: j.CatalogDisc, Backup: j.Backup,
 		CatalogMatched: j.CatalogMatched, CatalogCompared: j.CatalogCompared, ContentHash: j.ContentHash, HashMatched: j.HashMatched,
-		PendingTitle: j.PendingTitle,
+		PendingTitle: j.PendingTitle, Part: j.Part,
 	}
 	c.Warnings = append([]string(nil), j.Warnings...)
 	c.Activities = append([]Activity(nil), j.Activities...)

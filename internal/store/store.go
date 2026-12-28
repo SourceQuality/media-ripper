@@ -28,6 +28,7 @@ type Store struct {
 	matches map[string]DiscMatch
 	sets    map[string]BoxSet
 	pending map[string]time.Time // jobs whose import must run again
+	films   map[string]FilmSet   // films spanning several discs, still incomplete
 }
 
 // BoxSet tracks which discs of one catalogued release have been ripped.
@@ -62,6 +63,9 @@ type DiscMatch struct {
 	// Episodes maps MakeMKV title ids to the episode each holds; titles
 	// not listed were left out.
 	Episodes map[int]int `json:"episodes,omitempty"`
+	// Part and Parts: disc Part of a film on Parts discs.
+	Part  int `json:"part,omitempty"`
+	Parts int `json:"parts,omitempty"`
 	// Labels is what a person labelled every title of the disc (extras,
 	// trailers, cuts), kept as given.
 	Labels json.RawMessage `json:"labels,omitempty"`
@@ -94,7 +98,7 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o775); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, series: map[string]SeriesProgress{}, discs: map[string]DiscRecord{}, reviews: map[string]json.RawMessage{}, matches: map[string]DiscMatch{}, sets: map[string]BoxSet{}, pending: map[string]time.Time{}}
+	s := &Store{dir: dir, series: map[string]SeriesProgress{}, discs: map[string]DiscRecord{}, reviews: map[string]json.RawMessage{}, matches: map[string]DiscMatch{}, sets: map[string]BoxSet{}, pending: map[string]time.Time{}, films: map[string]FilmSet{}}
 	if err := s.loadJSON("series.json", &s.series); err != nil {
 		return nil, err
 	}
@@ -111,6 +115,9 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	if err := s.loadJSON("pending-imports.json", &s.pending); err != nil {
+		return nil, err
+	}
+	if err := s.loadJSON("filmsets.json", &s.films); err != nil {
 		return nil, err
 	}
 	return s, nil

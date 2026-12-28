@@ -712,3 +712,45 @@ func firstNonEmpty(a, b string) string {
 	}
 	return b
 }
+
+// About is what an app says of itself, for the settings page.
+type About struct {
+	Version         string   `json:"version"`
+	RootFolders     []string `json:"root_folders"`
+	QualityProfiles []string `json:"quality_profiles"`
+}
+
+// About checks the connection and lists what the settings can choose from.
+func (c *Client) About(ctx context.Context) (About, error) {
+	a := About{RootFolders: []string{}, QualityProfiles: []string{}}
+	var status struct {
+		AppName string `json:"appName"`
+		Version string `json:"version"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/system/status", nil, nil, &status); err != nil {
+		return a, err
+	}
+	if status.AppName != "" && !strings.EqualFold(status.AppName, string(c.Kind)) {
+		return a, fmt.Errorf("that address is %s, not %s", status.AppName, c.Kind)
+	}
+	a.Version = status.Version
+	var roots []struct {
+		Path string `json:"path"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/rootfolder", nil, nil, &roots); err != nil {
+		return a, err
+	}
+	for _, r := range roots {
+		a.RootFolders = append(a.RootFolders, r.Path)
+	}
+	var profiles []struct {
+		Name string `json:"name"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/qualityprofile", nil, nil, &profiles); err != nil {
+		return a, err
+	}
+	for _, p := range profiles {
+		a.QualityProfiles = append(a.QualityProfiles, p.Name)
+	}
+	return a, nil
+}

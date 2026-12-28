@@ -60,7 +60,7 @@ func validEdit(e *ReviewEdit) error {
 	if e.Kind == metadata.KindMovie {
 		e.Season, e.TVDBID = 0, 0
 	}
-	return nil
+	return validPart(e)
 }
 
 // editLabel names a correction for people: "The Matrix (1999)", "Friends S02".
@@ -134,7 +134,7 @@ func (m *Manager) correctRunning(job *Job, e ReviewEdit) (Job, string, error) {
 		}
 		if missing = plan.missing(avail); len(missing) > 0 {
 			if r := m.runnerOf(job); r != nil && !s.Ejected {
-				if err := m.saveMatch(s, plan, true); err != nil {
+				if err := m.saveMatch(s, plan, e, true); err != nil {
 					return Job{}, "", err
 				}
 				job.logf("a person changed the title to %s, which needs %s; ripping the disc again", editLabel(e), strings.Join(missing, ", "))
@@ -175,13 +175,13 @@ func (m *Manager) correctReview(ctx context.Context, snap Job, e ReviewEdit) (Jo
 	}
 	if plan != nil {
 		if missing := plan.missing(stagedTitles(snap)); len(missing) > 0 {
-			if err := m.saveMatch(snap, plan, true); err != nil {
+			if err := m.saveMatch(snap, plan, e, true); err != nil {
 				return Job{}, "", err
 			}
 			_ = m.deps.Store.DeleteReview(snap.ID)
 			return snap, fmt.Sprintf("Saved as %s, but it needs %s, which were not ripped: put the disc back in and it is ripped as %s. The files held for review stay in staging; nothing was imported", editLabel(e), strings.Join(missing, ", "), editLabel(e)), nil
 		}
-		j, err := m.approveReview(ctx, snap.ID, func(job *Job) error { setPlan(job, plan); return nil })
+		j, err := m.approveReview(ctx, snap.ID, func(job *Job) error { setPlan(job, plan, e); return nil })
 		if err != nil {
 			return Job{}, "", err
 		}
@@ -202,11 +202,15 @@ func (m *Manager) correctDone(ctx context.Context, s Job, e ReviewEdit) (Job, st
 		return Job{}, "", err
 	}
 	imported := len(importedOutputs(s)) > 0
+	if e.Part > 0 && (imported || s.Part != nil && s.Part.State == partJoined) {
+		return Job{}, "", errors.New("it is already finished as a whole movie, so it cannot be joined with another disc now; delete that movie file, then rip the disc again as part of the film")
+	}
 	if plan != nil {
 		if missing := plan.missing(stagedTitles(s)); len(missing) > 0 || imported {
-			if err := m.saveMatch(s, plan, true); err != nil {
+			if err := m.saveMatch(s, plan, e, true); err != nil {
 				return Job{}, "", err
 			}
+			_ = m.deps.Store.DropFilmPart(s.ID, "") // no part of that film after all
 			msg := fmt.Sprintf("Saved as %s. Put the disc back in: it is ripped again as %s", editLabel(e), editLabel(e))
 			if len(missing) > 0 {
 				msg += " (it needs " + strings.Join(missing, ", ") + ", which were not ripped)"
@@ -231,6 +235,9 @@ func (m *Manager) correctDone(ctx context.Context, s Job, e ReviewEdit) (Job, st
 }
 
 func importedMessage(j Job, e ReviewEdit) string {
+	if j.Part.waiting() && len(j.Warnings) == 0 {
+		return fmt.Sprintf("Kept as disc %d of %d of %s. Put in the next disc; the film is finished once every disc is ripped", j.Part.Number, j.Part.Total, editLabel(e))
+	}
 	if len(j.Warnings) > 0 {
 		return fmt.Sprintf("Changed to %s, with warnings: %s", editLabel(e), strings.Join(j.Warnings, "; "))
 	}
@@ -334,10 +341,11 @@ func correctedIdentity(s Job, e ReviewEdit) *metadata.Identity {
 }
 
 // setPlan puts a plan's identity and titles on the job.
-func setPlan(job *Job, p *titlePlan) {
+func setPlan(job *Job, p *titlePlan, e ReviewEdit) {
 	job.set(func(j *Job) {
 		j.Identity, j.Selection = p.id, p.sel
 		j.Catalog, j.CatalogMatched, j.CatalogCompared = "", 0, 0
+		applyPart(j, e)
 	})
 }
 
@@ -389,11 +397,13 @@ func (m *Manager) selectOptions(cfg *config.Config, id *metadata.Identity) selec
 
 // saveMatch remembers a correction for the disc; rerip asks for the disc to
 // be ripped again when it goes back in.
-func (m *Manager) saveMatch(s Job, p *titlePlan, rerip bool) error {
+func (m *Manager) saveMatch(s Job, p *titlePlan, e ReviewEdit, rerip bool) error {
 	if s.Fingerprint == "" {
 		return errors.New("the disc has no fingerprint to remember it by")
 	}
-	dm := matchOf(Job{Identity: p.id, Selection: p.sel})
+	fixed := Job{Identity: p.id, Selection: p.sel, Part: s.Part}
+	applyPart(&fixed, e)
+	dm := matchOf(fixed)
 	dm.Rerip = rerip
 	return m.deps.Store.SetDiscMatch(s.Fingerprint, dm)
 }
@@ -583,7 +593,7 @@ func (m *Manager) applyTitleChange(job *Job) bool {
 	}
 	if plan != nil {
 		if missing := plan.missing(stagedTitles(before)); len(missing) > 0 {
-			if err := m.saveMatch(before, plan, true); err != nil {
+			if err := m.saveMatch(before, plan, *e, true); err != nil {
 				job.warn(fmt.Sprintf("title not changed to %s: %v", editLabel(*e), err))
 				return true
 			}
@@ -591,7 +601,7 @@ func (m *Manager) applyTitleChange(job *Job) bool {
 			job.warn(fmt.Sprintf("not imported: the title was changed to %s, which needs %s that were not ripped; put the disc back in to rip it again (these files stay in staging)", editLabel(*e), strings.Join(missing, ", ")))
 			return false
 		}
-		setPlan(job, plan)
+		setPlan(job, plan, *e)
 	} else {
 		edit := m.fillEpisodes(before, *e)
 		if err := applyEdit(job, &edit); err != nil {
@@ -604,7 +614,7 @@ func (m *Manager) applyTitleChange(job *Job) bool {
 		job.set(func(j *Job) {
 			j.Identity, j.Selection, j.Outputs = before.Identity, before.Selection, before.Outputs
 			j.Catalog, j.CatalogMatched, j.CatalogCompared = before.Catalog, before.CatalogMatched, before.CatalogCompared
-			j.Warnings = before.Warnings
+			j.Warnings, j.Part = before.Warnings, before.Part
 		})
 		job.warn(fmt.Sprintf("title not changed to %s: %v", editLabel(*e), err))
 		return true
@@ -649,7 +659,7 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 	*job = s
 	job.mu, job.rt = &sync.Mutex{}, rt
 	if plan != nil {
-		setPlan(job, plan)
+		setPlan(job, plan, e)
 	} else {
 		edit := m.fillEpisodes(s, e)
 		if err := applyEdit(job, &edit); err != nil {
@@ -657,12 +667,14 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 		}
 	}
 	setNextEpisode(job)
+	if err := m.partConflict(job.Snapshot()); err != nil {
+		return Job{}, "", err
+	}
 	if err := m.restage(job, false); err != nil {
 		return Job{}, "", err
 	}
 	job.logf("title changed to %s by a person", editLabel(e))
-	m.arrHandoff(ctx, job)
-	job.setStage(StageDone, "done")
+	m.settle(ctx, job)
 	out := job.Snapshot()
 	if err := m.deps.Store.SetDiscMatch(out.Fingerprint, matchOf(out)); err != nil {
 		m.log.Warn("remember match", "err", err)
@@ -676,12 +688,7 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 		m.log.Warn("write history", "err", err)
 	}
 	m.refreshRecent(out)
-	ev := m.event(job, "done")
-	ev.Elapsed, ev.Error, ev.ImportFailed = out.Elapsed, strings.Join(out.Warnings, "; "), importFailed(out)
-	for _, o := range out.Outputs {
-		ev.Outputs = append(ev.Outputs, o.Path)
-	}
-	rt.notifier.Send(context.WithoutCancel(ctx), ev)
+	rt.notifier.Send(context.WithoutCancel(ctx), m.doneEvent(job))
 	if importFailed(out) {
 		return out, "", fmt.Errorf("changed to %s, but the import failed: %s", editLabel(e), strings.Join(out.Warnings, "; "))
 	}
@@ -821,7 +828,7 @@ func (m *Manager) refreshRecent(s Job) {
 		return
 	}
 	j.set(func(x *Job) {
-		x.Stage, x.Identity, x.Selection, x.Outputs, x.Warnings = s.Stage, s.Identity, s.Selection, s.Outputs, s.Warnings
+		x.Stage, x.Identity, x.Selection, x.Outputs, x.Warnings, x.Part = s.Stage, s.Identity, s.Selection, s.Outputs, s.Warnings, s.Part
 		x.Catalog, x.CatalogMatched, x.CatalogCompared, x.PendingTitle = s.Catalog, s.CatalogMatched, s.CatalogCompared, ""
 	})
 }

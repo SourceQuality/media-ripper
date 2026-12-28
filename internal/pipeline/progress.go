@@ -137,10 +137,18 @@ func progressSummary(s Job) string {
 		}
 		return fmt.Sprintf("Ripping %d of %d · %d delivered", max(s.Current, 1), total, done)
 	case StagePostProcess, StageDelivering:
+		for _, a := range s.Activities {
+			if a.Kind == "join" {
+				return fmt.Sprintf("Putting the film's discs together · %d%%", int(max(a.Percent, 0)))
+			}
+		}
 		return fmt.Sprintf("Disc ripped, tray open · copying to the library · %d of %d delivered", done, total)
 	case StageHandoff:
 		return "Importing into Radarr/Sonarr"
 	case StageDone:
+		if s.Part.waiting() {
+			return fmt.Sprintf("Disc %d of %d is kept until the others are ripped", s.Part.Number, s.Part.Total)
+		}
 		return fmt.Sprintf("Done · %d of %d delivered in %s", done, total, s.Elapsed)
 	case StageReview:
 		return "Waiting for review in the web UI"
