@@ -118,6 +118,12 @@ func (m *Manager) claimRedelivery(id string) (*Job, *resume, Job, error) {
 			return nil, nil, Job{}, errors.New("already copying")
 		}
 	}
+	for _, r := range m.runners {
+		if j := r.current(); j != nil && j != job && j.Fingerprint == s.Fingerprint && !j.Snapshot().Stage.Terminal() {
+			m.mu.Unlock()
+			return nil, nil, Job{}, errors.New("disc is being read, try again when it finishes")
+		}
+	}
 	m.finishing = append(m.finishing, job)
 	m.mu.Unlock()
 	if !known {
@@ -157,6 +163,23 @@ func (m *Manager) retryFailedDeliveries(ctx context.Context) {
 		m.log.Info("library storage is usable; delivering a kept rip again", "job", snap.ID, "title", displayTitleSnap(snap))
 		m.completeOffline(ctx, job, rs, snap, "the library is reachable again; delivering the kept rip")
 	}
+}
+
+// deliverKept makes up for a copy that had to wait because the disc was in a
+// drive again, when the job there ended before it ripped anything.
+func (m *Manager) deliverKept(job *Job) {
+	st, ok := readResumeState(workDir(m.Config(), job))
+	if !ok || st.Interrupted || !undelivered(st) || st.JobID == "" || st.JobID == job.currentID() || m.storage.get().State != "ok" {
+		return
+	}
+	m.mu.Lock()
+	ctx := m.runCtx
+	m.mu.Unlock()
+	m.running.Add(1)
+	go func() {
+		defer m.running.Done()
+		m.retryFailedDeliveries(ctx)
+	}()
 }
 
 func readResumeState(dir string) (resumeState, bool) {

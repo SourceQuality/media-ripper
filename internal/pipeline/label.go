@@ -51,8 +51,11 @@ type LabelDecision struct {
 	Labels []TitleLabel `json:"labels"`
 	// Identity corrects what the disc is; nil keeps the identification.
 	Identity *ReviewEdit `json:"identity,omitempty"`
-	reason   string
+	// removed: nobody decided, the disc is out. replaced: another one is in.
+	removed, replaced bool
 }
+
+const discRemoved = "disc removed before labeling"
 
 // extraFolders are the library folders Plex and Jellyfin read extras from.
 var extraFolders = map[string]string{
@@ -163,22 +166,61 @@ func (m *Manager) waitForLabels(ctx context.Context, d drive.Drive, job *Job, di
 	r, _ := m.runner(job.Drive)
 	tick := time.NewTicker(labelTick)
 	defer tick.Stop()
+	var held *LabelDecision // until it is known which disc is in
+	away := false           // the disc was out of sight, and may be another one now
+	// look reports how the wait ends, if it does.
+	look := func() (LabelDecision, bool) {
+		st, err := d.Status()
+		if err != nil || st != drive.DiscOK {
+			away = true
+		}
+		switch {
+		case err != nil:
+			if held != nil && driveGone(err) {
+				return *held, true // the rip fails, and runs again when the drive is back
+			}
+		case st == drive.DiscOK:
+			if away {
+				fp, _, err := d.Fingerprint()
+				if err != nil {
+					break
+				}
+				if fp != job.Fingerprint {
+					return LabelDecision{Action: "eject", removed: true, replaced: true}, true
+				}
+				away = false
+			}
+			if held != nil {
+				return *held, true
+			}
+		case (st == drive.TrayOpen || st == drive.NoDisc) && (r == nil || r.settled()):
+			return LabelDecision{Action: "eject", removed: true}, true
+		}
+		return LabelDecision{}, false
+	}
 	for {
 		select {
 		case dec := <-ch:
-			// Out of labelling first: no new preview starts after this.
-			job.setStage(StageSelecting, "processing")
-			return dec, true
+			held = &dec
 		case <-ctx.Done():
 			return LabelDecision{}, false
 		case <-tick.C:
-			if r != nil && !r.present() && m.servedElsewhere(r) {
+			if held == nil && r != nil && !r.present() && m.servedElsewhere(r) {
 				job.set(func(j *Job) { j.moved = true })
 				return LabelDecision{}, false
 			}
-			if st, err := d.Status(); err == nil && (st == drive.TrayOpen || st == drive.NoDisc) && (r == nil || r.settled()) {
-				return LabelDecision{Action: "eject", reason: "disc removed before labeling"}, true
-			}
+		}
+		dec, over := look()
+		if !over && held != nil && held.Action == "eject" {
+			dec, over = *held, true
+		}
+		if over {
+			// Out of labelling first: no new preview starts after this.
+			job.setStage(StageSelecting, "processing")
+			return dec, true
+		}
+		if held != nil {
+			job.setStage(StageLabelling, "waiting for drive")
 		}
 	}
 }
@@ -186,17 +228,8 @@ func (m *Manager) waitForLabels(ctx context.Context, d drive.Drive, job *Job, di
 // labelsBefore is what a person decided for a disc whose job was cut short,
 // if it still has the same titles.
 func labelsBefore(cut *Job, disc *makemkv.Disc) (LabelDecision, bool) {
-	if cut == nil || !cut.Labelled || cut.Identity == nil || cut.Selection == nil {
+	if cut == nil || !cut.Labelled || cut.Identity == nil || selectionBefore(cut, disc) == nil {
 		return LabelDecision{}, false
-	}
-	length := map[int]time.Duration{}
-	for _, t := range disc.Titles {
-		length[t.ID] = t.Duration
-	}
-	for _, p := range cut.Selection.Picks {
-		if d, ok := length[p.Title.ID]; !ok || absDur(d-p.Title.Duration) >= 2*time.Second {
-			return LabelDecision{}, false
-		}
 	}
 	id := cut.Identity
 	edit := &ReviewEdit{Kind: id.Kind, Title: id.Title, Year: id.Year, TMDBID: id.TMDBID, TVDBID: id.TVDBID, Season: id.Season, Part: -1}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/sourcequality/media-ripper/internal/config"
 	"github.com/sourcequality/media-ripper/internal/drive"
 	"github.com/sourcequality/media-ripper/internal/makemkv"
+	"github.com/sourcequality/media-ripper/internal/selector"
 )
 
 // A restart is not a cancel: a job the service stops in the middle is
@@ -54,7 +56,7 @@ func (m *Manager) pausedByShutdown(s Job) bool {
 	case StageDone, StageReview, StageSkipped:
 		return false
 	}
-	return m.shuttingDown()
+	return !s.cancelled && m.shuttingDown()
 }
 
 // pauseForRestart keeps what a job needs to carry on after the restart:
@@ -113,19 +115,68 @@ func pausedJob(cfg *config.Config, fingerprint string) *Job {
 	return job
 }
 
+// selectionBefore is what a job that was cut short took from its disc, nil if
+// the disc's titles are not the same any more.
+func selectionBefore(cut *Job, disc *makemkv.Disc) *selector.Selection {
+	if cut == nil || cut.Selection == nil {
+		return nil
+	}
+	byID := map[int]*makemkv.Title{}
+	for _, t := range disc.Titles {
+		byID[t.ID] = t
+	}
+	sel := *cut.Selection
+	sel.Picks = slices.Clone(sel.Picks)
+	for i, p := range sel.Picks {
+		t := byID[p.Title.ID]
+		if t == nil || absDur(t.Duration-p.Title.Duration) >= 2*time.Second {
+			return nil
+		}
+		sel.Picks[i].Title = t
+	}
+	return &sel
+}
+
+// identifiedBefore takes over what a job that was cut short knew of its disc.
+// Asked again, a lookup can fail, or number the episodes on from another disc.
+func (j *Job) identifiedBefore(disc *makemkv.Disc) *selector.Selection {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	sel := selectionBefore(j.cut, disc)
+	if sel == nil || len(sel.Picks) == 0 || j.cut.Identity == nil || !j.cut.Identity.Identified() {
+		return nil
+	}
+	c := j.cut
+	j.Identity, j.Selection, j.Part = c.Identity, sel, c.Part
+	j.Catalog, j.CatalogMatched, j.CatalogCompared, j.CatalogDisc, j.HashMatched = c.Catalog, c.CatalogMatched, c.CatalogCompared, c.CatalogDisc, c.HashMatched
+	return sel
+}
+
 // onlyRead says a job was started for TheDiscDB, not to rip the disc. It
 // leaves alone what an earlier job on the disc has to carry on.
 func (j *Job) onlyRead() bool { return j.Contribute && !j.Manual }
 
 // begin makes a job its drive's, and the continuation of the one that was cut
 // short on its disc: one page, one history record and one Discord message per
-// disc. It reports false when that one was cancelled a moment ago.
+// disc. It reports false when that one was cancelled a moment ago, or is
+// being copied.
 func (m *Manager) begin(r *runner, job *Job) bool {
 	key := r.key()
+	var left []*Job
+	defer func() { // without the lock
+		for _, j := range left {
+			m.leftBehind(j)
+		}
+	}()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if rec := m.driveRetries[key]; rec != nil && rec.gaveUp != nil {
 		return false
+	}
+	for _, j := range m.finishing {
+		if j.Fingerprint == job.Fingerprint {
+			return false
+		}
 	}
 	cut, live := job.cut, false
 	recent := make([]*Job, 0, len(m.recent)+1)
@@ -136,7 +187,12 @@ func (m *Manager) begin(r *runner, job *Job) bool {
 			cut.titleChange = j.titleChange // it may have come since
 		}
 		live = live || same && !waits && !over
-		drop := same && (waits || over) || waits && j.driveKey() == key
+		here := waits && j.driveKeyLocked() == key
+		drop := same && (waits || over) || here && j.Fingerprint == job.Fingerprint
+		if here && !drop {
+			j.retryDisc = false
+			left = append(left, j)
+		}
 		j.mu.Unlock()
 		if !drop {
 			recent = append(recent, j)
@@ -165,6 +221,31 @@ func (m *Manager) begin(r *runner, job *Job) bool {
 	r.mu.Unlock()
 	m.rememberLocked(job)
 	return true
+}
+
+// leftBehind ends a job that waited for its drive when another disc is in the
+// drive. Put in again, its own disc carries it on.
+func (m *Manager) leftBehind(job *Job) {
+	snap := job.Snapshot()
+	if snap.moved { // it only waited for labels
+		job.set(func(j *Job) { j.moved, j.removed, j.Ejected = false, true, true })
+		job.setStage(StageSkipped, discRemoved)
+		m.finish(context.Background(), ejectedDrive{path: job.Drive}, job)
+		return
+	}
+	m.savePaused(job, snap) // its title may have been corrected meanwhile
+	job.set(func(j *Job) { j.Error = "Drive disconnected before the rip finished. Reinsert the disc to finish it." })
+	job.setStage(StageFailed, "failed")
+	snap = job.Snapshot()
+	if err := m.deps.Store.AppendHistory(historyRecord(snap)); err != nil {
+		m.log.Warn("write history", "job", job.ID, "err", err)
+	}
+	ev := m.event(job, "failed")
+	ev.Error, ev.Elapsed = snap.Error, snap.Elapsed
+	if lines, summary := progressLines(snap); lines != nil {
+		ev.Items, ev.Summary = lines, summary
+	}
+	job.rt.notifier.Send(context.Background(), ev)
 }
 
 // asked says a job that failed is to start the same way when its disc is put

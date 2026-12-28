@@ -153,13 +153,16 @@ type Job struct {
 	// retryDisc: it failed with both, and the disc runs again.
 	driveLost, readFailed, retryDisc bool
 	// moved: its drive is back under another name, where it is to carry on.
-	moved bool
+	// removed: the disc was taken out before it was labelled. cancelled: a
+	// person cancelled it.
+	moved, removed, cancelled bool
 	// cut is the job on this disc that a restart or a lost drive cut short,
 	// until this one has got as far as the rip. again: the disc was ripped
 	// before, and is to be ripped once more.
 	cut   *Job
 	again bool
-	// port is where the drive is attached (drive.Port).
+	// port is where the drive is attached (drive.Port); it changes when the
+	// drive is plugged in elsewhere.
 	port string
 	// ejectPending: an eject failed; the watcher tries again up to
 	// maxEjectTries times.
@@ -363,7 +366,7 @@ func (j *Job) Snapshot() Job {
 		StartedAt: j.StartedAt, FinishedAt: j.FinishedAt, Elapsed: j.Elapsed, DryRun: j.DryRun, Contribute: j.Contribute, Manual: j.Manual, Labelled: j.Labelled,
 		Identity: j.Identity, Selection: j.Selection, Error: j.Error, Current: j.Current, Total: j.Total, Ejected: j.Ejected, Catalog: j.Catalog, CatalogDisc: j.CatalogDisc, Backup: j.Backup,
 		CatalogMatched: j.CatalogMatched, CatalogCompared: j.CatalogCompared, ContentHash: j.ContentHash, HashMatched: j.HashMatched,
-		PendingTitle: j.PendingTitle, Part: j.Part, titleChange: j.titleChange, cut: j.cut, again: j.again, restarting: j.restarting, readFailed: j.readFailed, moved: j.moved,
+		PendingTitle: j.PendingTitle, Part: j.Part, titleChange: j.titleChange, cut: j.cut, again: j.again, restarting: j.restarting, readFailed: j.readFailed, moved: j.moved, removed: j.removed, cancelled: j.cancelled,
 	}
 	c.Warnings = append([]string(nil), j.Warnings...)
 	c.Activities = append([]Activity(nil), j.Activities...)

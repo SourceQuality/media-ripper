@@ -333,6 +333,7 @@ func (m *Manager) Run(ctx context.Context) error {
 		m.mu.Lock()
 		m.runners = append(m.runners, r)
 		m.mu.Unlock()
+		m.handOver()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -361,6 +362,7 @@ func (m *Manager) Run(ctx context.Context) error {
 							startRunner(p)
 						}
 					}
+					m.handOver()
 					for _, r := range m.ghostRunners() {
 						m.log.Info("drive came back under another name; no longer watching the old one", "old", r.path, "port", r.at())
 						r.stop()
@@ -526,6 +528,7 @@ func (m *Manager) Cancel(jobID string) error {
 		if j := r.current(); j != nil && j.currentID() == jobID {
 			j.mu.Lock()
 			c := j.cancel
+			j.cancelled = c != nil
 			j.mu.Unlock()
 			if c != nil {
 				c()
@@ -640,10 +643,7 @@ func (r *runner) loop(ctx context.Context) {
 		}
 		if d, err = r.m.deps.OpenDrive(r.path); err == nil {
 			r.log.Info("drive is there now")
-			port := r.m.deps.Port(r.path)
-			r.mu.Lock()
-			r.port = port
-			r.mu.Unlock()
+			r.plugged()
 		}
 	}
 	r.mu.Lock()
@@ -680,6 +680,9 @@ func (r *runner) loop(ctx context.Context) {
 			}
 			r.mu.Unlock()
 			continue
+		}
+		if errCount > 0 {
+			r.plugged() // the watcher may not have got there yet
 		}
 		errCount = 0
 		r.mu.Lock()
@@ -773,6 +776,9 @@ func (r *runner) loop(ctx context.Context) {
 		job.Manual = !contribute && (next == "label" || cfg.Mode == "manual" || retried.label || cut != nil && cut.Manual)
 		job.cut, job.again = cut, known
 		if !r.m.begin(r, job) {
+			r.mu.Lock()
+			r.handled = "" // look again
+			r.mu.Unlock()
 			continue
 		}
 		r.setBusy(true)
@@ -788,6 +794,7 @@ func (r *runner) loop(ctx context.Context) {
 			r.handled = ""
 			r.mu.Unlock()
 		}
+		r.m.deliverKept(job)
 	}
 }
 
@@ -844,14 +851,20 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 		if ok { // with the names of its episodes
 			job.set(func(j *Job) { j.Identity = j.cut.Identity })
 		} else {
+			var shown *ReviewEdit
 			job.set(func(j *Job) {
-				if j.titleChange != nil {
-					j.Identity = correctedIdentity(*j, *j.titleChange)
+				if shown = j.titleChange; shown != nil {
+					j.Identity = correctedIdentity(*j, *shown)
 				}
 			})
 			if dec, ok = m.waitForLabels(ctx, d, job, disc, sel); ok {
 				// The title is confirmed, or changed again, with the labels.
-				job.set(func(j *Job) { j.titleChange, j.PendingTitle = nil, "" })
+				// One corrected since then is still to be applied.
+				job.set(func(j *Job) {
+					if j.titleChange == shown {
+						j.titleChange, j.PendingTitle = nil, ""
+					}
+				})
 			}
 		}
 		if !ok {
@@ -866,11 +879,14 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 			m.contributeOnly(ctx, d, job, nil)
 			return
 		case "eject":
-			why := dec.reason
-			if why == "" {
-				why = "ejected without ripping"
+			why := "ejected without ripping"
+			if dec.removed {
+				why = discRemoved
 			}
-			job.set(func(j *Job) { j.Labels = dec.Labels })
+			job.set(func(j *Job) {
+				j.Labels, j.removed = dec.Labels, dec.removed
+				j.Ejected = j.Ejected || dec.replaced // the disc in the drive is not this one
+			})
 			job.setStage(StageSkipped, why)
 			return
 		}
@@ -1156,17 +1172,21 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 	}
 	switch {
 	case snap.onlyRead():
-	case snap.Stage == StageFailed && snap.asked():
+	case snap.Stage == StageFailed && snap.asked() && cfg.Output.Resume:
 		m.savePaused(job, snap)
 	default:
-		m.endPause(workDir, snap.titleChange)
+		title := snap.titleChange
+		if st, ok := readResumeState(workDir); ok && st.JobID != "" && st.JobID != snap.ID {
+			title = st.TitleChange // of the job whose copy is still to be made
+		}
+		m.endPause(workDir, title)
 	}
 	snap = job.Snapshot() // giving up rewrites the error
 
 	switch {
 	case snap.Contribute && snap.Stage == StageDone:
 		if !snap.onlyRead() {
-			_ = os.RemoveAll(workDir)
+			dropWork(workDir, snap)
 		}
 		m.saveInventory(job)
 		log.Info("saved for TheDiscDB, not ripped", "title", displayTitle(job))
@@ -1222,7 +1242,7 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		}
 		job.rt.notifier.Send(context.WithoutCancel(ctx), ev)
 	case snap.Stage == StageSkipped:
-		_ = os.RemoveAll(workDir)
+		dropWork(workDir, snap)
 		log.Info("skipped", "label", snap.Label)
 		ev := m.event(job, "skipped")
 		ev.Error = snap.Message
@@ -1249,6 +1269,9 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		if err := d.Eject(); err != nil {
 			log.Warn("eject", "err", err)
 			job.set(func(j *Job) { j.ejectPending = true }) // for when the drive is back
+			if snap.Fingerprint != "" {
+				m.leaveAlone(job)
+			}
 			return false
 		}
 		log.Info("ejected", "stage", snap.Stage)
@@ -1256,6 +1279,17 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		job.rt.notifier.Send(context.WithoutCancel(ctx), m.readyEvent(job))
 	}
 	return eject
+}
+
+// dropWork deletes the workspace of a disc that is not ripped after all. What
+// an earlier job ripped stays, and so does what this one did before its disc
+// was taken out.
+func dropWork(dir string, s Job) {
+	st, ok := readResumeState(dir)
+	if ok && len(st.Titles) > 0 && (st.JobID != s.ID || s.removed) {
+		return
+	}
+	_ = os.RemoveAll(dir)
 }
 
 type historyEntry struct {
@@ -1385,6 +1419,12 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 	job.logf("label %q → query %q year=%d season=%d disc=%d", label, hint.Query, hint.Year, hint.Season, hint.Disc)
 	var id *metadata.Identity
 	confirmed, isConfirmed := m.deps.Store.DiscMatch(job.Fingerprint)
+	if !isConfirmed {
+		if sel := job.identifiedBefore(disc); sel != nil {
+			job.logf("identified before: %s, %d title(s)", displayTitle(job), len(sel.Picks))
+			return disc, sel, nil
+		}
+	}
 	if isConfirmed {
 		id = confirmedIdentity(confirmed, hint)
 		job.logf("title confirmed manually on %s", confirmed.ConfirmedAt.Format("2 Jan 2006"))
