@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -306,6 +307,7 @@ func (m *Manager) trackPreview(ctx context.Context) (context.Context, func()) {
 		m.previews = map[*context.CancelFunc]bool{}
 	}
 	m.previews[&cancel] = true
+	m.previewed.Store(time.Now().UnixNano())
 	m.mu.Unlock()
 	return ctx, func() {
 		m.mu.Lock()
@@ -355,7 +357,7 @@ func (m *Manager) Preview(ctx context.Context, id string, titleID int, start tim
 	if job.Snapshot().Stage != StageLabelling {
 		return errors.New("disc is no longer waiting for labels")
 	}
-	return stream(ctx, m.discReader(ctx, streamArgs(is4K(t),
+	return m.stream(ctx, m.discReader(ctx, streamArgs(is4K(t),
 		"-playlist", strconv.Itoa(pl), "-ss", seconds(start), "-i", "bluray:"+job.Drive)...), nil, w)
 }
 
@@ -378,7 +380,7 @@ func streamArgs(uhd bool, input ...string) []string {
 
 // stream runs ffmpeg and copies what it writes to w. started, if set, is
 // called once ffmpeg runs.
-func stream(ctx context.Context, cmd *exec.Cmd, started func(*exec.Cmd), w io.Writer) error {
+func (m *Manager) stream(ctx context.Context, cmd *exec.Cmd, started func(*exec.Cmd), w io.Writer) error {
 	// A pipe of our own: when ffmpeg exits its group is killed, which
 	// closes the helper's copy too, and the stream ends.
 	pr, pw, err := os.Pipe()
@@ -414,7 +416,7 @@ func stream(ctx context.Context, cmd *exec.Cmd, started func(*exec.Cmd), w io.Wr
 		}()
 	}
 	copied := make(chan error, 1)
-	go func() { _, err := io.Copy(w, pr); copied <- err }()
+	go func() { _, err := io.Copy(w, sending{pr, &m.previewed}); copied <- err }()
 	err = cmd.Wait()
 	endGroup(cmd)
 	<-copied
@@ -423,6 +425,18 @@ func stream(ctx context.Context, cmd *exec.Cmd, started func(*exec.Cmd), w io.Wr
 		return fmt.Errorf("ffmpeg: %v %s", err, lastLine(string(log)))
 	}
 	return nil
+}
+
+// sending notes when a preview was last read on: it is not while the browser
+// takes no more.
+type sending struct {
+	io.Reader
+	at *atomic.Int64
+}
+
+func (s sending) Read(p []byte) (int, error) {
+	s.at.Store(time.Now().UnixNano())
+	return s.Reader.Read(p)
 }
 
 // lastLine is the last line of ffmpeg's log, or the last error in it when

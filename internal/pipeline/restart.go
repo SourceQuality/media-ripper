@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sourcequality/media-ripper/internal/config"
 	"github.com/sourcequality/media-ripper/internal/drive"
 	"github.com/sourcequality/media-ripper/internal/makemkv"
 )
@@ -44,12 +45,7 @@ func (m *Manager) pausedByShutdown(s Job) bool {
 // no history record, no failure notice, and the disc stays in.
 func (m *Manager) pauseForRestart(ctx context.Context, d drive.Drive, job *Job) {
 	snap := job.Snapshot()
-	dir := workDir(job.rt.cfg, job)
-	if _, err := os.Stat(filepath.Join(dir, resumeFile)); err == nil {
-		if err := markInterrupted(dir, snap); err != nil {
-			m.log.Warn("save paused job", "job", job.ID, "err", err)
-		}
-	}
+	m.savePaused(job, snap)
 	m.saveInventory(job)
 	m.log.Info("paused for a restart; carries on at the next start", "drive", job.Drive, "job", job.ID, "title", displayTitle(job))
 	ev := m.event(job, "interrupted")
@@ -62,6 +58,42 @@ func (m *Manager) pauseForRestart(ctx context.Context, d drive.Drive, job *Job) 
 	_ = d.Lock(false)
 }
 
+// savePaused keeps a job in its workspace, if it has got that far.
+func (m *Manager) savePaused(job *Job, snap Job) {
+	cfg, dir := job.rt.cfg, workDir(job.rt.cfg, job)
+	_, err := os.Stat(filepath.Join(dir, resumeFile))
+	if err != nil {
+		if !snap.Manual || snap.Contribute || snap.Fingerprint == "" || !cfg.Output.Resume {
+			return
+		}
+		// Nothing is ripped yet, but a person wants to label this disc.
+		if err = os.MkdirAll(dir, 0o775); err == nil {
+			err = openResume(dir, job, true).begin(snap.ID, snap.StartedAt)
+		}
+	}
+	if err == nil {
+		err = markInterrupted(dir, snap)
+	}
+	if err != nil {
+		m.log.Warn("save paused job", "job", job.ID, "err", err)
+	}
+}
+
+// pausedJob is the job on a disc that was cut short and is to be carried on.
+func pausedJob(cfg *config.Config, fingerprint string) *Job {
+	dir := workDir(cfg, &Job{Fingerprint: fingerprint})
+	data, err := os.ReadFile(filepath.Join(dir, jobFile))
+	st, ok := readResumeState(dir)
+	if err != nil || !ok || !st.Interrupted || !cfg.Output.Resume {
+		return nil
+	}
+	job := &Job{}
+	if json.Unmarshal(data, job) != nil || job.Fingerprint != fingerprint {
+		return nil
+	}
+	return job
+}
+
 // markInterrupted flags the workspace's resume record and keeps the job.
 func markInterrupted(dir string, snap Job) error {
 	path := filepath.Join(dir, resumeFile)
@@ -72,6 +104,9 @@ func markInterrupted(dir string, snap Job) error {
 	var st resumeState
 	if err := json.Unmarshal(data, &st); err != nil {
 		return err
+	}
+	if st.Interrupted && st.JobID != snap.ID {
+		return nil // still the earlier job's: this one had not taken it over
 	}
 	st.Interrupted = true
 	if st.JobID == "" {
@@ -87,6 +122,12 @@ func markInterrupted(dir string, snap Job) error {
 		return err
 	}
 	return atomicWriteFile(filepath.Join(dir, jobFile), data)
+}
+
+// paused reports whether a workspace is that of a paused job.
+func paused(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, jobFile))
+	return err == nil
 }
 
 func atomicWriteFile(path string, data []byte) error {
@@ -120,6 +161,12 @@ func (m *Manager) finishEjected(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	type pausedRip struct {
+		snap Job
+		dir  string
+		done func()
+	}
+	var waiting []pausedRip
 	for _, e := range entries {
 		dir := filepath.Join(cfg.RipDir(), e.Name())
 		data, err := os.ReadFile(filepath.Join(dir, jobFile))
@@ -130,10 +177,16 @@ func (m *Manager) finishEjected(ctx context.Context) {
 		if json.Unmarshal(data, &snap) != nil || !snap.Ejected || snap.Selection == nil {
 			continue // the disc's runner resumes it when the disc is in
 		}
-		if ctx.Err() != nil {
-			return
+		if done, err := m.work(snap.ID); err == nil {
+			waiting = append(waiting, pausedRip{snap, dir, done})
 		}
-		m.finishOffline(ctx, snap, dir)
+	}
+	// One after another, which can take hours.
+	for _, p := range waiting {
+		if ctx.Err() == nil {
+			m.finishOffline(ctx, p.snap, p.dir)
+		}
+		p.done()
 	}
 }
 

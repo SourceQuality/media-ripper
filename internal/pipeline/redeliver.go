@@ -105,6 +105,10 @@ func (m *Manager) claimRedelivery(id string) (*Job, *resume, Job, error) {
 		return nil, nil, Job{}, errors.New("title card OCR needs the disc, reinsert it")
 	}
 	m.mu.Lock()
+	if m.clearing[id] {
+		m.mu.Unlock()
+		return nil, nil, Job{}, errCleared
+	}
 	for _, j := range m.finishing {
 		if j.Fingerprint == s.Fingerprint {
 			m.mu.Unlock()

@@ -127,3 +127,94 @@ func TestPendingImportsPersist(t *testing.T) {
 		t.Fatalf("pending = %v", got)
 	}
 }
+
+func TestRemoveHistory(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "history.jsonl")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := func(string, json.RawMessage) bool { return true }
+	if gone, err := s.RemoveHistory(all); err != nil || gone != nil {
+		t.Fatalf("no history yet: %v %v", gone, err)
+	}
+	// Records may be edited by hand: a line that is none stays as it is.
+	lines := `{"id":"a","n":1}
+{"id":"b","n":1}
+{"id":"a","n":2}
+half a rec
+{"n":3}
+{"id":"c","n":1}
+`
+	if err := os.WriteFile(path, []byte(lines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for slug, id := range map[string]string{"d1": "a", "d2": "b"} {
+		if err := s.MarkBoxSetDisc(BoxSet{Title: "Set"}, slug, RippedDisc{JobID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[string]string{}
+	gone, err := s.RemoveHistory(func(id string, newest json.RawMessage) bool {
+		seen[id] = string(newest)
+		return id == "a"
+	})
+	if err != nil || len(gone) != 1 || gone[0] != "a" {
+		t.Fatalf("gone = %v %v", gone, err)
+	}
+	if seen["a"] != `{"id":"a","n":2}` {
+		t.Fatalf("judged by %s, not the newest record", seen["a"])
+	}
+	want := strings.NewReplacer(`{"id":"a","n":1}`+"\n", "", `{"id":"a","n":2}`+"\n", "").Replace(lines)
+	if data, _ := os.ReadFile(path); string(data) != want {
+		t.Fatalf("history is now:\n%s", data)
+	}
+	// The box set still has the disc, but no link to its page.
+	if s, err = Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.BoxSets()[0].Ripped; len(r) != 2 || r["d1"].JobID != "" || r["d2"].JobID != "b" {
+		t.Fatalf("box set: %+v", r)
+	}
+	if err := s.AppendHistory(map[string]string{"id": "d"}); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := s.History(1); len(h) != 1 || string(h[0]) != `{"id":"d"}` {
+		t.Fatalf("newest = %s", h)
+	}
+
+	// What is still to be finished is not even offered.
+	if err := s.SetImportPending("b", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveReview("c", map[string]string{"id": "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if gone, err := s.RemoveHistory(all); err != nil || len(gone) != 1 || gone[0] != "d" {
+		t.Fatalf("gone = %v %v", gone, err)
+	}
+}
+
+// The name of a show outlives the records of its discs.
+func TestNameSeries(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, series := range []string{"tmdb:1", "tmdb:2"} {
+		if err := s.SetNextEpisode(series, 1, 5, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.NameSeries(map[string]string{"tmdb:1": "Friends", "tmdb:3": "Other"}); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, p := range s.Series() {
+		got[p.Series] = p.Title
+	}
+	if len(got) != 2 || got["tmdb:1"] != "Friends" || got["tmdb:2"] != "" || s.NextEpisode("tmdb:1", 1) != 5 {
+		t.Fatalf("series: %v", got)
+	}
+}

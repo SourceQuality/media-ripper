@@ -93,6 +93,8 @@ type Job struct {
 	// Labels is what each title of the disc is, as a person labelled it
 	// (or, while labelling, the guesses offered).
 	Labels []TitleLabel `json:"labels,omitempty"`
+	// Labelled: a person has decided on the labels.
+	Labelled bool `json:"labelled,omitempty"`
 
 	Identity  *metadata.Identity  `json:"identity,omitempty"`
 	Selection *selector.Selection `json:"selection,omitempty"`
@@ -150,6 +152,9 @@ type Job struct {
 	// driveLost: the drive vanished in the step under way (startReading). readFailed: the job failed reading the disc.
 	// retryDisc: it failed with both, and the disc runs again.
 	driveLost, readFailed, retryDisc bool
+	// cut is what a restart or a lost drive cut short on this disc, which
+	// this job carries on.
+	cut *Job
 	// port is where the drive is attached (drive.Port).
 	port string
 	// ejectPending: an eject failed; the watcher tries again up to
@@ -353,7 +358,7 @@ func (j *Job) Snapshot() Job {
 	c := Job{
 		ID: j.ID, Drive: j.Drive, Fingerprint: j.Fingerprint, Label: j.Label, DiscType: j.DiscType,
 		Stage: j.Stage, Message: j.Message, Progress: j.Progress, Overall: j.Overall, ETA: j.ETA,
-		StartedAt: j.StartedAt, FinishedAt: j.FinishedAt, Elapsed: j.Elapsed, DryRun: j.DryRun, Contribute: j.Contribute, Manual: j.Manual,
+		StartedAt: j.StartedAt, FinishedAt: j.FinishedAt, Elapsed: j.Elapsed, DryRun: j.DryRun, Contribute: j.Contribute, Manual: j.Manual, Labelled: j.Labelled,
 		Identity: j.Identity, Selection: j.Selection, Error: j.Error, Current: j.Current, Total: j.Total, Ejected: j.Ejected, Catalog: j.Catalog, CatalogDisc: j.CatalogDisc, Backup: j.Backup,
 		CatalogMatched: j.CatalogMatched, CatalogCompared: j.CatalogCompared, ContentHash: j.ContentHash, HashMatched: j.HashMatched,
 		PendingTitle: j.PendingTitle, Part: j.Part,

@@ -1,5 +1,5 @@
 // Starts the page: routes, the loop that keeps it current, and the buttons.
-import { $, $$, api, get, post, jobURL, morph, toast, ask, during, terminal, shareOf, heading } from './lib.js';
+import { $, $$, esc, api, get, post, jobURL, morph, toast, ask, during, terminal, shareOf, heading } from './lib.js';
 import * as now from './now.js';
 import * as discs from './discs.js';
 import * as sets from './sets.js';
@@ -42,6 +42,7 @@ const chrome = () => {
   const n = s.status ? now.needs(s).length : 0;
   $('#needs-count').hidden = !n; $('#needs-count').textContent = n;
   $('#unsaved').hidden = !settings.dirty();
+  if (s.status) settings.show(s.status);
   // The drives page shows the drives themselves.
   const strip = $('#strip');
   strip.hidden = !s.status?.drives.length || page.name === 'now';
@@ -64,9 +65,11 @@ const refresh = async force => {
   try {
     const st = await get('/api/status?lean=1');
     s.status = st;
+    started ||= st.started;
+    if (started !== st.started && !editing()) { location.reload(); return; }
     s.jobs = [...st.drives.map(d => d.job), ...(st.finishing || [])].filter(j => j && !terminal(j.stage));
-    // The saved history is read again when a disc ends or a person acts.
-    const key = JSON.stringify([st.drives.map(d => [d.job?.id, terminal(d.job?.stage || '') && d.job.stage]), (st.finishing || []).map(j => j.id), st.reviews, st.film_sets.map(f => [f.id, f.updated_at])]);
+    // The saved history is read again when it changes, a disc ends or a person acts.
+    const key = JSON.stringify([st.history, st.drives.map(d => [d.job?.id, terminal(d.job?.stage || '') && d.job.stage]), (st.finishing || []).map(j => j.id), st.reviews, st.film_sets.map(f => [f.id, f.updated_at])]);
     if (force || key !== historyKey || Date.now() - historyAt > 300000) { await loadHistory(); historyKey = key; }
     s.all = [...s.jobs, ...s.history.filter(h => !s.jobs.some(j => j.id === h.id))];
     if (page.name === 'discs' && page.id) await loadDetail(force);
@@ -78,7 +81,13 @@ const refresh = async force => {
     if (page.name === 'checklist' && (force || Date.now() - listAt > 60000)) loadList().catch(e => { s.checklistError = e.message; draw(); });
     misses = 0; $('#offline').hidden = true;
   } catch (e) {
-    if (++misses > 1) { $('#offline').textContent = `${e.message} Reconnecting…`; $('#offline').hidden = false; }
+    if (++misses > 1) {
+      // Saved settings can give the page another address, from the next restart on.
+      const url = s.status?.next_url;
+      morph($('#offline'), `<span>${esc(e.message)} Reconnecting…</span> ${url ? `<a href="${esc(url + location.hash)}">Open ${esc(url)}</a>` : '<button class="plain" data-do="reload">Reload</button>'}`);
+      $('#offline').hidden = false;
+      if (url && !editing() && await answers(url)) { location.href = url + location.hash; return; }
+    }
   }
   running = false;
   draw(); chrome();
@@ -87,6 +96,11 @@ const refresh = async force => {
   timer = setTimeout(refresh, document.hidden ? 10000 : 2000);
 };
 const reload = () => refresh(true);
+const answers = url => fetch(url, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(2000) }).then(() => true, () => false);
+// After a restart the page is loaded again, but not under a person's hands.
+let started = '';
+const editing = () => settings.dirty() || (page.name === 'discs' && page.id) || sets.unsaved(s)
+  || !!$('dialog[open], [data-busy], main :is(input, textarea, select, video):focus') || $$('input[data-pw], [data-token="value"]').some(x => x.value || x.textContent);
 const loadList = async fresh => {
   listAt = Date.now();
   s.checklist = await get('/api/checklist' + (fresh === true ? '?fresh=1' : ''));
@@ -94,20 +108,22 @@ const loadList = async fresh => {
   draw();
 };
 
-// A finished disc is loaded once; one being worked on is kept current.
-let detailAt = 0;
+// A finished disc is loaded again when the history changes: its record may be
+// gone. One being worked on is kept current.
+let detailAt = 0, detailOf = '';
 const loadDetail = async force => {
   const id = page.id, j = detail?.id === id && detail.job;
   const live = j && (!terminal(j.stage) || detail.folder?.waiting || detail.folder?.reading);
-  if (j && !force && !live) return;
-  if (j && !force && Date.now() - detailAt < 3000) return;
+  const history = s.status.history;
+  if (j && !force && !live && history === detailOf) return;
+  if (live && !force && Date.now() - detailAt < 3000) return;
   detailAt = Date.now();
   try {
     const d = await discPage.load(id);
-    if (page.id === id) detail = d;
+    if (page.id === id) { detail = d; detailOf = history; }
   } catch (e) {
     if (e.offline) throw e;
-    if (page.id === id && !j) detail = { id, error: e.message };
+    if (page.id === id && (!j || e.status === 404)) detail = { id, error: e.message };
   }
 };
 
@@ -147,8 +163,11 @@ const actions = {
     if (!await ask('Allow re-rip?', 'The disc will be ripped the next time it is inserted. Existing files are kept.', 'Allow re-rip')) return;
     during(b, '', async () => { await post('/api/discs/forget', { fingerprint: b.dataset.fp }); toast('Re-rip allowed'); });
   },
+  install: b => during(b, '', async () => { const u = await post('/api/update/install'); s.status.update = u; draw(); }),
+  reload: () => location.reload(),
   filter: b => { discs.view.filter = b.dataset.filter; discs.view.shown = 60; draw(); },
   'season-pick': b => { const f = b.closest('form'); $('input', f).value = b.dataset.ep; sets.view.next[sets.keyOf(f.dataset.series, f.dataset.n)] = +b.dataset.ep; draw(); },
+  'show-failed': () => { Object.assign(discs.view, { filter: 'failed', text: '', shown: 60 }); location.hash = '#/discs'; },
   more: () => { discs.view.shown += 60; draw(); },
   'film-finish': async b => {
     if (b.dataset.ask && !await ask('Finish with missing discs?', b.dataset.ask, 'Finish movie')) return;
@@ -167,6 +186,7 @@ document.addEventListener('click', e => {
   if (!b) return;
   const name = b.dataset.do;
   if (actions[name]) actions[name](b);
+  else if (discs.actions[name]) discs.actions[name](b, s, reload);
   else if (checklist.actions[name]) checklist.actions[name](b, s, loadList, draw);
   else if (discPage.actions[name]) discPage.actions[name](b, detail, reload);
 });

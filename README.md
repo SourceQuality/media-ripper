@@ -17,8 +17,8 @@ include it.
      -p media-ripper.service -p 99-media-ripper.rules
    ```
 
-   The repository is private, so use [`gh`](https://cli.github.com/) (signed
-   in with access) or download them from the Releases page in a browser.
+   This uses [`gh`](https://cli.github.com/). You can also download them from
+   the [Releases page](https://github.com/SourceQuality/media-ripper/releases/latest).
 
 2. **Install** the binary, a service user, the config and the service:
 
@@ -55,9 +55,7 @@ include it.
    [HTTPS](#https)), create your account (the first visit asks for a user
    name and password), and insert a disc.
 
-To update, download the new binary, install it over the old one and
-`sudo systemctl restart media-ripper`. A disc in the middle of a rip
-resumes where it stopped.
+New releases are installed automatically; see [Updates](#updates).
 
 ## What it is
 
@@ -281,7 +279,7 @@ make build
 sudo sh deploy/install-debian.sh     # asks you to accept MakeMKV's licence
 # or, after reading it: sudo MAKEMKV_ACCEPT_EULA=yes sh deploy/install-debian.sh
 sudo nano /etc/media-ripper/config.yaml
-sudo media-ripper check
+sudo -u media-ripper media-ripper check
 sudo systemctl enable --now media-ripper
 ```
 
@@ -342,6 +340,7 @@ media-ripper scan /dev/sr0       # dry run: what would be ripped and why, no rip
 media-ripper check               # validate config, tools, drives
 media-ripper label /dev/sr0      # print the disc label, fingerprint, parsed query
 media-ripper eject /dev/sr0
+media-ripper rollback            # go back to the version before the last update
 ```
 
 `scan` is the thing to run when a disc confuses the selector: it prints the
@@ -352,18 +351,22 @@ The web UI on port 8080 has three pages:
 
 - **Drives** shows each drive as a disc player: what it is doing, a picture
   from the rip, and when the disc is done. Discs that need labels or a review,
-  failed copies and failed imports are listed under **Needs attention**. Set
-  `drive_names` to name the drives.
+  failed copies and failed imports are listed under **Needs attention**; more
+  than three failures of a kind take one line. Set `drive_names` to name the
+  drives.
 - **Shelf** lists every disc, with search. A disc's page has its titles, files
   and log, and its actions: review, change title, retry import or copy, allow
-  re-rip, submit to TheDiscDB. **Sets** has multi-disc movies, box sets and the
+  re-rip, submit to TheDiscDB, clear. The **Failed** filter lists failed rips,
+  copies and imports, and **Clear failed** removes their records (see below).
+  **Sets** has multi-disc movies, box sets and the
   next episode of each TV season. **Checklist** compares your own list of
   discs with what is ripped (see above).
 - **Settings** opens on the setup check and edits every key in the config
   file. Save validates, writes the file and applies the change to the running
-  daemon. Settings that need a restart are marked, and keys set through `MR_*`
-  environment variables are read-only. Saving rewrites the file without
-  comments, so keep `config.example.yaml` as the reference.
+  daemon. Settings that need a restart are marked, and a **Restart** button
+  appears. Keys set through `MR_*` environment variables are read-only. Saving
+  rewrites the file without comments, so keep `config.example.yaml` as the
+  reference.
 
 **Seeing what a title is.** During a review, each title has four stills from
 the ripped file and a Play button, which works for DVDs, Blu-rays and 4K alike (4K
@@ -381,13 +384,26 @@ taken from the last few megabytes of the file MakeMKV is writing, at the lowest
 priority, and only while the page is open in front of someone. If it cannot be
 made there is no picture, and the rip goes on as if nobody had asked.
 
+**Clearing failed discs.** Clear removes a disc's record, with its log, its
+scan and what was saved for TheDiscDB. It never deletes a ripped file. After a
+failed copy, put the disc back in to finish it from the titles that were kept.
+After a failed import, the files stay in the staging folder and are no longer
+offered for a retry, which is why Clear failed asks about those separately; the
+disc is ripped again when it goes back in. Discs with anything imported, that
+wait for a review, belong to an unfinished movie or are being worked on are
+never cleared. `POST /api/history/clear` with `{"ids":["20261228-181401-123"]}`
+does the same and answers how many went and how many were kept.
+
 `GET /api/status`, `/api/history`, `/api/series`, `/api/film-sets` and
 `/api/config` give the same as JSON (`PUT /api/config` saves);
 `POST /api/series/next` with `{"series":"tmdb:1668","season":1,"next":5}` sets
 the episode the next disc of a season starts with, and `/api/series/reset`
 starts the season over. `/api/jobs/{id}/live` is the picture of a running rip
 as a JPEG (204 when there is none), `/api/jobs/{id}/titles/{n}/thumb` and
-`/preview?start=60` a still and a video of a title.
+`/preview?start=60` a still and a video of a title. `POST /api/update/check`
+looks for a new release and `POST /api/update/install` installs it. `POST /api/restart` restarts the
+app. While a disc or a file is being worked on it only does so with
+`{"now":true}`, or `{"wait":true}` to wait until that is done.
 
 State lives in `workspace/state/`: `history.jsonl`, `discs.json` (ripped
 fingerprints), `series.json` (next episode per season), `filmsets.json`
@@ -395,6 +411,30 @@ fingerprints), `series.json` (next episode per season), `filmsets.json`
 run out) and `sheet-picks.json` (what you said rows of your checklist are). All
 plain JSON;
 delete an entry to make the daemon forget it.
+
+## Updates
+
+media-ripper checks GitHub twice a day and installs a new release when no disc
+is in a drive and nothing is running. It then restarts, which takes a few
+seconds. To install by hand instead, turn off **Install updates automatically**
+in Settings → Updates and logging and use **Install** there or on the Drives
+page.
+
+- Downloads are checked against the SHA-256 that GitHub publishes.
+- If a new version does not start, the previous one is used again and you get a
+  notification.
+- To go back yourself, run `sudo -u media-ripper media-ripper rollback`, then
+  `sudo systemctl restart media-ripper`. In Docker: `docker exec media-ripper
+  media-ripper rollback`, then `docker restart media-ripper`. That release is
+  not installed automatically again.
+- Updates are kept in `.media-ripper/updates` in the service's home folder
+  (`/var/lib/media-ripper`, or `/config` in Docker). The installed binary is not
+  changed; it starts the update. `media-ripper version` prints the version of
+  the installed binary, Settings the one that is running.
+- Not updated: MakeMKV, the other tools, the systemd unit, the udev rule and the
+  Docker image.
+- You can still install a newer binary over the old one and restart the service.
+- Builds without a version number, such as a plain `go build`, are not updated.
 
 ## HTTPS
 
@@ -514,7 +554,8 @@ fingerprint), `internal/makemkv` (robot-mode parser and runner),
 list), `internal/ocr` (title-card recognition),
 `internal/selector` (title choice), `internal/naming`,
 `internal/postprocess`, `internal/pipeline` (the per-drive state machine),
-`internal/store`, `internal/web`.
+`internal/store`, `internal/updates` (finding, installing and undoing
+updates), `internal/web`.
 
 ## License
 

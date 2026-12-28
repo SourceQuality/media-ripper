@@ -42,7 +42,7 @@ export const fmtWhen = t => {
 export const api = async (method, url, body) => {
   let r;
   try {
-    r = await fetch(url, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    r = await fetch(url, { method, cache: 'no-store', headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
     throw Object.assign(new Error('Cannot reach Media Ripper.'), { offline: true });
   }
@@ -144,6 +144,12 @@ export const during = async (btn, label, fn) => {
   }
 };
 
+// ---- updates ----
+
+export const canInstall = u => !!u?.can_install && (u.state === 'available' || (u.state === 'waiting' && !u.busy));
+export const updateState = u => u.state === 'downloading' ? 'Downloading…' : u.state === 'restarting' ? 'Restarting…'
+  : u.state === 'waiting' ? (u.busy ? `Waiting: ${u.busy}` : 'Installing soon') : u.error ? `Update failed: ${u.error}` : '';
+
 // ---- jobs ----
 
 export const terminal = s => ['done', 'failed', 'skipped', 'cancelled', 'review'].includes(s);
@@ -176,6 +182,14 @@ export const outputsOf = j => {
 export const picksOf = j => j.selection?.picks || [];
 export const importFailed = j => j.stage === 'done' && (j.outputs || []).some(o => /^not (imported|placed)/.test(o.import || ''));
 export const needsYou = j => j.stage === 'review' || j.stage === 'labelling' || importFailed(j) || !!j.retry_delivery;
+// What went wrong with a disc: 'rip', 'copy' (the rip is kept) or 'import'.
+export const failure = j => j.retry_delivery ? 'copy' : importFailed(j) ? 'import' : j.stage === 'failed' ? 'rip' : '';
+// A disc with files in the library keeps its record, whatever else failed.
+const partlyIn = j => {
+  const outs = j.outputs || [], main = outs.filter(o => !o.extra);
+  return failure(j) === 'import' && (main.length ? main : outs).some(o => !/^not /.test(o.import || ''));
+};
+export const clearable = j => (failure(j) && !partlyIn(j)) || ['skipped', 'cancelled', 'review'].includes(j.stage);
 export const canRetitle = j => !j.contribute && (!terminal(j.stage) ? j.stage !== 'labelling' : j.stage === 'done' && (j.outputs || []).some(o => !o.extra));
 
 export const pickCode = (p, movie) => p.extra ? (p.extra.replace(/s$/, ''))

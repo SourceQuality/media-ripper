@@ -40,6 +40,9 @@ var errImporting = errors.New("already importing")
 func (m *Manager) claim(id string) (release func(), err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.clearing[id] {
+		return nil, errCleared
+	}
 	if m.claimed[id] {
 		return nil, errImporting
 	}
