@@ -226,6 +226,7 @@ document.addEventListener('submit', e => {
   const next = +$('input', f).value;
   during($('button[type=submit]', f), 'Saving…', async () => { await post('/api/series/next', { series: f.dataset.series, season: +f.dataset.n, next }); delete sets.view.next[sets.keyOf(f.dataset.series, f.dataset.n)]; toast(`Next disc starts at episode ${next}`); reload(); });
 });
+document.addEventListener('toggle', e => { if (e.target.matches?.('.asks')) now.fold(!e.target.open); }, true);
 // A picture that cannot be made says so instead of showing a broken one.
 document.addEventListener('error', e => {
   const img = e.target;

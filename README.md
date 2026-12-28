@@ -362,11 +362,12 @@ title was skipped.
 
 The web UI on port 8080 has three pages:
 
-- **Drives** shows each drive as a disc player: what it is doing, a picture
-  from the rip, and when the disc is done. Discs that need labels or a review,
-  failed copies and failed imports are listed under **Needs attention**; more
-  than three failures of a kind take one line. Set `drive_names` to name the
-  drives.
+- **Drives** has the current status as its heading, and shows each drive as a
+  disc player: what it is doing, a picture from the rip, and when the disc is
+  done. Discs that need labels or a review, failed copies and failed imports
+  are listed at the end of the page under **Needs attention**, which can be
+  collapsed; more than three failures of a kind take one line. Set
+  `drive_names` to name the drives.
 - **Shelf** lists every disc, with search. A disc's page has its titles, files
   and log, and its actions: review, change title, retry import or copy, allow
   re-rip, submit to TheDiscDB, clear. The **Failed** filter lists failed rips,

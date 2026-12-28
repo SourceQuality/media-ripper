@@ -1,5 +1,5 @@
-// The front page: what to do next, a player for each drive, the picture of
-// what is being ripped, and what just finished.
+// The front page: the current status, a player for each drive, the picture of
+// what is being ripped, what just finished, and what needs a person.
 import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, importing, fileState, verification, verified, filmName, canRetitle, disc, canInstall, updateState } from './lib.js';
 import { display, player, ring, seg, clock, mini } from './display.js';
 import { screenHTML } from './pictures.js';
@@ -95,6 +95,13 @@ export const needs = s => {
   if (key) add('key', key.title, key.detail, `<a class="btn${key.newer ? ' you' : ''}" href="${esc(key.url)}" target="_blank" rel="noopener">${key.newer ? 'Get new key' : 'MakeMKV forum'}</a>${key.in_settings ? '<a class="btn" href="#/settings/makemkv">Enter key</a>' : ''}`);
   return out;
 };
+
+// The list is last on the page and folds. This browser remembers which.
+let folded = false;
+try { folded = localStorage.getItem('mr-needs-folded') === '1'; } catch { /* private window */ }
+export const fold = shut => { if (shut === folded) return; folded = shut; try { localStorage.setItem('mr-needs-folded', shut ? '1' : '0'); } catch { /* private window */ } };
+const attention = list => `<details class="panel asks" data-key="needs"${folded ? '' : ' open'}><summary><h2>Needs attention</h2><span class="count">${list.length}</span></summary>
+      <ul>${list.map(n => `<li data-key="${esc(n.key)}"><div><h3>${esc(n.what)}</h3>${n.more ? `<p>${esc(n.more)}</p>` : ''}</div>${n.action ? `<div class="actions">${n.action}</div>` : ''}</li>`).join('')}</ul></details>`;
 
 // ---- the titles of a disc in a drive ----
 
@@ -220,21 +227,38 @@ const deck = (d, s, want) => {
 
 // ---- the headline ----
 
-const headline = (s, list, wants) => {
+// headline says what the drives are doing now. What waits for a person is
+// listed under Needs attention.
+const headline = (s, wants, outside) => {
   const drives = s.status.drives, busy = drives.filter(d => d.job && !terminal(d.job.stage) && !d.job.ejected);
   if (!drives.length) return { h: 'No drives found', p: 'Connect a DVD or Blu-ray drive.', action: '<a class="btn you" href="#/settings/setup-check">Setup check</a>' };
+  const names = l => l.map(d => nameOf(s, d.path)).join(', ');
   const times = busy.filter(d => !d.last_error).map(d => ({ d, at: readyAt(d.job) })).filter(x => x.at).sort((a, b) => a.at - b.at);
   const timeText = times.map(x => `${nameOf(s, x.d.path)} done at ${clock(x.at).text}`).join(', ');
-  const broken = list[0]?.key[0] === 'e';
-  if (!broken && wants.length) {
-    const { d, want } = wants[0];
-    return { h: `Insert disc ${want.number} of ${want.film.title}`, p: [nameOf(s, d.path), timeText].filter(Boolean).join('. '), used: 0 };
-  }
-  if (list.length) return { h: list[0].what, p: [list[0].more, timeText].filter(Boolean).join(' '), action: list[0].action, used: 1 };
-  if (times.length) return { h: times.length > 1 ? `Ripping ${times.length} discs` : `Ripping ${heading(times[0].d.job)}`, p: timeText };
-  if (busy.length) return { h: `${stageText(busy[0].job)}`, p: `${heading(busy[0].job)}. ${nameOf(s, busy[0].path)}` };
-  return { h: 'Insert a disc', p: s.status.mode === 'manual' ? 'Scans the disc, then waits for labels.' : 'Ripping starts automatically.' };
+  const broken = drives.filter(d => d.last_error);
+  if (broken.length) return { h: broken.length > 1 ? `${broken.length} drives not responding` : `${names(broken)} not responding`, p: ['Check cable and power.', timeText].filter(Boolean).join(' ') };
+  const rips = busy.filter(d => d.job.stage === 'ripping');
+  if (rips.length) return { h: rips.length > 1 ? `Ripping ${rips.length} discs` : `Ripping ${heading(rips[0].job)}`, p: timeText || names(rips) };
+  // A disc that waits for labels keeps its drive, but nothing is happening to it.
+  const at = busy.find(d => d.job.stage !== 'labelling') || busy[0];
+  if (at) return { h: stageText(at.job), p: `${heading(at.job)}. ${names([at])}` };
+  const loading = drives.filter(d => d.status === 'not-ready');
+  if (loading.length) return { h: 'Loading disc', p: names(loading) };
+  if (outside.length) return outside.length > 1 ? { h: `Finishing ${outside.length} discs` } : { h: stageText(outside[0]), p: heading(outside[0]) };
+  if (wants.length) return { h: 'Idle', p: `Insert disc ${wants[0].want.number} of ${filmName(wants[0].want.film)}.` };
+  if (drives.some(free)) return { h: 'Idle', p: s.status.mode === 'manual' ? 'Insert a disc to scan it.' : 'Insert a disc to start ripping.' };
+  // Until a new disc is read, the drive still has the job of the one before.
+  const d = drives[0], j = d.job && !d.job.ejected && (s.all.find(x => x.id === d.job.id) || d.job);
+  if (d.ignored || !j) return { h: 'Idle', p: d.ignored ? restView(d, s).title : 'Disc loaded' };
+  const failed = failure(j), ripped = ['done', 'review'].includes(j.stage) && !j.contribute;
+  return { h: 'Idle', p: `${failed ? `${cap(failed)} failed` : ripped ? 'Ripped' : 'Not ripping'}: ${heading(j)}` };
 };
+
+// The discs that are out of their drive and still being worked on. One started
+// again is in both lists, and one just read says ripping until its next step.
+const finishingOf = s => [...s.status.drives.map(d => d.job).filter(j => j && !terminal(j.stage) && j.ejected), ...(s.status.finishing || [])]
+  .filter((j, i, all) => all.findIndex(x => x.id === j.id) === i)
+  .map(j => j.stage === 'ripping' ? { ...j, stage: act(j, 'remux') ? 'postprocessing' : 'delivering' } : j);
 
 const finishing = (j, s) => {
   const v = jobView(j, null, s);
@@ -251,19 +275,17 @@ export const render = s => {
   const list = needs(s), up = s.status.update, st = s.status.storage;
   // Each free drive is asked for a disc of its own, the open ones first.
   const asked = wanted(s), wants = s.status.drives.filter(free).sort((a, b) => (b.status === 'tray-open') - (a.status === 'tray-open')).map((d, i) => ({ d, want: asked[i] })).filter(x => x.want);
-  const head = headline(s, list, wants), rest = list.slice(head.used || 0);
-  const outside = [...s.status.drives.map(d => d.job).filter(j => j && !terminal(j.stage) && j.ejected), ...(s.status.finishing || [])];
-  const recent = s.history.filter(j => terminal(j.stage)).slice(0, 8), tv = screenHTML(s, path => nameOf(s, path));
+  const outside = finishingOf(s), head = headline(s, wants, outside), recent = s.history.filter(j => terminal(j.stage)).slice(0, 8), tv = screenHTML(s, path => nameOf(s, path));
   return `<div class="stack home" data-key="now">
-    <div class="hero" data-key="hero">${tv}<div class="next-up"><h1>${esc(head.h)}</h1><p class="lead">${esc(head.p)}</p>${head.action ? `<div class="actions">${head.action}</div>` : ''}</div></div>
+    <div class="hero" data-key="hero">${tv}<div class="next-up"><h1>${esc(head.h)}</h1>${head.p ? `<p class="lead">${esc(head.p)}</p>` : ''}${head.action ? `<div class="actions">${head.action}</div>` : ''}</div></div>
     <div class="room" data-key="room"><div class="decks" data-key="decks">${s.status.drives.map(d => deck(d, s, wants.find(x => x.d === d)?.want)).join('')}</div>
     <div class="side" data-key="side">
-      ${rest.length ? `<section class="panel asks" data-key="needs"><h2>${'Needs attention'}</h2><ul>${rest.map(n => `<li data-key="${esc(n.key)}"><h3>${esc(n.what)}</h3>${n.more ? `<p>${esc(n.more)}</p>` : ''}${n.action ? `<div class="actions">${n.action}</div>` : ''}</li>`).join('')}</ul></section>` : ''}
       ${outside.length ? `<section data-key="finishing"><h2>Finishing</h2><ul class="glass jobs">${outside.map(j => finishing(j, s)).join('')}</ul></section>` : ''}
       <section data-key="recent"><div class="pagehead"><h2>Recent</h2>${recent.length ? '<a href="#/discs">View all</a>' : ''}</div>
         ${recent.length ? `<ul class="recent">${recent.map(recentRow).join('')}</ul>` : '<p class="soft">No discs yet</p>'}</section>
       ${up ? `<section class="update" data-key="update"><h2>Update available: ${esc(up.tag)}</h2><p>Installed: ${esc(s.status.version)}. <a href="${esc(up.url)}" target="_blank" rel="noopener">Release notes</a></p>${updateState(up) ? `<p class="${up.error ? 'bad' : 'soft'}">${esc(updateState(up))}</p>` : ''}${canInstall(up) ? '<div class="actions"><button data-do="install">Install</button></div>' : ''}</section>` : ''}
     </div></div>
+    ${list.length ? attention(list) : ''}
     <p class="small soft" data-key="version">Media Ripper ${esc(s.status.version)}${st?.free_bytes ? `. Library: ${esc(fmtBytes(st.free_bytes))} free` : ''}</p>
   </div>`;
 };
