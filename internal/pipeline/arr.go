@@ -49,7 +49,7 @@ func (m *Manager) arrHandoff(ctx context.Context, job *Job) {
 		}
 		return
 	}
-	job.setStage(StageHandoff, "importing into "+string(client.Kind))
+	job.setStage(StageHandoff, "importing to "+string(client.Kind))
 	// Marked before the import starts, so even a crash leaves it to retry.
 	if err := m.deps.Store.SetImportPending(job.ID, true); err != nil {
 		m.log.Warn("mark import pending", "job", job.ID, "err", err)
@@ -65,8 +65,8 @@ func (m *Manager) arrHandoff(ctx context.Context, job *Job) {
 		}
 	}
 	if err != nil && ctx.Err() != nil {
-		job.logf("%s import interrupted; it runs again when media-ripper starts", client.Kind)
-		job.warn(fmt.Sprintf("%s import interrupted; it runs again when media-ripper starts", client.Kind))
+		job.logf("%s import interrupted, will retry on restart", client.Kind)
+		job.warn(fmt.Sprintf("%s import interrupted, will retry on restart", client.Kind))
 		markImports(job, func(o Output) string {
 			if o.Import == "imported" {
 				return o.Import
@@ -77,7 +77,7 @@ func (m *Manager) arrHandoff(ctx context.Context, job *Job) {
 	}
 	_ = m.deps.Store.SetImportPending(job.ID, false)
 	if err != nil {
-		job.logf("%s: %v (files left in staging)", client.Kind, err)
+		job.logf("%s: %v (files kept in staging)", client.Kind, err)
 		job.warn(fmt.Sprintf("%s import failed: %v", client.Kind, err))
 		markImports(job, func(o Output) string {
 			if o.Import == "imported" {
@@ -123,7 +123,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 	s.Outputs = outs
 	dir := commonDir(outs)
 	if dir == "" {
-		return errors.New("no delivered files")
+		return errors.New("no files")
 	}
 	// Files the app already holds (an earlier import that was reported
 	// as failed, or one done by hand) need no new import.
@@ -153,7 +153,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 			}
 		}
 		if len(res.Rejected) > 0 {
-			job.warn(fmt.Sprintf("%s did not take %s", client.Kind, res.DescribeRejected()))
+			job.warn(fmt.Sprintf("%s rejected %s", client.Kind, res.DescribeRejected()))
 		}
 	}
 	itemID := res.ItemID
@@ -191,7 +191,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 			return "not imported: " + strings.Join(reasons, "; ")
 		}
 		if !held[o.Path] {
-			return fmt.Sprintf("not imported: %s did not keep it (see its log)", client.Kind)
+			return fmt.Sprintf("not imported: rejected by %s, see its log", client.Kind)
 		}
 		return "imported"
 	})
@@ -201,7 +201,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 		removeEmptyUpTo(dir, filepath.Join(cfg.Output.Path, cfg.Arr.StagingSubdir))
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("imported %d of %d files; not taken: %s", len(s.Outputs)-len(res.Rejected)-len(missing), len(s.Outputs), strings.Join(missing, ", "))
+		return fmt.Errorf("imported %d of %d files, rejected: %s", len(s.Outputs)-len(res.Rejected)-len(missing), len(s.Outputs), strings.Join(missing, ", "))
 	}
 	m.placeExtras(job, client, item)
 	return nil
@@ -210,7 +210,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 // markPlaced records why the job's extras stayed in staging. The warning
 // starts with the app's name, so a successful retry clears it.
 func markPlaced(job *Job, kind arr.Kind, why string) {
-	job.warn(fmt.Sprintf("%s: extras left in staging: %s", kind, strings.TrimPrefix(why, "not placed: ")))
+	job.warn(fmt.Sprintf("%s: extras not placed: %s", kind, strings.TrimPrefix(why, "not placed: ")))
 	job.set(func(j *Job) {
 		for i := range j.Outputs {
 			if j.Outputs[i].Extra != "" {
@@ -253,7 +253,7 @@ func (m *Manager) placeExtras(job *Job, client *arr.Client, item arr.Item) {
 		return
 	}
 	if item.Path == "" {
-		markPlaced(job, client.Kind, fmt.Sprintf("not placed: %s did not say where the movie's folder is", client.Kind))
+		markPlaced(job, client.Kind, fmt.Sprintf("not placed: %s returned no movie folder", client.Kind))
 		return
 	}
 	lib := client.LocalPath(item.Path)
@@ -284,7 +284,7 @@ func (m *Manager) placeExtras(job *Job, client *arr.Client, item arr.Item) {
 		if err != nil {
 			why := err.Error()
 			if errors.Is(err, os.ErrPermission) {
-				why = fmt.Sprintf("media-ripper may not write in %s's folder %s (give the media-ripper user that folder's group, e.g. sudo usermod -aG <group> media-ripper, then restart it)", client.Kind, lib)
+				why = fmt.Sprintf("no write permission for the %s folder %s (add the media-ripper user to its group: sudo usermod -aG <group> media-ripper, then restart)", client.Kind, lib)
 			}
 			failed[o.Path] = "not placed: " + why
 			continue
@@ -297,7 +297,7 @@ func (m *Manager) placeExtras(job *Job, client *arr.Client, item arr.Item) {
 		job.logf("placed %s in %s", filepath.Base(dst), filepath.Dir(dst))
 	}
 	if len(failed) > 0 {
-		job.warn(fmt.Sprintf("%s: %d extra(s) left in staging: %s", client.Kind, len(failed), strings.TrimPrefix(firstValue(failed), "not placed: ")))
+		job.warn(fmt.Sprintf("%s: %d extra(s) not placed: %s", client.Kind, len(failed), strings.TrimPrefix(firstValue(failed), "not placed: ")))
 	}
 	job.set(func(j *Job) {
 		for i := range j.Outputs {
@@ -360,7 +360,7 @@ func (m *Manager) ensureInLibrary(ctx context.Context, job *Job, client *arr.Cli
 		}
 	}
 	if pick == nil {
-		return arr.Item{}, fmt.Errorf("%q not found by %s lookup", term, client.Kind)
+		return arr.Item{}, fmt.Errorf("%q not found in %s", term, client.Kind)
 	}
 	lib, ok, err := client.InLibrary(ctx, *pick)
 	if err != nil {
@@ -370,7 +370,7 @@ func (m *Manager) ensureInLibrary(ctx context.Context, job *Job, client *arr.Cli
 		return lib, nil
 	}
 	if !client.Cfg.AddMissing {
-		return arr.Item{}, fmt.Errorf("%s is not in the %s library and add_missing is off", pick.Title, client.Kind)
+		return arr.Item{}, fmt.Errorf("%s is not in %s, and adding missing titles is off", pick.Title, client.Kind)
 	}
 	job.logf("adding %s to %s", pick.Title, client.Kind)
 	added, err := client.Add(ctx, *pick)
@@ -481,7 +481,7 @@ func confirmHeld(ctx context.Context, client *arr.Client, itemID int, outs []Out
 		return held, nil
 	}
 	if itemID == 0 {
-		return nil, fmt.Errorf("%s did not say which title the files belong to", client.Kind)
+		return nil, fmt.Errorf("%s returned no matching title", client.Kind)
 	}
 	deadline := time.Now().Add(heldWait)
 	for {

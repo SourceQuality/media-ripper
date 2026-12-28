@@ -21,7 +21,7 @@ import (
 // expiryWarning is how long before a kept rip's removal a notice goes out.
 const expiryWarning = 24 * time.Hour
 
-var errNothingToDeliver = errors.New("nothing is waiting to be delivered for this disc")
+var errNothingToDeliver = errors.New("nothing to copy for this disc")
 
 // redeliverable returns the workspace a failed job can be finished from.
 func (m *Manager) redeliverable(s Job) (string, error) {
@@ -30,11 +30,11 @@ func (m *Manager) redeliverable(s Job) (string, error) {
 	}
 	dir := workDir(m.Config(), &s)
 	if _, err := os.Stat(filepath.Join(dir, resumeFile)); err != nil {
-		return "", fmt.Errorf("%w: the rip is no longer kept", errNothingToDeliver)
+		return "", fmt.Errorf("%w: rip was deleted", errNothingToDeliver)
 	}
 	rs := openResume(dir, &s, true)
 	if id, _, _ := rs.restarted(); id != s.ID {
-		return "", fmt.Errorf("%w: a later attempt took over its rip", errNothingToDeliver)
+		return "", fmt.Errorf("%w: replaced by a later rip", errNothingToDeliver)
 	}
 	var missing []string
 	for _, pick := range s.Selection.Picks {
@@ -46,7 +46,7 @@ func (m *Manager) redeliverable(s Job) (string, error) {
 		}
 	}
 	if len(missing) > 0 {
-		return "", fmt.Errorf("%s not ripped; insert the disc again and rip it", strings.Join(missing, ", "))
+		return "", fmt.Errorf("%s not ripped, reinsert the disc", strings.Join(missing, ", "))
 	}
 	return dir, nil
 }
@@ -67,7 +67,7 @@ func (m *Manager) RetryDelivery(id string) (Job, error) {
 	ctx := m.runCtx
 	m.mu.Unlock()
 	if ctx == nil {
-		return Job{}, errors.New("media-ripper is not running")
+		return Job{}, errors.New("Media Ripper is not running")
 	}
 	job, rs, snap, err := m.claimRedelivery(id)
 	if err != nil {
@@ -86,7 +86,7 @@ func (m *Manager) RetryDelivery(id string) (Job, error) {
 func (m *Manager) claimRedelivery(id string) (*Job, *resume, Job, error) {
 	s, ok := m.Record(id)
 	if !ok {
-		return nil, nil, Job{}, errors.New("no such job")
+		return nil, nil, Job{}, errors.New("disc not found")
 	}
 	dir, err := m.redeliverable(s)
 	if err != nil {
@@ -102,13 +102,13 @@ func (m *Manager) claimRedelivery(id string) (*Job, *resume, Job, error) {
 	}
 	job.set(func(j *Job) { j.rt, j.Ejected = rt, true })
 	if m.needsOCR(job) {
-		return nil, nil, Job{}, errors.New("needs the disc for title-card recognition; insert it again to finish")
+		return nil, nil, Job{}, errors.New("title card OCR needs the disc, reinsert it")
 	}
 	m.mu.Lock()
 	for _, j := range m.finishing {
 		if j.Fingerprint == s.Fingerprint {
 			m.mu.Unlock()
-			return nil, nil, Job{}, errors.New("this disc is already being delivered")
+			return nil, nil, Job{}, errors.New("already copying")
 		}
 	}
 	m.finishing = append(m.finishing, job)
@@ -208,7 +208,7 @@ func (m *Manager) warnExpiringRips(ctx context.Context, warned map[string]bool, 
 		warned[e.Name()] = true
 		m.log.Warn("kept rip expires soon", "label", st.Label, "job", st.JobID, "expires", st.Updated.Add(cfg.Output.ResumeMaxAge.D()).Format(time.RFC3339))
 		ev := notify.Event{Type: "expiring", JobID: st.JobID, Label: st.Label,
-			Summary: fmt.Sprintf("This rip never reached the library. It is removed at the first start after %s.", st.Updated.Add(cfg.Output.ResumeMaxAge.D()).Format("Jan 2 15:04 MST"))}
+			Summary: fmt.Sprintf("Not copied to the library. Will be deleted after %s.", st.Updated.Add(cfg.Output.ResumeMaxAge.D()).Format("Jan 2 15:04 MST"))}
 		if s, ok := m.Record(st.JobID); ok {
 			ev.Title, ev.RetryDelivery = displayTitleSnap(s), m.CanRetryDelivery(s)
 		}

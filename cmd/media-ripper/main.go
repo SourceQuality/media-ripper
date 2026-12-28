@@ -281,7 +281,7 @@ func runDaemon(cfgPath string, self updates.Process) error {
 				defer m.Begin()()
 				return m.DiscordAction(ctx, in.CustomID, in.Values...)
 			},
-			// "It's a movie" / "It's a TV show": a search form, then a menu
+			// "Set as movie" / "Set as TV show": a search form, then a menu
 			// of what the search found.
 			Modal: func(in discordbot.Interaction) *discordbot.Modal { return m.DiscordModal(in.CustomID) },
 			Submit: func(ctx context.Context, in discordbot.Interaction) discordbot.Menu {

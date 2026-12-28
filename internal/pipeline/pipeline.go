@@ -390,7 +390,7 @@ func (m *Manager) cleanWorkspace() {
 		if st, ok := readResumeState(p); ok && undelivered(st) {
 			m.log.Warn("removing a kept rip that never reached the library", "label", st.Label, "job", st.JobID)
 			m.rt.Load().notifier.Send(context.Background(), notify.Event{Type: "expiring", Label: st.Label,
-				Summary: "This rip never reached the library and expired, so it was removed. Insert the disc again to rip it."})
+				Summary: "Not copied to the library. Rip deleted. Reinsert the disc to rip again."})
 		}
 		_ = os.RemoveAll(p)
 	}
@@ -399,6 +399,7 @@ func (m *Manager) cleanWorkspace() {
 // DriveStatus is the per-drive view for the UI.
 type DriveStatus struct {
 	Path      string `json:"path"`
+	Name      string `json:"name,omitempty"`  // what the person calls it
 	Model     string `json:"model,omitempty"` // e.g. "HL-DT-ST BD-RE BU40N"
 	Status    string `json:"status"`
 	Label     string `json:"label,omitempty"`
@@ -428,8 +429,11 @@ func (m *Manager) Snapshot() Snapshot {
 	finishing := append([]*Job(nil), m.finishing...)
 	m.mu.Unlock()
 	s := Snapshot{Started: m.started, Drives: []DriveStatus{}, Recent: []Job{}}
+	names := m.Config().DriveNames
 	for _, r := range runners {
-		s.Drives = append(s.Drives, r.status())
+		d := r.status()
+		d.Name = names[d.Path]
+		s.Drives = append(s.Drives, d)
 	}
 	sort.Slice(s.Drives, func(i, j int) bool { return s.Drives[i].Path < s.Drives[j].Path })
 	if st := m.storage.get(); st.State != "" {
@@ -678,7 +682,7 @@ func (r *runner) loop(ctx context.Context) {
 				if cfg.Eject.OnSuccess {
 					if d.Eject() == nil {
 						rt.notifier.Send(ctx, notify.Event{Type: "ready", Drive: r.path, Label: label, Title: rec.Title,
-							Summary: fmt.Sprintf("**%s** is already ripped and the tray is open.", rec.Title)})
+							Summary: fmt.Sprintf("**%s** already ripped.", rec.Title)})
 					}
 					// The tray is open; whatever comes next is a new insertion.
 					r.handled = ""
@@ -808,10 +812,10 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 		// Carried on under the same id: one history record and one
 		// Discord message per disc, however often the service restarts.
 		job.set(func(j *Job) { j.ID, j.StartedAt = id, started })
-		job.logf("carrying on after a restart")
+		job.logf("resumed after restart")
 	}
 	if rs.resumable() {
-		job.logf("resuming: reusing titles ripped or delivered by an earlier attempt")
+		job.logf("resuming, reusing finished titles")
 	}
 	if err := rs.begin(job.ID, job.StartedAt); err != nil {
 		log.Warn("resume state", "err", err)
@@ -979,7 +983,7 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 			log.Info("ejected", "stage", "ripped")
 			ev := m.event(job, "ready")
 			if line := m.partLine(job.Snapshot()); line != "" {
-				ev.Summary = fmt.Sprintf("**%s** is ripped and the tray is open. %s", ev.Title, line)
+				ev.Summary = fmt.Sprintf("**%s** ripped. %s", ev.Title, line)
 			}
 			job.rt.notifier.Send(ctx, ev)
 		}
@@ -1057,9 +1061,9 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 	case snap.Contribute && snap.Stage == StageDone:
 		_ = os.RemoveAll(workDir)
 		m.saveInventory(job)
-		log.Info("kept for TheDiscDB; not ripped", "title", displayTitle(job))
+		log.Info("saved for TheDiscDB, not ripped", "title", displayTitle(job))
 		ev := m.event(job, "done")
-		ev.Items, ev.Summary, ev.Elapsed = nil, "Kept for TheDiscDB; not ripped", snap.Elapsed
+		ev.Items, ev.Summary, ev.Elapsed = nil, "Saved for TheDiscDB, not ripped", snap.Elapsed
 		job.rt.notifier.Send(context.WithoutCancel(ctx), ev)
 	case snap.Stage == StageDone || snap.Stage == StageReview:
 		var outs []string
@@ -1107,7 +1111,7 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		if restarting {
 			// Stopped to be ripped again with a corrected title: its message
 			// says so, nobody is alerted.
-			ev.Type, ev.Summary = "interrupted", "⏸ The title was corrected; the disc is ripped again, reusing what was ripped."
+			ev.Type, ev.Summary = "interrupted", "⏸ Title changed. Ripping the missing titles."
 		}
 		job.rt.notifier.Send(context.WithoutCancel(ctx), ev)
 	case snap.Stage == StageSkipped:
@@ -1265,14 +1269,14 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 	m.hashDisc(job)
 
 	// 2. Identify.
-	job.setStage(StageIdentifying, "looking up "+label)
+	job.setStage(StageIdentifying, "identifying "+label)
 	hint := metadata.ParseLabel(applyOverride(cfg, label))
 	job.logf("label %q → query %q year=%d season=%d disc=%d", label, hint.Query, hint.Year, hint.Season, hint.Disc)
 	var id *metadata.Identity
 	confirmed, isConfirmed := m.deps.Store.DiscMatch(job.Fingerprint)
 	if isConfirmed {
 		id = confirmedIdentity(confirmed, hint)
-		job.logf("this disc was confirmed by a person on %s", confirmed.ConfirmedAt.Format("2 Jan 2006"))
+		job.logf("title confirmed manually on %s", confirmed.ConfirmedAt.Format("2 Jan 2006"))
 	} else {
 		ictx, icancel := context.WithTimeout(ctx, maxDur(cfg.Metadata.Timeout.D()*4, time.Minute))
 		id, err = job.rt.provider.Identify(ictx, hint, selector.DiscHints(disc))
@@ -1306,7 +1310,7 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 	job.set(func(j *Job) { j.Identity = id })
 
 	// 3. Select.
-	job.setStage(StageSelecting, "choosing titles")
+	job.setStage(StageSelecting, "selecting titles")
 	opts := m.selectOptions(cfg, id)
 	var sel *selector.Selection
 	if isConfirmed && len(confirmed.Episodes) > 0 {
@@ -1325,7 +1329,7 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 		}
 		if part := m.detectPart(job, id, sel, said); part != nil {
 			job.set(func(j *Job) { j.Part = part })
-			job.logf("this is disc %d of a film on %d discs", part.Number, part.Total)
+			job.logf("disc %d of %d", part.Number, part.Total)
 		}
 		for _, p := range sel.Picks {
 			if p.Episode > 0 {
@@ -1534,7 +1538,7 @@ func mkvTitle(job *Job, pick selector.Pick) string {
 	return s.Identity.Title
 }
 
-const waitingForCopy = "waiting for another copy to finish"
+const waitingForCopy = "waiting to copy"
 
 func (m *Manager) deliver(ctx context.Context, job *Job, disc *makemkv.Disc, pick selector.Pick, file string) (Output, error) {
 	cfg := job.rt.cfg
@@ -1798,22 +1802,22 @@ func verification(s Job) string {
 		return ""
 	}
 	if id.Source == sourceManual {
-		return "✅ Confirmed by you"
+		return "✅ Confirmed manually"
 	}
 	if !id.Identified() {
 		label := s.Label
 		if label == "" {
 			label = "none"
 		}
-		return fmt.Sprintf("⚠️ Not identified (label %s); ripping by length", label)
+		return fmt.Sprintf("⚠️ Not identified (label: %s)", label)
 	}
 	if s.Catalog != "" {
 		catalog := strings.TrimSuffix(strings.TrimPrefix(s.Catalog, "TheDiscDB ("), ")")
 		if s.HashMatched {
-			return fmt.Sprintf("✅ Verified by TheDiscDB: this exact disc (content hash), %s", catalog)
+			return fmt.Sprintf("✅ TheDiscDB: exact match, %s", catalog)
 		}
 		if s.CatalogMatched > 0 && s.CatalogMatched == s.CatalogCompared {
-			return fmt.Sprintf("✅ Verified by TheDiscDB: all %d titles match %s", s.CatalogMatched, catalog)
+			return fmt.Sprintf("✅ TheDiscDB: all %d titles match %s", s.CatalogMatched, catalog)
 		}
 		return fmt.Sprintf("☑️ TheDiscDB: %d of %d titles match %s", s.CatalogMatched, s.CatalogCompared, catalog)
 	}
@@ -1821,12 +1825,12 @@ func verification(s Job) string {
 	if id.Year > 0 {
 		name = fmt.Sprintf("%s (%d)", id.Title, id.Year)
 	}
-	how := "titles chosen by length"
+	how := "titles selected by length"
 	if s.Selection != nil && len(s.Selection.Picks) > 0 && s.Selection.Picks[0].Episode > 0 {
 		p := s.Selection.Picks[0]
-		how = fmt.Sprintf("episodes numbered in disc order from S%02dE%02d", p.Season, p.Episode)
+		how = fmt.Sprintf("episodes numbered from S%02dE%02d", p.Season, p.Episode)
 	}
-	return fmt.Sprintf("⚠️ Not verified: found %s via %s; %s", name, sourceName(id.Source), how)
+	return fmt.Sprintf("⚠️ Unverified: %s (%s), %s", name, sourceName(id.Source), how)
 }
 
 func sourceName(src string) string {
@@ -1838,7 +1842,7 @@ func sourceName(src string) string {
 	case "tmdb":
 		return "TMDB"
 	case "ocr":
-		return "the title card"
+		return "title card"
 	case "":
 		return "lookup"
 	}

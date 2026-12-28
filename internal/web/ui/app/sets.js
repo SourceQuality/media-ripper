@@ -1,46 +1,82 @@
-// Things that take more than one disc: films split over discs, box sets, and
-// TV seasons numbered from disc to disc.
-import { esc, disc, plural, listWords, fmtDur, fmtWhen, fmtBytes, filmName } from './lib.js';
+// Things that take more than one disc: movies split over discs, TV seasons
+// numbered from disc to disc, and box sets.
+import { esc, get, plural, listWords, fmtDur, fmtWhen, fmtBytes, filmName, picksOf } from './lib.js';
+import { tabs } from './discs.js';
 
-const film = f => `<section class="panel film" data-key="${esc(f.id)}">
-  <div class="pagehead"><h2>${esc(filmName(f))}</h2><span class="soft">${Object.keys(f.parts).length} of ${plural(f.total, 'disc')} ripped</span></div>
-  ${f.error ? `<p class="note-box bad">The discs could not be put together: ${esc(f.error)}</p>` : ''}
-  <ul class="discs">${f.discs.map(d => d.part
-    ? `<li><a href="#/discs/${encodeURIComponent(d.part.job_id)}">${disc(1, 'done')}<strong>Disc ${d.number}</strong><span class="soft">${esc(fmtDur(d.part.duration))}, ${esc(fmtBytes(d.part.size))}</span></a></li>`
-    : `<li>${disc(0, 'missing')}<strong>Disc ${d.number}</strong><span class="soft">Put it in next</span></li>`).join('')}</ul>
-  ${f.joining ? '<p>The discs are being put together now. The film goes into your library when that is done.</p>' : `
+const low = t => t.replace(/^[TY](?=oday|esterday)/, c => c.toLowerCase());
+
+// ---- movies on several discs ----
+
+// Each disc is as wide as its share of the movie. What the missing ones hold
+// is a guess from how long the movie is said to be.
+const film = f => {
+  const have = Object.keys(f.parts).length, there = f.discs.filter(d => d.part).reduce((n, d) => n + d.part.duration, 0);
+  const rest = f.runtime > there ? (f.runtime - there) / f.missing.length : 0, usual = there / Math.max(1, have);
+  return `<section class="panel film" data-key="${esc(f.id)}">
+  <div class="pagehead"><h3 class="h1s">${esc(filmName(f))}</h3><span>${have} of ${plural(f.total, 'disc')} ripped</span></div>
+  ${f.error ? `<p class="note-box bad">Joining failed: ${esc(f.error)}</p>` : ''}
+  <ul class="parts">${f.discs.map(d => `<li data-key="d${d.number}" class="${d.part ? 'in' : ''}" style="flex-grow:${Math.max(1, Math.round((d.part ? d.part.duration : rest || usual) / 6e10))}">${d.part
+    ? `<a href="#/discs/${encodeURIComponent(d.part.job_id)}"><strong>Disc ${d.number}</strong><span>${esc([fmtDur(d.part.duration), fmtBytes(d.part.size), `ripped ${low(fmtWhen(d.part.at))}`].join(', '))}</span></a>`
+    : `<strong>Disc ${d.number}</strong><span>${esc([rest > 6e10 && `~${fmtDur(rest).replace(/:\d\d$/, rest >= 36e11 ? '' : ' min')}`, d.number === f.missing[0] ? 'insert next' : 'not ripped'].filter(Boolean).join(', '))}</span>`}</li>`).join('')}</ul>
+  ${f.joining ? '<p role="status"><strong>Joining discs…</strong></p>' : `
+  ${f.runtime ? `<p class="soft">Runtime ${esc(fmtDur(f.runtime))}</p>` : ''}
   <div class="actions">
-    ${f.error || !f.missing.length ? `<button class="primary" data-do="film-finish" data-id="${esc(f.id)}">Try again</button>` : `<button data-do="film-finish" data-id="${esc(f.id)}" data-ask="${esc(`Only ${plural(Object.keys(f.parts).length, 'disc')} of ${filmName(f)} will be in the finished film.`)}">Finish without disc ${esc(listWords(f.missing))}</button>`}
-    <button data-do="film-more" data-id="${esc(f.id)}" data-total="${f.total + 1}">It has another disc</button>
-    <button class="plain" data-do="film-forget" data-id="${esc(f.id)}" data-name="${esc(filmName(f))}">Stop waiting</button>
+    ${f.error || !f.missing.length ? `<button class="you" data-do="film-finish" data-id="${esc(f.id)}">Retry</button>` : `<button data-do="film-finish" data-id="${esc(f.id)}" data-ask="${esc(`${filmName(f)} will contain ${plural(have, 'disc')} of ${f.total}.`)}">Finish without disc ${esc(listWords(f.missing))}</button>`}
+    <button data-do="film-more" data-id="${esc(f.id)}" data-total="${f.total + 1}">Add a disc</button>
+    ${f.total - 1 > have && !f.parts[f.total] ? `<button data-do="film-more" data-id="${esc(f.id)}" data-total="${f.total - 1}">Remove a disc</button>` : ''}
+    <button class="plain" data-do="film-forget" data-id="${esc(f.id)}" data-name="${esc(filmName(f))}">Remove</button>
   </div>`}
 </section>`;
+};
 
-const boxSet = b => `<section class="panel" data-key="${esc(b.kind + b.title + b.release)}">
-  <div class="pagehead"><h2>${esc(filmName(b))}</h2><span class="soft">${b.total ? `${b.ripped} of ${plural(b.total, 'disc')} ripped` : `${plural(b.ripped, 'disc')} ripped`}</span></div>
-  <p class="soft">${esc(b.release_name)}</p>
-  ${(b.groups || []).map(g => `<div class="group"><h3>${esc(g.name)}</h3><ul class="discs">${g.discs.map(d => {
-    const inner = `${disc(d.ripped ? 1 : 0, d.ripped ? 'done' : 'missing')}<span>${esc(d.short)}</span>`;
-    return `<li title="${esc(d.name)}${d.ripped ? ', ripped ' + esc(fmtWhen(d.at)) : ', not ripped yet'}">${d.ripped && d.job_id ? `<a href="#/discs/${encodeURIComponent(d.job_id)}" aria-label="${esc(d.name)}">${inner}</a>` : inner}</li>`;
-  }).join('')}</ul></div>`).join('')}
+// ---- TV seasons ----
+
+// next holds what a person typed for a season and has not saved yet.
+export const view = { next: {} };
+export const keyOf = (series, season) => `${series}|${season}`;
+const counts = {}; // how many episodes a season has, once somebody said
+
+const season = (p, s, names, redraw) => {
+  const key = keyOf(p.series, p.season), show = names[p.series], next = view.next[key] ?? p.next_episode;
+  const got = new Set();
+  let top = p.next_episode;
+  for (const j of show?.discs || []) if ((j.identity.season || 1) === p.season && (j.outputs || []).length) for (const x of picksOf(j)) {
+    for (let e = x.extra ? 0 : x.episode || 0; e && e <= Math.max(x.episode, x.episode_end || 0); e++) { got.add(e); top = Math.max(top, e); }
+  }
+  const [kind, id] = p.series.split(':');
+  if (counts[key] === undefined && /^(tmdb|tvdb)$/.test(kind)) {
+    counts[key] = 0;
+    get('/api/episodes?' + new URLSearchParams({ tvdb_id: kind === 'tvdb' ? id : show?.tvdb || 0, tmdb_id: kind === 'tmdb' ? id : 0, season: p.season }))
+      .then(g => { counts[key] = Math.max(0, ...g.episodes.map(e => e.number)); redraw(); }, () => {});
+  }
+  const cells = Array.from({ length: Math.min(200, Math.max(counts[key] || 0, top, next || 0)) }, (_, i) => i + 1);
+  return `<form class="season" data-key="${esc(key)}" data-season data-series="${esc(p.series)}" data-n="${p.season}">
+    <div class="pagehead start"><h3>${esc(show?.title || p.series)}, season ${p.season}</h3><span class="soft">Last disc: ${p.last_disc ? `disc ${p.last_disc}, ` : ''}${esc(low(fmtWhen(p.updated_at)))}</span></div>
+    <div class="cells">${cells.map(n => `<button type="button" data-do="season-pick" data-ep="${n}" class="${got.has(n) ? 'in' : ''}" aria-pressed="${n === next}" aria-label="Episode ${n}${got.has(n) ? ', ripped' : ''}${n === next ? ', next disc starts here' : ''}">${n}</button>`).join('')}</div>
+    <div class="actions"><label class="next">Next disc starts at episode <input type="number" min="1" value="${p.next_episode}"></label>
+      ${next !== p.next_episode && next > 0 ? '<button type="submit" class="primary">Save</button>' : ''}${p.next_episode > 1 ? '<button type="button" class="plain" data-do="season-reset">Reset to 1</button>' : ''}</div></form>`;
+};
+
+// ---- box sets ----
+
+const boxSet = b => `<section class="boxset" data-key="${esc(b.kind + b.title + b.release)}">
+  <div class="pagehead start"><h3>${esc([filmName(b), b.release_name].filter(Boolean).join(', '))}</h3><span>${b.total ? `${b.ripped} of ${plural(b.total, 'disc')} ripped` : `${plural(b.ripped, 'disc')} ripped`}</span></div>
+  <div class="groups">${(b.groups || []).map(g => `<div><h4>${esc(g.name)}</h4><ul>${g.discs.map(d => `<li class="${d.ripped ? 'in' : ''}">${d.ripped && d.job_id ? `<a href="#/discs/${encodeURIComponent(d.job_id)}">${esc(d.name || d.short)}</a>` : `<span>${esc(d.name || d.short)}</span>`}<span class="soft">${d.ripped ? esc(fmtWhen(d.at)) || 'Ripped' : 'Not ripped'}</span></li>`).join('')}</ul></div>`).join('')}</div>
 </section>`;
 
-export const render = s => {
+export const render = (s, redraw) => {
   const films = s.status.film_sets, seasons = s.series || [];
-  // The record knows a series by its TMDB number; the discs know its name.
+  // The record knows a series by a number; the discs know its name.
   const names = {};
-  for (const j of s.all) if (j.identity?.kind === 'tv') { names[`tmdb:${j.identity.tmdb_id}`] ??= j.identity.title; }
-  return `<div class="stack" data-key="sets">
-    <h1>Sets</h1>
-    <h2 data-key="hf">Films on several discs</h2>
-    ${films.length ? films.map(film).join('') : '<p class="panel quiet" data-key="nf">No film is waiting for another disc. When a disc holds only part of a film, it waits here until the other discs are ripped, and then they are joined. If one is not recognised, open the disc and use “Change title”.</p>'}
-    <h2 data-key="hb">Box sets</h2>
-    ${s.boxsets === null ? '<p class="soft" data-key="lb">Loading box sets…</p>' : s.boxsets.length ? s.boxsets.map(boxSet).join('') : '<p class="panel quiet" data-key="nb">Discs that TheDiscDB knows show up here with the rest of their set.</p>'}
-    <h2 data-key="hs">TV seasons</h2>
-    ${seasons.length ? `<section class="panel" data-key="seasons"><p class="soft">Discs that TheDiscDB does not know are numbered from where the season’s last disc stopped. Change the number if you put a disc in out of order.</p>
-      <div class="scroll"><table><thead><tr><th>Season</th><th>Last disc</th><th>The next disc starts with episode</th></tr></thead><tbody>
-      ${seasons.map(p => `<tr data-key="${esc(p.series + '|' + p.season)}"><td>${esc(names[p.series] || p.series)}, season ${p.season}</td><td class="soft">${p.last_disc ? `Disc ${p.last_disc}, ` : ''}${esc(fmtWhen(p.updated_at))}</td>
-        <td><form class="actions" data-season data-series="${esc(p.series)}" data-n="${p.season}"><input type="number" min="1" value="${p.next_episode}" aria-label="Next episode"><button>Save</button>${p.next_episode > 1 ? '<button type="button" data-do="season-reset">Start over at 1</button>' : ''}</form></td></tr>`).join('')}
-      </tbody></table></div></section>` : '<p class="panel quiet" data-key="ns">Seasons you are ripping show up here with the episode the next disc starts with.</p>'}
+  for (const j of s.all) if (j.identity?.kind === 'tv') for (const k of [j.identity.tmdb_id && `tmdb:${j.identity.tmdb_id}`, j.identity.tvdb_id && `tvdb:${j.identity.tvdb_id}`]) if (k) (names[k] ??= { title: j.identity.title, tvdb: j.identity.tvdb_id, discs: [] }).discs.push(j);
+  return `<div class="stack wide-gap" data-key="sets">
+    <div class="pagehead"><h1>Sets</h1>${tabs('sets')}</div>
+    <section class="stack-s" data-key="films"><h2>Multi-disc movies</h2>
+    ${films.length ? films.map(film).join('') : '<p class="soft">None. To mark a disc as part of a movie, open it and select Change title.</p>'}</section>
+    <section class="stack-s" data-key="seasons"><h2>TV seasons</h2>
+    ${seasons.length ? `<p class="lead">Used for discs not listed on TheDiscDB.</p>${seasons.map(p => season(p, s, names, redraw)).join('')}
+      <p class="soft key"><span class="in">Ripped</span><span class="at">Next disc</span></p>` : '<p class="lead">No seasons yet</p>'}</section>
+    <section class="stack-s" data-key="boxes"><h2>Box sets</h2>
+    ${s.boxsets === null ? '<p class="soft">Loading…</p>' : s.boxsets.length ? s.boxsets.map(boxSet).join('') : '<p class="lead">No box sets yet</p>'}</section>
   </div>`;
 };

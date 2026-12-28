@@ -1,30 +1,38 @@
-// Pictures of what is on a disc: stills and previews of its titles, the
-// official pictures to hold them against, and the live picture of a rip.
-import { $, $$, esc, cap, get, jobURL, fmtDur, picksOf, pickCode, isMovie, pad, toast, dialog } from './lib.js';
+// Pictures of what is on a disc: stills of its titles, the title playing
+// right there, the official pictures to hold them against, and the live
+// picture of a rip.
+import { $, $$, esc, cap, get, jobURL, fmtDur, heading, terminal, picksOf, pad } from './lib.js';
 import { readIdentity } from './identity.js';
 
 const uhd = (j, tid) => /2160|3840/.test((j.titles || []).find(t => t.id === +tid)?.video || '');
+const time = s => fmtDur(Math.max(0, s) * 1e9);
 
-// ---- a title next to its official picture ----
+// ---- stills ----
 
-// shotsHTML is a still of a title with a button to play it, and room for
-// the official picture. why says what stands in for a still, if anything.
-export const shotsHTML = (j, tid, dur, why = '') => `<div class="shots">
-  <figure><div class="thumb">${why ? esc(why) : `<img loading="lazy" alt="Still from title ${tid}" src="${jobURL(j.id, `/titles/${tid}/thumb`)}">`}</div>
-    <figcaption>${why ? '' : `<button type="button" class="plain" data-play="${tid}" data-dur="${Math.round((dur || 0) / 1e9)}">Play title ${tid}</button>`}</figcaption></figure>
-  <figure data-official hidden><div class="thumb"></div><figcaption></figcaption></figure></div>`;
+// Where the stills of a ripped title are taken, as shares of its length:
+// stillPlaces in internal/pipeline/preview.go. Place 0 is the one still a
+// disc in the drive gives.
+const PLACES = [1 / 3, .04, .25, .5, .985];
 
-// wireShots plays titles and keeps the official pictures in step with what
-// the form says each title is. episodeOf returns a row's season and episode,
-// or null when it is no episode.
-export const wireShots = (form, j, episodeOf) => {
-  $$('[data-play]', form).forEach(b => b.onclick = () => openPlayer(j, b.dataset.play, +b.dataset.dur));
+// stillsHTML is a row of stills of one title; pressing one plays the title
+// from there. places picks which. why says what stands in for them, if any.
+export const stillsHTML = (j, tid, dur, places, why = '') => {
+  if (why) return `<p class="small soft">${esc(why)}</p>`;
+  const len = (dur || 0) / 1e9;
+  return `<div class="stills n${places.length}">${places.map(p => { const at = Math.floor(len * PLACES[p]); return `<button type="button" data-play-at="${at}" aria-label="Play title ${tid} from ${time(at)}"><img loading="lazy" alt="" src="${jobURL(j.id, `/titles/${tid}/thumb${p ? `?place=${p}` : ''}`)}"><span>${time(at)}</span></button>`; }).join('')}</div>`;
+};
+export const officialHTML = '<figure class="official" data-official hidden><div class="frame"></div><figcaption></figcaption></figure>';
+
+// wireOfficial keeps the official pictures in step with what the form says
+// each title is. episodeOf returns a row's season and episode, or null when
+// it is no episode. named is told each episode's name as it becomes known.
+export const wireOfficial = (form, j, episodeOf, named = () => {}) => {
   // What was said about each season, kept while the form is open.
   const guides = new Map(), note = $('[data-guide-note]', form);
   const guideFor = query => {
     if (!guides.has(query)) guides.set(query, get('/api/episodes?' + query).catch(e => {
       setTimeout(() => guides.delete(query), 20000); // then it may be asked again
-      return { episodes: [], error: `${e.status === 404 ? cap(e.message) : `The official episode pictures could not be looked up: ${e.message}`}.` };
+      return { episodes: [], error: `${e.status === 404 ? cap(e.message) : `Episode pictures unavailable: ${e.message}`}` };
     }));
     return guides.get(query);
   };
@@ -33,70 +41,165 @@ export const wireShots = (form, j, episodeOf) => {
   const names = $$('[data-ep-name]', form).map(el => ({ el, li: el.closest('[data-title]'), text: el.textContent }));
   for (const n of names) n.key = episodeKey(n.li, readIdentity(form));
   const show = (li, at, g, query) => {
-    const box = $('[data-official]', li), name = $('[data-ep-name]', li), e = g.episodes.find(x => x.number === at.episode);
+    const name = $('[data-ep-name]', li), e = g.episodes.find(x => x.number === at.episode);
     if (name && e?.title) name.textContent = e.title;
-    box.hidden = !!g.error;
-    if (g.error) { note.textContent = g.error; note.hidden = false; return; }
-    const src = e?.picture ? `/api/episodes/picture?${query}&episode=${at.episode}` : '';
-    if (!src || src !== $('img', box)?.getAttribute('src')) $('.thumb', box).innerHTML = src ? `<img alt="Official picture of episode ${at.episode}" src="${esc(src)}">` : e ? 'No official picture' : 'No such episode';
-    $('figcaption', box).textContent = e ? `S${pad(at.season)}E${pad(at.episode)} on ${g.source}: ${e.title || 'no title'}${e.runtime ? `, ${Math.round(e.runtime / 6e10)} min` : ''}` : `Season ${at.season} has no episode ${at.episode} on ${g.source}`;
+    named();
+    if (g.error) { note.textContent = g.error; note.hidden = false; }
+    // The row has one, and the player beside its picture another.
+    for (const box of $$('[data-official]', li)) {
+      box.hidden = !!g.error;
+      if (g.error) continue;
+      const src = e?.picture ? `/api/episodes/picture?${query}&episode=${at.episode}` : '';
+      if (!src || src !== $('img', box)?.getAttribute('src')) $('.frame', box).innerHTML = src ? `<img alt="Episode ${at.episode} still from ${esc(g.source)}" src="${esc(src)}">` : e ? 'No picture' : 'Not found';
+      $('figcaption', box).innerHTML = e ? `<strong>${esc(e.title || 'No title')}</strong><br>S${pad(at.season)}E${pad(at.episode)} on ${esc(g.source)}${e.runtime ? `, ${Math.round(e.runtime / 6e10)}\u00a0min` : ''}` : `S${pad(at.season)}E${pad(at.episode)} not found on ${esc(g.source)}`;
+    }
   };
   let asked = 0, timer;
   const update = () => {
     const me = ++asked, id = readIdentity(form), known = id.kind === 'tv' && (id.tvdb_id || id.tmdb_id);
     note.hidden = true;
     for (const n of names) n.el.textContent = n.key === episodeKey(n.li, id) ? n.text : n.el.dataset.epName;
-    for (const li of $$('[data-title]', form)) {
+    named();
+    for (const li of $$('li[data-title]', form)) {
       const at = known && episodeOf(li, id);
-      if (!at || !(at.season > 0) || !(at.episode > 0)) { $('[data-official]', li).hidden = true; continue; }
+      if (!at || !(at.season > 0) || !(at.episode > 0)) { $$('[data-official]', li).forEach(x => { x.hidden = true; }); continue; }
       const query = new URLSearchParams({ tvdb_id: id.tvdb_id, tmdb_id: id.tmdb_id, season: at.season }).toString();
       guideFor(query).then(g => { if (me === asked) show(li, at, g, query); });
     }
   };
   form.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(update, 250); });
   update();
+  return update;
 };
 
 // ---- playing a title ----
 
-export const openPlayer = (j, tid, dur) => {
-  const at = [0, .25, .5, .75].map(f => Math.floor(dur * f));
-  const d = dialog(`<h2>Title ${esc(tid)}</h2><video controls autoplay playsinline></video>
-    ${uhd(j, tid) ? '<p class="small soft">4K is shown at about one picture a second, with its sound.</p>' : ''}
-    <div class="actions"><span class="soft">Start at</span>${at.map(s => `<button data-at="${s}">${fmtDur(s * 1e9)}</button>`).join('')}<span class="grow"></span><button data-close>Close</button></div>`, 'player');
-  const video = $('video', d), play = s => { video.src = jobURL(j.id, `/titles/${tid}/preview?start=${s}`); };
-  video.onerror = async () => {
-    const src = video.getAttribute('src'), stop = new AbortController();
-    if (!src) return;
-    let why = '';
-    try {
-      const r = await fetch(src, { signal: stop.signal });
-      if (!r.ok) why = (await r.json()).error;
-    } catch { /* it stays unknown */ }
-    stop.abort();
-    if (video.getAttribute('src') === src) toast(why ? `${cap(why)}.` : 'The preview could not be played.', true);
+// wirePlay makes every still and Play button under root play its title right
+// there. Rows are [data-title] with data-dur (seconds) and a [data-player]
+// to put it in. side(row) gives the HTML shown next to the picture and
+// wired(row, box) connects it. One title plays at a time.
+export const wirePlay = (root, j, side = () => '', wired = () => {}) => {
+  const rows = () => $$('[data-title][data-dur]', root).filter(r => $('[data-play]', r));
+  let open = null;
+  const close = (focus = true) => {
+    if (!open) return;
+    const { row, video, box } = open;
+    open = null;
+    // Letting go of the stream frees the drive for the next one.
+    video.onerror = null; video.removeAttribute('src'); video.load();
+    box.remove(); mark(row, -1);
+    const b = $('[data-play]', row);
+    b.textContent = 'Play'; b.setAttribute('aria-expanded', 'false');
+    if (focus) b.focus();
   };
-  $$('[data-at]', d).forEach(b => b.onclick = () => play(b.dataset.at));
-  // Letting go of the stream frees the drive for the next one.
-  d.addEventListener('close', () => { video.removeAttribute('src'); video.load(); });
-  play(0);
+  const mark = (row, at) => {
+    const all = $$('[data-play-at]', row);
+    const near = at < 0 ? null : all.reduce((a, b) => !a || Math.abs(b.dataset.playAt - at) < Math.abs(a.dataset.playAt - at) ? b : a, null);
+    all.forEach(b => b.setAttribute('aria-pressed', String(b === near)));
+  };
+  const start = (row, at) => {
+    if (open?.row === row) { open.go(at); return; }
+    close(false);
+    const tid = row.dataset.title, dur = +row.dataset.dur, list = rows(), i = list.indexOf(row);
+    const jumps = [['Start', 0], ['Middle', Math.floor(dur / 2)], ['Credits', Math.floor(dur * PLACES[4])]];
+    const box = document.createElement('section');
+    box.className = 'glass player'; box.tabIndex = -1; box.setAttribute('aria-label', `Title ${tid}, playing`);
+    box.innerHTML = `<div class="stage"><div class="thumb"><video playsinline></video><p role="status">Loading preview…</p></div>
+        <label class="seek"><span data-now></span><input type="range" min="0" max="${dur}" step="1" aria-label="Position"><span class="dim">${time(dur)}</span></label>
+        <div class="actions"><button type="button" class="lit" data-pp>Pause</button><button type="button" data-step="-30" aria-label="Back 30 seconds">−30 s</button><button type="button" data-step="30" aria-label="Forward 30 seconds">+30 s</button><button type="button" data-sound>Mute</button></div>
+        <div class="actions" role="group" aria-label="Go to">${jumps.map(([n, s]) => `<button type="button" data-jump="${s}">${n}</button>`).join('')}</div>
+        ${uhd(j, tid) ? '<p class="small dim">4K preview: about 1 frame per second, with sound</p>' : ''}</div>
+      <div class="beside">${side(row)}<div class="actions">${list.length > 1 ? `<button type="button" data-go="1"${i === list.length - 1 ? ' disabled' : ''}>Next</button><button type="button" data-go="-1"${i ? '' : ' disabled'}>Previous</button>` : ''}<button type="button" data-shut>Close</button></div></div>`;
+    $('[data-player]', row).append(box);
+    const video = $('video', box), say = $('[role=status]', box), slide = $('input[type=range]', box), pp = $('[data-pp]', box);
+    // The stream starts where it was asked to; from is that place.
+    let from = 0, dragging = false;
+    const at_ = () => Math.min(dur, from + (video.currentTime || 0));
+    const draw = () => { if (dragging) return; const t = at_(); slide.value = t; slide.setAttribute('aria-valuetext', time(t)); $('[data-now]', box).textContent = time(t); mark(row, t); };
+    const go = s => {
+      from = Math.max(0, Math.min(dur - 2, Math.floor(s)));
+      say.hidden = false; say.textContent = 'Loading preview…';
+      video.src = jobURL(j.id, `/titles/${tid}/preview?start=${from}`);
+      video.play().catch(() => {}); // it says why itself, or waits for Play
+      draw();
+    };
+    video.onplaying = () => { say.hidden = true; };
+    video.ontimeupdate = draw;
+    video.onplay = video.onpause = () => { pp.textContent = video.paused ? 'Play' : 'Pause'; };
+    video.onerror = async () => {
+      const src = video.getAttribute('src'), stop = new AbortController();
+      if (!src) return;
+      let why = '';
+      try {
+        const r = await fetch(src, { signal: stop.signal });
+        if (!r.ok) why = (await r.json()).error;
+      } catch { /* it stays unknown */ }
+      stop.abort();
+      if (video.getAttribute('src') !== src) return;
+      say.hidden = false; say.textContent = `Preview failed${why ? ': ' + why : ''}`;
+      pp.textContent = 'Retry';
+    };
+    pp.onclick = () => video.error ? go(from) : video.paused ? video.play().catch(() => {}) : video.pause();
+    slide.oninput = e => { e.stopPropagation(); dragging = true; $('[data-now]', box).textContent = time(+slide.value); };
+    slide.onchange = () => { dragging = false; go(+slide.value); };
+    $$('[data-step]', box).forEach(b => b.onclick = () => go(at_() + +b.dataset.step));
+    $$('[data-jump]', box).forEach(b => b.onclick = () => go(+b.dataset.jump));
+    $('[data-sound]', box).onclick = e => { video.muted = !video.muted; e.currentTarget.textContent = video.muted ? 'Unmute' : 'Mute'; };
+    $$('[data-go]', box).forEach(b => b.onclick = () => { const to = list[i + +b.dataset.go], t = at_(); start(to, Math.min(t, +to.dataset.dur * PLACES[4])); });
+    $('[data-shut]', box).onclick = () => close();
+    box.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } else if (e.key === 'Enter' && e.target.matches('input')) e.preventDefault(); };
+    open = { row, video, box, go };
+    const b = $('[data-play]', row);
+    b.textContent = 'Close'; b.setAttribute('aria-expanded', 'true');
+    wired(row, box);
+    go(at);
+    box.focus({ preventScroll: true }); box.scrollIntoView({ block: 'nearest' });
+  };
+  root.addEventListener('click', e => {
+    const b = e.target.closest('[data-play],[data-play-at]'), row = b?.closest('[data-title]');
+    if (!row || !root.contains(b)) return;
+    if (b.dataset.playAt) start(row, +b.dataset.playAt);
+    else if (open?.row === row) close();
+    else start(row, 0);
+  });
 };
 
 // ---- the live picture ----
 
-// By job: the picture, the title it is of and how far in, and when to ask
-// for the next. The server says when: it makes few, so the rip is not
-// slowed, and none at all while nobody looks.
-const live = {};
+// By job: the picture, the title it is of and how far in, a few from before
+// it, and when to ask for the next. The server says when: it makes few, so
+// the rip is not slowed, and none at all while nobody looks.
+const live = {}, KEEP = 3, APART = 90;
+// The drive whose picture is on, when more than one rips.
+let tuned = '';
+export const tune = path => { tuned = path; };
 
-export const liveHTML = j => {
-  const p = live[j.id];
-  if (!p?.url || j.stage !== 'ripping') return '';
-  const pick = picksOf(j).find(x => x.title.id === p.title);
-  return `<figure class="live" data-key="live"><div class="thumb"><img alt="A picture of what is being ripped" src="${esc(p.url)}"></div>
-    <figcaption class="small soft">${esc(pick ? pickCode(pick, isMovie(j)) : `Title ${p.title}`)} at ${esc(fmtDur(p.at * 1e9))}</figcaption></figure>`;
+const ripping = s => s.status.drives.filter(d => d.job && d.job.stage === 'ripping' && !d.last_error);
+const onScreen = s => { const all = ripping(s); return all.find(d => d.path === tuned) || all[0]; };
+const caption = (j, p) => {
+  const pick = picksOf(j).find(x => x.title.id === p.title), what = pick?.episode ? `, episode ${pick.episode}` : '';
+  return `${heading(j)}${what}. ${time(p.at)}`;
 };
 
+// screenHTML is the television above the players.
+export const screenHTML = (s, nameOf) => {
+  const all = ripping(s), d = onScreen(s);
+  if (!s.status.pictures || !d) return '';
+  const p = live[d.job.id];
+  return `<figure class="tv" data-key="tv"><div class="bezel"><div class="thumb">${p?.url ? `<img alt="Live picture from the rip" src="${esc(p.url)}">` : `<p>${esc(p?.why || 'Loading picture…')}</p>`}</div></div>
+    <figcaption>${esc(`${nameOf(d.path)}, ${p?.url ? caption(d.job, p) : heading(d.job)}`)}</figcaption>
+    ${all.length > 1 ? `<div class="choice" role="group" aria-label="Drive">${all.map(x => `<button data-do="tune" data-drive="${esc(x.path)}" aria-pressed="${x === d}">${esc(nameOf(x.path))}</button>`).join('')}</div>` : ''}</figure>`;
+};
+
+// soFarHTML is the same on a disc's own page, with the pictures before it.
+export const soFarHTML = j => {
+  const p = live[j.id];
+  if (!p?.url || terminal(j.stage)) return '';
+  return `<section class="glass sofar" data-key="sofar" aria-label="Live pictures"><figure><div class="thumb"><img alt="Live picture from the rip" src="${esc(p.url)}"></div><figcaption class="dim">${esc(caption(j, p))}</figcaption></figure>
+    ${p.past.length ? `<div class="stills n3">${p.past.map(o => `<figure><img alt="" src="${esc(o.url)}"><span>${time(o.at)}</span></figure>`).join('')}</div>` : ''}</section>`;
+};
+
+const drop = p => [p, ...(p.past || [])].forEach(x => x.url && URL.revokeObjectURL(x.url));
 const ask = async (id, redraw) => {
   const p = live[id];
   p.next = Infinity;
@@ -106,19 +209,30 @@ const ask = async (id, redraw) => {
     wait = +r.headers.get('X-Next') || wait;
     if (live[id] !== p) return; // it is not ripping any more
     if (r.status === 200) {
-      const old = p.url;
-      p.url = URL.createObjectURL(await r.blob());
-      p.title = +r.headers.get('X-Title'); p.at = +r.headers.get('X-Position');
+      const old = { url: p.url, title: p.title, at: p.at }, blob = await r.blob();
+      if (live[id] !== p) return;
+      Object.assign(p, { url: URL.createObjectURL(blob), title: +r.headers.get('X-Title'), at: +r.headers.get('X-Position'), why: '' });
+      const last = p.past.at(-1);
+      let gone = old;
+      if (old.url && (!last || old.title !== last.title || old.at - last.at >= APART)) { p.past.push(old); gone = p.past.length > KEEP ? p.past.shift() : null; }
       redraw();
-      if (old) setTimeout(() => URL.revokeObjectURL(old), 1000);
-    } else if (!r.ok && p.url) { URL.revokeObjectURL(p.url); p.url = ''; redraw(); }
+      if (gone?.url) setTimeout(() => URL.revokeObjectURL(gone.url), 1000);
+    } else if (!r.ok) {
+      const url = p.url;
+      p.url = ''; p.why = 'No picture available';
+      redraw();
+      if (url) URL.revokeObjectURL(url);
+    }
   } catch { /* the page says so when the server is gone */ }
   p.next = Date.now() + wait * 1000;
 };
 
-// watchLive asks for the pictures of the jobs that are on the page.
-export const watchLive = (jobs, redraw) => {
-  const ripping = jobs.filter(j => j.stage === 'ripping');
-  for (const id of Object.keys(live)) if (!ripping.some(j => j.id === id)) { if (live[id].url) URL.revokeObjectURL(live[id].url); delete live[id]; }
-  for (const j of ripping) if ((live[j.id] ??= { next: 0 }).next <= Date.now()) ask(j.id, redraw);
+// watchLive asks for the picture that is on the page: the television's, or
+// that of the disc whose page is open.
+export const watchLive = (s, page, redraw) => {
+  const all = ripping(s);
+  for (const id of Object.keys(live)) if (!all.some(d => d.job.id === id)) { drop(live[id]); delete live[id]; }
+  if (document.hidden) return;
+  const d = page.name === 'now' ? onScreen(s) : page.name === 'discs' ? all.find(d => d.job.id === page.id) : null;
+  if (d && (live[d.job.id] ??= { next: 0, past: [] }).next <= Date.now()) ask(d.job.id, redraw);
 };

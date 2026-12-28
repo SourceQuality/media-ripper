@@ -114,9 +114,9 @@ func (m *Manager) BetaKey() *KeyNotice {
 	noNext := ""
 	switch {
 	case forumErr != nil:
-		noNext = " The MakeMKV forum could not be read, so look there for the next key."
+		noNext = " The MakeMKV forum could not be reached."
 	case tried:
-		noNext = " The next key is not on the MakeMKV forum yet."
+		noNext = " No new key on the MakeMKV forum yet."
 	}
 	n := keyNotice(time.Now(), id, m.deps.Store.BetaKeys(), noNext)
 	if n == nil {
@@ -125,9 +125,9 @@ func (m *Manager) BetaKey() *KeyNotice {
 	cfg := m.Config()
 	switch {
 	case !cfg.MakeMKV.WriteSettings:
-		n.Detail += " The key is in MakeMKV's own settings.conf: change it there."
+		n.Detail += " Update it in MakeMKV's settings.conf."
 	case slices.Contains(cfg.EnvOverrides, "makemkv.key"):
-		n.Detail += " The key comes from MR_MAKEMKV_KEY: change it there, then restart Media Ripper."
+		n.Detail += " Update MR_MAKEMKV_KEY and restart Media Ripper."
 	default:
 		n.InSettings = true
 	}
@@ -145,14 +145,14 @@ func keyNotice(now time.Time, id string, known store.BetaKeys, noNext string) *K
 	case dated && left > betaKeyWarnDays:
 		return nil
 	case dated && left >= 0:
-		n.level, n.Title = "soon", "MakeMKV's beta key runs out "+inDays(left)
-		n.Detail = fmt.Sprintf("Its last day is %s.", longDay(known.Until[id]))
+		n.level, n.Title = "soon", "MakeMKV beta key expires "+inDays(left)
+		n.Detail = fmt.Sprintf("Valid until %s.", longDay(known.Until[id]))
 	case dated:
-		n.level, n.Title = "expired", "MakeMKV's beta key has run out"
-		n.Detail = fmt.Sprintf("Its last day was %s, so MakeMKV may refuse discs until it has a new one.", longDay(known.Until[id]))
+		n.level, n.Title = "expired", "MakeMKV beta key expired"
+		n.Detail = fmt.Sprintf("Expired after %s. Ripping may fail until it is replaced.", longDay(known.Until[id]))
 	case known.Old[id]:
-		n.level, n.Title = "outdated", "MakeMKV's beta key is an old one"
-		n.Detail = "It may have run out already."
+		n.level, n.Title = "outdated", "MakeMKV beta key outdated"
+		n.Detail = "It may have expired."
 	default:
 		return nil
 	}
@@ -160,9 +160,9 @@ func keyNotice(now time.Time, id string, known store.BetaKeys, noNext string) *K
 	case !n.Newer:
 		n.Detail += noNext
 	case nextDated:
-		n.Detail += fmt.Sprintf(" The MakeMKV forum has a new one, valid until %s.", longDay(known.Until[known.Latest]))
+		n.Detail += fmt.Sprintf(" New key available, valid until %s.", longDay(known.Until[known.Latest]))
 	default:
-		n.Detail += " The MakeMKV forum has a new one."
+		n.Detail += " New key available."
 	}
 	if n.Newer {
 		n.level += "+new"
@@ -302,7 +302,7 @@ func (m *Manager) announceBetaKey() {
 	}
 	detail := n.Detail
 	if n.InSettings {
-		detail += " Enter it in Media Ripper's settings, under MakeMKV."
+		detail += " Enter it in Settings, MakeMKV."
 	}
 	if m.rt.Load().notifier.Deliver(context.Background(), notify.Event{Type: "makemkv_key", Title: n.Title, Summary: detail, URL: n.URL}) {
 		known.Told[n.id] = n.level
@@ -321,12 +321,12 @@ func (m *Manager) betaKeyState() (detail string, warn bool) {
 	if n := m.BetaKey(); n != nil {
 		detail, warn = n.Title+". "+n.Detail, true
 	} else if day != "" {
-		detail = "It is a beta key, valid until " + longDay(day) + "."
+		detail = "Beta key, valid until " + longDay(day) + "."
 	} else if tried && forumErr == nil {
-		detail, warn = "It is a beta key, and the MakeMKV forum does not say how long it works.", true
+		detail, warn = "Beta key, expiry date unknown.", true
 	}
 	if forumErr != nil {
-		return strings.TrimSpace(detail + " Looking up beta keys on the MakeMKV forum failed: " + forumErr.Error()), true
+		return strings.TrimSpace(detail + " MakeMKV forum lookup failed: " + forumErr.Error()), true
 	}
 	return detail, warn
 }

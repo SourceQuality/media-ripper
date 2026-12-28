@@ -525,7 +525,7 @@ func (m *Manager) LibraryTitles(ctx context.Context, kind, q string) ([]LibraryT
 	switch kind {
 	case "movie":
 		if c.rt.radarr == nil {
-			return nil, errors.New("Radarr is not set up")
+			return nil, errors.New("Radarr is not configured")
 		} else if c.moviesErr != nil {
 			return nil, c.moviesErr
 		}
@@ -534,7 +534,7 @@ func (m *Manager) LibraryTitles(ctx context.Context, kind, q string) ([]LibraryT
 		}
 	case "tv":
 		if c.rt.sonarr == nil {
-			return nil, errors.New("Sonarr is not set up")
+			return nil, errors.New("Sonarr is not configured")
 		} else if c.seriesErr != nil {
 			return nil, c.seriesErr
 		}
@@ -551,14 +551,14 @@ func (m *Manager) LibraryTitles(ctx context.Context, kind, q string) ([]LibraryT
 // Ripper's own records; the list is not touched. A nil pick forgets it.
 func (m *Manager) PickTitle(key string, pick *store.SheetPick) error {
 	if strings.TrimSpace(key) == "" {
-		return errors.New("say which row")
+		return errors.New("row is required")
 	}
 	if pick != nil {
 		if pick.Kind != "movie" && pick.Kind != "tv" {
 			return errors.New("kind must be movie or tv")
 		}
 		if pick.ID < 0 || (pick.ID > 0 && pick.Title == "") {
-			return errors.New("say which title")
+			return errors.New("title is required")
 		}
 		pick.PickedAt = time.Now()
 	}
@@ -578,7 +578,7 @@ type SheetTest struct {
 func (m *Manager) TestSheet(ctx context.Context, link, tab string) (SheetTest, error) {
 	s := config.Sheet{URL: cmp.Or(strings.TrimSpace(link), m.Config().Sheet.URL), Tab: tab}
 	if s.URL == "" {
-		return SheetTest{}, errors.New("paste the link first")
+		return SheetTest{}, errors.New("enter a link")
 	}
 	list, err := m.sheetReader(s).Read(ctx)
 	if err != nil {
@@ -596,11 +596,11 @@ func (m *Manager) TestSheet(ctx context.Context, link, tab string) (SheetTest, e
 func (m *Manager) checkSheet(ctx context.Context, cfg *config.Config) SetupItem {
 	const name = "Google Sheet"
 	if cfg.Sheet.URL == "" {
-		return SetupItem{name, "off", "not set up"}
+		return SetupItem{name, "off", "not configured"}
 	}
 	t, err := m.TestSheet(ctx, "", cfg.Sheet.Tab)
 	if err != nil {
 		return SetupItem{name, "bad", err.Error()}
 	}
-	return SetupItem{name, "ok", fmt.Sprintf("%d discs in the tab %s; it can only be read", t.Rows, t.Tab)}
+	return SetupItem{name, "ok", fmt.Sprintf("%d discs in tab %s, read-only", t.Rows, t.Tab)}
 }

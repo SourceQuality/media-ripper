@@ -56,7 +56,7 @@ func TestPreviewsWhileCheckingTitles(t *testing.T) {
 	}
 	file := j.Outputs[0].Path
 	for range 2 {
-		img, err := e.m.Thumbnail(ctx, j.ID, j.Outputs[0].TitleID)
+		img, err := e.m.Thumbnail(ctx, j.ID, j.Outputs[0].TitleID, 0)
 		if err != nil || string(img) != "JPEGDATA" {
 			t.Fatalf("still %q %v", img, err)
 		}
@@ -73,18 +73,28 @@ func TestPreviewsWhileCheckingTitles(t *testing.T) {
 		t.Fatalf("calls: %q", c)
 	}
 	// The titles that were left out have no file.
-	if _, err := e.m.Thumbnail(ctx, j.ID, 3); err == nil {
+	if _, err := e.m.Thumbnail(ctx, j.ID, 3, 0); err == nil {
 		t.Fatal("a still of a title that was not ripped")
 	}
-	if _, err := e.m.Thumbnail(ctx, "20000101-000000-000", 1); err == nil {
+	if _, err := e.m.Thumbnail(ctx, "20000101-000000-000", 1, 0); err == nil {
 		t.Fatal("a still of an unknown disc")
+	}
+	// The other stills are taken elsewhere in the title.
+	if img, err := e.m.Thumbnail(ctx, j.ID, j.Outputs[0].TitleID, 3); err != nil || string(img) != "JPEGDATA" {
+		t.Fatalf("another still %q %v", img, err)
+	}
+	if c := callsIn(log); len(c) != 3 || strings.Contains(c[2], "-ss 443 ") {
+		t.Fatalf("calls: %q", c)
+	}
+	if _, err := e.m.Thumbnail(ctx, j.ID, j.Outputs[0].TitleID, 99); err == nil {
+		t.Fatal("a still from nowhere")
 	}
 
 	// Importing ends a preview that has the file open, then moves the file.
 	t.Setenv("FAKE_FFMPEG_SLOW", "30")
 	playing := make(chan error, 1)
 	go func() { playing <- e.m.Preview(ctx, j.ID, j.Outputs[0].TitleID, 0, &bytes.Buffer{}) }()
-	for len(callsIn(log)) < 3 {
+	for len(callsIn(log)) < 4 {
 		time.Sleep(5 * time.Millisecond)
 	}
 	start := time.Now()
@@ -100,7 +110,7 @@ func TestPreviewsWhileCheckingTitles(t *testing.T) {
 	if _, err := os.Stat(e.m.previewDir(j.ID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stills kept after the import: %v", err)
 	}
-	if err := e.m.Preview(ctx, j.ID, j.Outputs[0].TitleID, 0, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "imported") {
+	if err := e.m.Preview(ctx, j.ID, j.Outputs[0].TitleID, 0, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "moved to the library") {
 		t.Fatalf("preview of a file that is gone: %v", err)
 	}
 	if len(e.m.fileReads) != 0 {
@@ -125,7 +135,7 @@ func TestPreviewOfADeliveredFile(t *testing.T) {
 	if c := callsIn(log); !strings.Contains(c[len(c)-1], "-skip_frame nokey -ss 0 -i file:"+j.Outputs[0].Path) {
 		t.Fatalf("calls: %q", c)
 	}
-	if _, err := e.m.Thumbnail(ctx, j.ID, 0); err != nil {
+	if _, err := e.m.Thumbnail(ctx, j.ID, 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(e.m.previewDir(j.ID)); !errors.Is(err, os.ErrNotExist) {
@@ -158,7 +168,7 @@ func TestOnlySoManyPreviewsAtOnce(t *testing.T) {
 	}
 	third := make(chan error, 1)
 	go func() { third <- e.m.Preview(ctx, j.ID, 0, 0, &bytes.Buffer{}) }()
-	if err := <-third; err == nil || !strings.Contains(err.Error(), "playing already") {
+	if err := <-third; err == nil || !strings.Contains(err.Error(), "previews reached") {
 		t.Fatalf("one too many: %v", err)
 	}
 	stop() // the pages are closed
@@ -176,10 +186,10 @@ func TestStillsLeftByARestartAreRemoved(t *testing.T) {
 	if err := e.st.SaveReview("held", Job{ID: "held"}); err != nil {
 		t.Fatal(err)
 	}
-	e.m.keepStill("held", 1, []byte("x"))
-	e.m.keepStill("gone", 1, []byte("x"))
+	e.m.keepStill("held", 1, 0, []byte("x"))
+	e.m.keepStill("gone", 1, 0, []byte("x"))
 	e.m.cleanStills()
-	if _, err := os.Stat(e.m.thumbFile("held", 1)); err != nil {
+	if _, err := os.Stat(e.m.thumbFile("held", 1, 0)); err != nil {
 		t.Error(err)
 	}
 	if _, err := os.Stat(e.m.previewDir("gone")); err == nil {
@@ -247,7 +257,7 @@ func TestRealPreviewsOfFiles(t *testing.T) {
 			if err := e.st.SaveReview("held", Job{ID: "held", Outputs: []Output{{Path: path, TitleID: 1, Duration: 6 * time.Second}}, Titles: []TitleSummary{{ID: 1, Video: size}}}); err != nil {
 				t.Fatal(err)
 			}
-			img, err := e.m.Thumbnail(context.Background(), "held", 1)
+			img, err := e.m.Thumbnail(context.Background(), "held", 1, 0)
 			if err != nil {
 				t.Fatal(err)
 			}

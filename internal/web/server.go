@@ -168,21 +168,24 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	for _, j := range s.Manager.Reviews() {
 		reviews = append(reviews, j.ID)
 	}
+	cfg := s.Manager.Config()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":     s.Version,
-		"started":     snap.Started,
-		"now":         time.Now(),
-		"drives":      snap.Drives,
-		"recent":      snap.Recent,
-		"reviews":     reviews,
-		"film_sets":   s.Manager.FilmSets(),
-		"previews":    s.Manager.PreviewsAvailable() == nil,
-		"pictures":    s.Manager.PicturesAvailable() == nil,
-		"mode":        s.Manager.Config().Mode,
-		"finishing":   snap.Finishing,
-		"storage":     snap.Storage,
-		"makemkv_key": s.Manager.BetaKey(),
-		"update":      s.Updates.Status(),
+		// Whether the tray opens as soon as the disc is read.
+		"ejects_after_rip": cfg.Eject.AfterRip && cfg.Eject.OnSuccess,
+		"version":          s.Version,
+		"started":          snap.Started,
+		"now":              time.Now(),
+		"drives":           snap.Drives,
+		"recent":           snap.Recent,
+		"reviews":          reviews,
+		"film_sets":        s.Manager.FilmSets(),
+		"previews":         s.Manager.PreviewsAvailable() == nil,
+		"pictures":         s.Manager.PicturesAvailable() == nil,
+		"mode":             cfg.Mode,
+		"finishing":        snap.Finishing,
+		"storage":          snap.Storage,
+		"makemkv_key":      s.Manager.BetaKey(),
+		"update":           s.Updates.Status(),
 	})
 }
 
@@ -421,7 +424,7 @@ func (s *Server) setNextEpisode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Series == "" || in.Season < 0 || in.Next < 1 {
-		writeErr(w, http.StatusBadRequest, errors.New("series, season and an episode number from 1 are needed"))
+		writeErr(w, http.StatusBadRequest, errors.New("series, season and episode are required"))
 		return
 	}
 	disc := 0
@@ -629,6 +632,18 @@ func (s *Server) lookup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "q required"})
 		return
 	}
+	if r.URL.Query().Get("kind") == "all" {
+		res, why, err := s.Manager.LookupAll(r.Context(), q)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		if res == nil {
+			res = []pipeline.LookupResult{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"results": res, "missing": why})
+		return
+	}
 	res, err := s.Manager.Lookup(r.Context(), metadata.Kind(r.URL.Query().Get("kind")), q)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
@@ -731,14 +746,15 @@ func titleID(r *http.Request) (int, bool) {
 }
 
 // titleThumb is a still from a title: of the disc while it is being
-// labelled, of the ripped file afterwards.
+// labelled, of the ripped file afterwards. ?place= picks one of several.
 func (s *Server) titleThumb(w http.ResponseWriter, r *http.Request) {
 	t, ok := titleID(r)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, errors.New("bad title"))
+		writeErr(w, http.StatusBadRequest, errors.New("invalid title"))
 		return
 	}
-	b, err := s.Manager.Thumbnail(r.Context(), r.PathValue("id"), t)
+	place, _ := strconv.Atoi(r.URL.Query().Get("place"))
+	b, err := s.Manager.Thumbnail(r.Context(), r.PathValue("id"), t, place)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err)
 		return
@@ -812,7 +828,7 @@ func (s *Server) episodePicture(w http.ResponseWriter, r *http.Request) {
 func (s *Server) titlePreview(w http.ResponseWriter, r *http.Request) {
 	t, ok := titleID(r)
 	if !ok {
-		writeErr(w, http.StatusBadRequest, errors.New("bad title"))
+		writeErr(w, http.StatusBadRequest, errors.New("invalid title"))
 		return
 	}
 	start, _ := strconv.Atoi(r.URL.Query().Get("start"))
@@ -877,7 +893,7 @@ func (s *Server) discFolderZip(w http.ResponseWriter, r *http.Request) {
 	st, err := s.Manager.DiscFolderStatus(id)
 	if err != nil || !st.Kept {
 		if err == nil {
-			err = errors.New("the disc's folder was not kept; read it from the disc first")
+			err = errors.New("no disc folder saved, read the disc first")
 		}
 		writeErr(w, http.StatusNotFound, err)
 		return

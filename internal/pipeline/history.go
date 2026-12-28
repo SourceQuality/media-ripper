@@ -65,7 +65,7 @@ func (m *Manager) DiscFiles(id string) (store.DiscInventory, error) {
 	}
 	inv, err := m.deps.Store.Inventory(id)
 	if err != nil || len(inv.Files) == 0 {
-		return store.DiscInventory{}, errors.New("no file inventory was read from this disc (it is read at the start of a rip; needs v0.6.0 or later)")
+		return store.DiscInventory{}, errors.New("no file list saved for this disc")
 	}
 	return inv, nil
 }
@@ -75,7 +75,7 @@ func (m *Manager) DiscFiles(id string) (store.DiscInventory, error) {
 func (m *Manager) DiscManifest(id, version string) (*odm.Manifest, error) {
 	j, ok := m.Record(id)
 	if !ok {
-		return nil, errors.New("no such job")
+		return nil, errors.New("disc not found")
 	}
 	inv, err := m.DiscFiles(id)
 	if err != nil {
@@ -118,7 +118,7 @@ func (m *Manager) DiscManifest(id, version string) (*odm.Manifest, error) {
 func (m *Manager) ContributionText(id string) (string, error) {
 	j, ok := m.Record(id)
 	if !ok {
-		return "", errors.New("no such job")
+		return "", errors.New("disc not found")
 	}
 	var b strings.Builder
 	name := j.Label
@@ -128,7 +128,7 @@ func (m *Manager) ContributionText(id string) (string, error) {
 			name += fmt.Sprintf(" (%d)", j.Identity.Year)
 		}
 	}
-	fmt.Fprintf(&b, "%s — disc label %s\n", name, j.Label)
+	fmt.Fprintf(&b, "%s, disc label %s\n", name, j.Label)
 	if j.ContentHash != "" {
 		fmt.Fprintf(&b, "Content hash: %s\n", j.ContentHash)
 	}
@@ -164,7 +164,7 @@ func (m *Manager) ContributionText(id string) (string, error) {
 		case LabelTrailer:
 			picks[l.TitleID] = "Trailer: " + l.Name
 		case LabelSkip:
-			picks[l.TitleID] = "nothing worth keeping"
+			picks[l.TitleID] = "skipped"
 		}
 	}
 	for _, t := range j.Titles {

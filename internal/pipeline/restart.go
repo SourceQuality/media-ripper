@@ -57,7 +57,7 @@ func (m *Manager) pauseForRestart(ctx context.Context, d drive.Drive, job *Job) 
 		snap.Stage = StageRipping // the title in progress starts over
 	}
 	ev.Items, ev.Summary = progressLines(snap)
-	ev.Summary = "⏸ Paused: media-ripper is restarting. It carries on by itself; ripped titles are kept, the one in progress starts over."
+	ev.Summary = "⏸ Media Ripper is restarting. The rip resumes automatically."
 	job.rt.notifier.Send(context.WithoutCancel(ctx), ev)
 	_ = d.Lock(false)
 }
@@ -152,7 +152,7 @@ func (m *Manager) finishOffline(ctx context.Context, snap Job, dir string) {
 		return // not ours to carry on
 	}
 	if m.needsOCR(job) {
-		job.logf("needs the disc for title-card recognition; insert it again to finish")
+		job.logf("title card OCR needs the disc, reinsert it")
 		return
 	}
 	m.setFinishing(job, true)
@@ -213,7 +213,7 @@ func (m *Manager) completeOffline(ctx context.Context, job *Job, rs *resume, sna
 		}
 	}
 	if len(missing) > 0 {
-		m.fail(job, fmt.Errorf("%s not ripped before the restart; insert the disc again and rip it", strings.Join(missing, ", ")))
+		m.fail(job, fmt.Errorf("%s not ripped before the restart, reinsert the disc", strings.Join(missing, ", ")))
 		return
 	}
 	if !m.applyTitleChange(job) {

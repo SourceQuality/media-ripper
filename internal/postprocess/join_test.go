@@ -45,7 +45,7 @@ func TestPlanJoinPairsTracks(t *testing.T) {
 		t.Fatalf("args\n got %s\nwant %s", args, want)
 	}
 	notes := strings.Join(p.notes, "; ")
-	for _, n := range []string{"ger audio of disc 2 has no match", "fre subtitles ends with disc 1", "fre subtitles of disc 3 has no match"} {
+	for _, n := range []string{"ger audio of disc 2 dropped", "fre subtitles ends with disc 1", "fre subtitles of disc 3 dropped"} {
 		if !strings.Contains(notes, n) {
 			t.Errorf("notes lack %q: %s", n, notes)
 		}
@@ -54,7 +54,7 @@ func TestPlanJoinPairsTracks(t *testing.T) {
 
 func TestPlanJoinRefusesDifferentFormats(t *testing.T) {
 	d1 := tracks(t, joinDisc1)
-	for name, change := range map[string][2]string{"picture": {"1920x1080", "720x480"}, "sound": {`"audio_channels":`, `"audio_channels":1`}} {
+	for name, change := range map[string][2]string{"video": {"1920x1080", "720x480"}, "audio": {`"audio_channels":`, `"audio_channels":1`}} {
 		other := tracks(t, strings.ReplaceAll(joinDisc1, change[0], change[1]))
 		if _, err := planJoin([][]joinTrack{d1, other}); err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("%s: err = %v", name, err)

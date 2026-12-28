@@ -72,7 +72,7 @@ func (m *Manager) checkStorage(ctx context.Context) {
 	st.mu.Lock()
 	if st.inFlight {
 		st.mu.Unlock()
-		m.setStorage(StorageStatus{Path: path, State: "unreachable", Error: fmt.Sprintf("no answer for over %s", storageInterval), CheckedAt: time.Now()})
+		m.setStorage(StorageStatus{Path: path, State: "unreachable", Error: fmt.Sprintf("no response for %s", storageInterval), CheckedAt: time.Now()})
 		return
 	}
 	st.inFlight = true
@@ -90,7 +90,7 @@ func (m *Manager) checkStorage(ctx context.Context) {
 	case res := <-done:
 		m.setStorage(res)
 	case <-time.After(storageTimeout):
-		m.setStorage(StorageStatus{Path: path, State: "unreachable", Error: fmt.Sprintf("no answer within %s", storageTimeout), CheckedAt: time.Now()})
+		m.setStorage(StorageStatus{Path: path, State: "unreachable", Error: fmt.Sprintf("no response within %s", storageTimeout), CheckedAt: time.Now()})
 	case <-ctx.Done():
 	}
 }

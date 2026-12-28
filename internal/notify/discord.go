@@ -251,14 +251,14 @@ func discordEmbed(ev Event) map[string]any {
 		e["description"] = desc
 		field(itemsHeading(ev.Items), strings.Join(ev.Items, "\n"), false)
 	case "ready":
-		e["title"], e["color"] = "Ready for the next disc", colorGreen
-		e["description"] = fmt.Sprintf("**%s** is ripped and the tray is open. Copying and import carry on in the background.", name)
+		e["title"], e["color"] = "Insert next disc", colorGreen
+		e["description"] = fmt.Sprintf("**%s** ripped. Copying to library.", name)
 		if ev.Summary != "" {
 			e["description"] = ev.Summary
 		}
 	case "label":
-		e["title"], e["color"] = "✋ Label the titles: "+name, colorAmber
-		e["description"] = strings.TrimSpace(ev.Match + "\nThe disc waits in the drive: open media-ripper to label its titles (with previews), then rip it, keep it for TheDiscDB, or eject it.")
+		e["title"], e["color"] = "🏷️ Labels needed: "+name, colorAmber
+		e["description"] = strings.TrimSpace(ev.Match + "\nLabel the titles in Media Ripper to start ripping.")
 		field(itemsHeading(ev.Items), strings.Join(ev.Items, "\n"), false)
 	case "interrupted":
 		e["title"], e["color"] = "Paused: "+name, colorGrey
@@ -270,18 +270,18 @@ func discordEmbed(ev Event) map[string]any {
 		if len(ev.Warnings) > 0 {
 			e["title"], e["color"] = "⚠️ Done with warnings: "+name, colorAmber
 		}
-		e["description"] = strings.TrimSpace(ev.Match + fmt.Sprintf("\n**%d file(s) delivered in %s.**", len(ev.Outputs), ev.Elapsed))
+		e["description"] = strings.TrimSpace(ev.Match + fmt.Sprintf("\n**%d file(s) copied in %s**", len(ev.Outputs), ev.Elapsed))
 		if len(ev.Outputs) == 0 && ev.Summary != "" { // kept for TheDiscDB only
 			e["description"] = strings.TrimSpace(ev.Match + "\n**" + ev.Summary + "**")
 		}
 		field(itemsHeading(ev.Items), strings.Join(ev.Items, "\n"), false)
 		field("Warnings", strings.Join(ev.Warnings, "\n"), false)
 	case "review":
-		e["title"], e["color"] = "Waiting for review: "+name, colorAmber
-		e["description"] = ev.Match + "\nThe files are in staging. Approve or correct the titles in the web UI's Review section; nothing is imported until then."
+		e["title"], e["color"] = "Review needed: "+name, colorAmber
+		e["description"] = ev.Match + "\nNot imported yet. Review in Media Ripper."
 		field(itemsHeading(ev.Items), strings.Join(ev.Items, "\n"), false)
 	case "part":
-		e["title"], e["color"] = "💿 Waiting for the next disc: "+name, colorBlue
+		e["title"], e["color"] = "💿 Next disc needed: "+name, colorBlue
 		e["description"] = strings.TrimSpace(ev.Match + "\n**" + ev.Summary + "**")
 		field(itemsHeading(ev.Items), strings.Join(ev.Items, "\n"), false)
 		field("Warnings", strings.Join(ev.Warnings, "\n"), false)
@@ -296,22 +296,22 @@ func discordEmbed(ev Event) map[string]any {
 		e["title"], e["color"] = "Drive not responding", colorRed
 		e["description"] = strings.TrimSpace(ev.DriveName + "\n" + ev.Summary)
 	case "drive_back":
-		e["title"], e["color"] = "Drive is back", colorGreen
+		e["title"], e["color"] = "Drive reconnected", colorGreen
 		e["description"] = strings.TrimSpace(ev.DriveName + "\n" + ev.Summary)
 	case "expiring":
-		e["title"], e["color"] = "⚠️ Kept rip expiring: "+name, colorAmber
+		e["title"], e["color"] = "⚠️ Unfinished rip expiring: "+name, colorAmber
 		e["description"] = ev.Summary
 	case "storage":
 		if ev.Match == "recovered" {
-			e["title"], e["color"] = "Library storage is back", colorGreen
-			e["description"] = fmt.Sprintf("`%s` answers again; delivery carries on.", ev.Title)
+			e["title"], e["color"] = "Library online", colorGreen
+			e["description"] = fmt.Sprintf("`%s` is available again. Copying resumed.", ev.Title)
 		} else {
-			e["title"], e["color"] = "Library storage is "+ev.Match, colorRed
-			e["description"] = fmt.Sprintf("`%s`: %s. Ripping continues; delivery waits for the share.", ev.Title, ev.Error)
+			e["title"], e["color"] = "Library "+ev.Match, colorRed
+			e["description"] = fmt.Sprintf("`%s`: %s. Copying paused.", ev.Title, ev.Error)
 		}
 	case "makemkv_key":
 		e["title"], e["color"] = "🔑 "+name, colorAmber
-		e["description"] = ev.Summary + "\n[Open the MakeMKV forum post](" + ev.URL + ")"
+		e["description"] = ev.Summary + "\n[MakeMKV forum](" + ev.URL + ")"
 	case "updated", "update_failed":
 		e["title"], e["color"] = ev.Title, colorGreen
 		if ev.Type == "update_failed" {
@@ -322,8 +322,8 @@ func discordEmbed(ev Event) map[string]any {
 			e["description"] = strings.TrimSpace(ev.Summary + "\n[Release notes](" + ev.URL + ")")
 		}
 	case "test":
-		e["title"], e["color"] = "media-ripper is connected", colorBlue
-		e["description"] = "Notifications for this ripper will be posted here."
+		e["title"], e["color"] = "Media Ripper connected", colorBlue
+		e["description"] = "Test notification"
 	default:
 		e["title"], e["color"] = name, colorGrey
 	}
@@ -369,12 +369,12 @@ func components(ev Event) []any {
 	// from that app's search.
 	title := func() {
 		if ev.TitleFixable && ev.JobID != "" {
-			row = append(row, button(2, "It's a movie", "mr:title:movie:"+ev.JobID), button(2, "It's a TV show", "mr:title:tv:"+ev.JobID))
+			row = append(row, button(2, "Set as movie", "mr:title:movie:"+ev.JobID), button(2, "Set as TV show", "mr:title:tv:"+ev.JobID))
 		}
 	}
 	switch {
 	case ev.Type == "review" && ev.JobID != "":
-		row = []any{button(3, "Approve & import", "mr:approve:"+ev.JobID), button(4, "Discard", "mr:discard:"+ev.JobID)}
+		row = []any{button(3, "Import", "mr:approve:"+ev.JobID), button(4, "Discard", "mr:discard:"+ev.JobID)}
 		title()
 	case ev.Type == "done" && ev.JobID != "":
 		if ev.ImportFailed {
@@ -388,11 +388,11 @@ func components(ev Event) []any {
 		title()
 	case ev.Type == "failed" && ev.Drive != "":
 		if ev.RetryDelivery && ev.JobID != "" {
-			row = append(row, button(1, "Retry delivery", "mr:redeliver:"+ev.JobID))
+			row = append(row, button(1, "Retry copy", "mr:redeliver:"+ev.JobID))
 		}
 		row = append(row, button(2, "Eject", "mr:eject:"+strings.TrimPrefix(ev.Drive, "/dev/")))
 	case ev.Type == "expiring" && ev.RetryDelivery && ev.JobID != "":
-		row = []any{button(1, "Retry delivery", "mr:redeliver:"+ev.JobID)}
+		row = []any{button(1, "Retry copy", "mr:redeliver:"+ev.JobID)}
 	}
 	if row == nil {
 		return nil

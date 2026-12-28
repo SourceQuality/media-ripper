@@ -58,10 +58,10 @@ func checkSpace(workDir, library string, sel *selector.Selection, rs *resume, ba
 		return "", nil // cannot tell; the rip itself will fail loudly if full
 	}
 	if wsFree < largest {
-		return "", fmt.Errorf("workspace %s has %s free; the largest title needs %s", workDir, gb(wsFree), gb(largest))
+		return "", fmt.Errorf("working folder %s has %s free, largest title needs %s", workDir, gb(wsFree), gb(largest))
 	}
 	if wsFree < toRip {
-		warning = fmt.Sprintf("workspace has %s free for %s of titles; relying on delivery freeing space while ripping", gb(wsFree), gb(toRip))
+		warning = fmt.Sprintf("working folder has %s free for %s of titles", gb(wsFree), gb(toRip))
 	}
 	libFree, libDev, err := diskSpace(library)
 	if err != nil || (libDev == wsDev && backupBytes == 0) {
@@ -69,7 +69,7 @@ func checkSpace(workDir, library string, sel *selector.Selection, rs *resume, ba
 		return warning, nil
 	}
 	if libFree < toDeliver {
-		return "", fmt.Errorf("library %s has %s free; this disc needs %s", library, gb(libFree), gb(toDeliver))
+		return "", fmt.Errorf("library %s has %s free, disc needs %s", library, gb(libFree), gb(toDeliver))
 	}
 	return warning, nil
 }

@@ -194,7 +194,7 @@ func TestTVDropsLowBitrateExtra(t *testing.T) {
 	}
 	found := false
 	for _, s := range sel.Skipped {
-		if s.TitleID == 1 && strings.Contains(s.Reason, "bitrate") {
+		if s.TitleID == 1 && strings.Contains(s.Reason, "Mbps") {
 			found = true
 		}
 	}

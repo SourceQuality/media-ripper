@@ -92,7 +92,7 @@ func (m *Manager) PicturesAvailable() error {
 		case err != nil:
 			ffmpegErr = fmt.Errorf("ffmpeg not found: %w", err)
 		case !bytes.Contains(out, []byte("bluray")):
-			previewErr = errors.New("this ffmpeg was built without Blu-ray (libbluray) support")
+			previewErr = errors.New("ffmpeg has no Blu-ray (libbluray) support")
 		}
 	})
 	return ffmpegErr
@@ -119,7 +119,7 @@ func (m *Manager) labelling(id string) bool {
 func (m *Manager) previewTitle(id string, titleID int) (*Job, TitleSummary, int, error) {
 	job := m.recentJob(id)
 	if job == nil || job.Snapshot().Stage != StageLabelling {
-		return nil, TitleSummary{}, 0, errors.New("previews are made while a disc waits to be labelled")
+		return nil, TitleSummary{}, 0, errors.New("previews are only available while labeling")
 	}
 	for _, t := range job.Snapshot().Titles {
 		if t.ID != titleID {
@@ -127,26 +127,43 @@ func (m *Manager) previewTitle(id string, titleID int) (*Job, TitleSummary, int,
 		}
 		pl, ok := playlistOf(t.Source)
 		if !ok {
-			return nil, TitleSummary{}, 0, errors.New("this title is a lone clip, outside any playlist: no preview")
+			return nil, TitleSummary{}, 0, errors.New("no preview for clips outside a playlist")
 		}
 		return job, t, pl, nil
 	}
-	return nil, TitleSummary{}, 0, errors.New("no such title")
+	return nil, TitleSummary{}, 0, errors.New("title not found")
 }
 
-func (m *Manager) thumbFile(id string, titleID int) string {
-	return filepath.Join(m.previewDir(id), strconv.Itoa(titleID)+".jpg")
+func (m *Manager) thumbFile(id string, titleID, place int) string {
+	name := strconv.Itoa(titleID)
+	if place > 0 {
+		name += "-" + strconv.Itoa(place)
+	}
+	return filepath.Join(m.previewDir(id), name+".jpg")
 }
 
-// Thumbnail is a still from a title, a third of the way in: from the disc
-// while it waits to be labelled, from the ripped file afterwards. It is
-// made once and kept until the job, or its review, ends.
-func (m *Manager) Thumbnail(ctx context.Context, id string, titleID int) ([]byte, error) {
-	if b, err := os.ReadFile(m.thumbFile(id, titleID)); err == nil {
+// stillPlaces is where the stills of a ripped title are taken, as shares of
+// its length: the title card, two from the middle, and the credits. The page
+// shows the same times (PLACES in pictures.js). Place 0 is a third of the
+// way in, the one still a disc in the drive gives.
+var stillPlaces = []float64{1. / 3, .04, .25, .5, .985}
+
+// Thumbnail is a still from a title, at one of stillPlaces: from the disc
+// while it waits to be labelled (place 0 only: every seek costs the drive
+// seconds), from the ripped file afterwards. It is made once and kept until
+// the job, or its review, ends.
+func (m *Manager) Thumbnail(ctx context.Context, id string, titleID, place int) ([]byte, error) {
+	if place < 0 || place >= len(stillPlaces) {
+		return nil, errors.New("picture not found")
+	}
+	if b, err := os.ReadFile(m.thumbFile(id, titleID, place)); err == nil {
 		return b, nil
 	}
 	if !m.labelling(id) {
-		return m.fileThumbnail(ctx, id, titleID)
+		return m.fileThumbnail(ctx, id, titleID, place)
+	}
+	if place > 0 {
+		return nil, errors.New("only one picture per title while in the drive")
 	}
 	if err := m.PreviewsAvailable(); err != nil {
 		return nil, err
@@ -159,11 +176,11 @@ func (m *Manager) Thumbnail(ctx context.Context, id string, titleID int) ([]byte
 	defer done()
 	m.discRead.Lock()
 	defer m.discRead.Unlock()
-	if b, err := os.ReadFile(m.thumbFile(id, titleID)); err == nil {
+	if b, err := os.ReadFile(m.thumbFile(id, titleID, 0)); err == nil {
 		return b, nil // made while this waited
 	}
 	if job.Snapshot().Stage != StageLabelling {
-		return nil, errors.New("the disc is no longer waiting to be labelled")
+		return nil, errors.New("disc is no longer waiting for labels")
 	}
 	at := max(t.Duration/3, time.Second)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -173,13 +190,13 @@ func (m *Manager) Thumbnail(ctx context.Context, id string, titleID int) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	m.keepStill(id, titleID, out)
+	m.keepStill(id, titleID, 0, out)
 	return out, nil
 }
 
 // keepStill saves a still for the next time it is asked for.
-func (m *Manager) keepStill(id string, titleID int, jpg []byte) {
-	p := m.thumbFile(id, titleID)
+func (m *Manager) keepStill(id string, titleID, place int, jpg []byte) {
+	p := m.thumbFile(id, titleID, place)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err == nil {
 		_ = atomicWriteFile(p, jpg)
 	}
@@ -275,7 +292,7 @@ func (m *Manager) makeThumbnails(ctx context.Context, job *Job) {
 		if _, ok := playlistOf(t.Source); !ok {
 			continue
 		}
-		if _, err := m.Thumbnail(ctx, job.ID, t.ID); err != nil && ctx.Err() == nil {
+		if _, err := m.Thumbnail(ctx, job.ID, t.ID, 0); err != nil && ctx.Err() == nil {
 			job.logf("preview of title %d: %v", t.ID, err)
 		}
 	}
@@ -336,7 +353,7 @@ func (m *Manager) Preview(ctx context.Context, id string, titleID int, start tim
 	m.discRead.Lock()
 	defer m.discRead.Unlock()
 	if job.Snapshot().Stage != StageLabelling {
-		return errors.New("the disc is no longer waiting to be labelled")
+		return errors.New("disc is no longer waiting for labels")
 	}
 	return stream(ctx, m.discReader(ctx, streamArgs(is4K(t),
 		"-playlist", strconv.Itoa(pl), "-ss", seconds(start), "-i", "bluray:"+job.Drive)...), nil, w)

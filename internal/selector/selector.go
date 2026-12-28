@@ -184,7 +184,7 @@ func selectMovie(disc *makemkv.Disc, id *metadata.Identity, opts Options, sel *S
 		cands = append(cands, t)
 	}
 	if len(cands) == 0 {
-		sel.Notes = append(sel.Notes, "no title long enough to be the feature")
+		sel.Notes = append(sel.Notes, "no title long enough for a movie")
 		return
 	}
 	var pick *makemkv.Title
@@ -225,7 +225,7 @@ func selectMovie(disc *makemkv.Disc, id *metadata.Identity, opts Options, sel *S
 	}
 	for _, t := range cands {
 		if t != pick {
-			sel.Skipped = append(sel.Skipped, Skipped{TitleID: t.ID, Duration: t.Duration, Reason: "not the main feature"})
+			sel.Skipped = append(sel.Skipped, Skipped{TitleID: t.ID, Duration: t.Duration, Reason: "not the main movie"})
 		}
 	}
 	sel.Picks = append(sel.Picks, Pick{Title: pick, Reason: reason})
@@ -236,10 +236,10 @@ func selectTV(disc *makemkv.Disc, id *metadata.Identity, opts Options, sel *Sele
 	runtime := id.EpisodeRuntime
 	if runtime == 0 {
 		runtime = guessEpisodeRuntime(titles)
-		sel.Notes = append(sel.Notes, fmt.Sprintf("episode runtime unknown; guessed %s from disc", fmtDur(runtime)))
+		sel.Notes = append(sel.Notes, fmt.Sprintf("episode length unknown, using %s", fmtDur(runtime)))
 	}
 	if runtime == 0 {
-		sel.Notes = append(sel.Notes, "could not determine an episode length")
+		sel.Notes = append(sel.Notes, "episode length unknown")
 		return
 	}
 	lo := time.Duration(float64(runtime) * (1 - opts.TVEpisodeTolerance))
@@ -261,7 +261,7 @@ func selectTV(disc *makemkv.Disc, id *metadata.Identity, opts Options, sel *Sele
 			cands = append(cands, cand{t: t, double: true})
 			totalEp += t.Duration
 		default:
-			sel.Skipped = append(sel.Skipped, Skipped{TitleID: t.ID, Duration: t.Duration, Reason: fmt.Sprintf("outside episode window %s–%s", fmtDur(lo), fmtDur(hi))})
+			sel.Skipped = append(sel.Skipped, Skipped{TitleID: t.ID, Duration: t.Duration, Reason: fmt.Sprintf("not episode length (%s–%s)", fmtDur(lo), fmtDur(hi))})
 		}
 	}
 	// A "play all" title spans several episodes; drop anything whose segments
@@ -318,7 +318,7 @@ func selectTV(disc *makemkv.Disc, id *metadata.Identity, opts Options, sel *Sele
 	}
 	sel.NextEpisode = ep
 	if n := len(id.Episodes); n > 0 && ep-1 > n {
-		sel.Notes = append(sel.Notes, fmt.Sprintf("assigned episodes beyond the %d listed for season %d; check numbering", n, id.Season))
+		sel.Notes = append(sel.Notes, fmt.Sprintf("more episodes than the %d listed for season %d, check numbering", n, id.Season))
 	}
 }
 
@@ -370,7 +370,7 @@ func dropLowBitrate(cands []cand, sel *Selection) []cand {
 	for _, c := range cands {
 		if r := rate(c.t); r > 0 && r < median*lowBitrateRatio {
 			sel.Skipped = append(sel.Skipped, Skipped{TitleID: c.t.ID, Duration: c.t.Duration,
-				Reason: fmt.Sprintf("bitrate %.1f Mbps far below the episodes' %.1f Mbps; likely an extra", r/1e6, median/1e6)})
+				Reason: fmt.Sprintf("likely an extra (%.1f Mbps, episodes %.1f Mbps)", r/1e6, median/1e6)})
 			continue
 		}
 		out = append(out, c)
@@ -432,11 +432,11 @@ func selectUnidentified(disc *makemkv.Disc, opts Options, sel *Selection) {
 	titles := dedupe(disc.Titles, sel)
 	switch opts.UnidentifiedStrategy {
 	case "skip":
-		sel.Notes = append(sel.Notes, "disc not identified; skipped by configuration")
+		sel.Notes = append(sel.Notes, "not identified, skipped")
 		return
 	case "all":
 		for _, t := range titles {
-			sel.Picks = append(sel.Picks, Pick{Title: t, Reason: "unidentified: ripping every title"})
+			sel.Picks = append(sel.Picks, Pick{Title: t, Reason: "not identified, all titles"})
 		}
 		return
 	}
@@ -451,10 +451,10 @@ func selectUnidentified(disc *makemkv.Disc, opts Options, sel *Selection) {
 		rt := guessEpisodeRuntime(titles)
 		fake := &metadata.Identity{Kind: metadata.KindTV, EpisodeRuntime: rt, Season: 1}
 		selectTV(disc, fake, opts, sel)
-		sel.Notes = append(sel.Notes, "disc not identified; treated as a TV set")
+		sel.Notes = append(sel.Notes, "not identified, treated as TV")
 		return
 	}
-	sel.Picks = append(sel.Picks, Pick{Title: titles[0], Reason: "unidentified: longest title"})
+	sel.Picks = append(sel.Picks, Pick{Title: titles[0], Reason: "not identified, longest title"})
 	for _, t := range titles[1:] {
 		sel.Skipped = append(sel.Skipped, Skipped{TitleID: t.ID, Duration: t.Duration, Reason: "not the longest title"})
 	}

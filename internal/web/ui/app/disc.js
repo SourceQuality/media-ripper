@@ -1,111 +1,182 @@
 // One disc: what it is, what came of it, and everything a person can do
 // about it, from checking its titles to adding it to TheDiscDB.
-import { $, $$, esc, get, post, api, jobURL, discFor, heading, outcome, verified, verification, terminal, isMovie, isTV, picksOf, outputsOf, pickCode, pickName, importFailed, canRetitle, waitingPart, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, toast, ask, during } from './lib.js';
-import { identityHTML, readIdentity, wireIdentity, kindOf } from './identity.js';
-import { stageText } from './now.js';
-import { shotsHTML, wireShots, openPlayer } from './pictures.js';
+import { $, $$, esc, get, post, api, jobURL, heading, outcome, verification, terminal, isMovie, isTV, picksOf, outputsOf, pickCode, pickName, importFailed, canRetitle, waitingPart, shareOf, filmName, listWords, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, pad, toast, ask, during } from './lib.js';
+import { identityHTML, readIdentity, wireIdentity, runtimeOf, fits, nameOfIdentity } from './identity.js';
+import { stageText, nameOf, readyAt } from './now.js';
+import { clock } from './display.js';
+import { stillsHTML, officialHTML, wireOfficial, wirePlay, soFarHTML } from './pictures.js';
 
 // ---- checking a disc held before import ----
 
+const secs = ns => Math.round((ns || 0) / 1e9);
+const playButton = id => `<button type="button" data-play aria-expanded="false" aria-label="Play or close title ${id}">Play</button>`;
+
 const reviewForm = (j, pictures) => {
-  const tv = !isMovie(j), outs = outputsOf(j);
-  const film = j.identity?.runtime || 0, main = picksOf(j).filter(p => !p.extra);
+  const tv = !isMovie(j), outs = outputsOf(j), picks = picksOf(j);
+  const film = j.identity?.runtime || 0, main = picks.filter(p => !p.extra);
   const short = !tv && !j.part && film > 0 && main.length === 1 && main[0].title.duration < film * .8;
   const numbered = !tv && !j.part && !short && /(^|[ _.-])(disc|disk|dvd|bd|d)[ _.-]*0*[1-9]\d?($|[ _.-])/i.test(j.label || '');
-  return `<form class="panel" data-keep data-key="review-${esc(j.id)}" data-form="review">
-    <h2>Check the titles</h2>
-    <p>Media Ripper is not sure about this disc, so nothing has been imported. Correct what is wrong, then import it. It remembers your answer for this disc.</p>
-    ${short ? `<p class="note-box">This title runs ${esc(fmtDur(main[0].title.duration))}, but the movie is listed at ${esc(fmtDur(film))}. If the rest is on another disc, tick “This movie is split over several discs”.</p>` : ''}
-    ${numbered ? `<p class="note-box">The label (${esc(j.label)}) says this is one of several discs. Its length fits the listed movie, but a longer cut can be split into halves that long. If the movie goes on on another disc, tick “This movie is split over several discs”.</p>` : ''}
-    ${identityHTML(j, 'rev')}
-    <h3>${picksOf(j).length === 1 ? 'The title it ripped' : 'The titles it ripped'}</h3>
-    <ul class="keep-list">${picksOf(j).map(p => `<li data-title="${p.title.id}">${shotsHTML(j, p.title.id, outs[p.title.id]?.duration || p.title.duration, !pictures ? 'No still: ffmpeg is missing' : outs[p.title.id] ? '' : 'No file')}<div class="fields">
-      <label class="check"><input type="checkbox" data-r="keep" checked> Title ${p.title.id}</label>
-      <span class="soft">${esc(fmtDur(p.title.duration))}</span><span class="soft">${esc(fmtBytes(outs[p.title.id]?.size || p.title.size_bytes))}</span>
-      <label class="check" data-tv${tv ? '' : ' hidden'}>Episode <input type="number" min="1" data-r="ep" value="${p.episode || ''}"></label>
-      <span class="grow soft" data-ep-name="${esc(p.title.source_file || '')}">${esc(p.episode_title || p.title.source_file || '')}</span></div></li>`).join('')}</ul>
-    <p class="small soft" data-guide-note hidden></p>
-    <p class="small soft">Unticked titles are not imported. Their files stay in the staging folder.</p>
-    <div class="actions"><button class="primary" data-r="approve">Import</button><button type="button" data-r="discard">Discard</button></div>
+  const size = picks.reduce((n, p) => n + (outs[p.title.id]?.size || p.title.size_bytes || 0), 0);
+  return `<form class="check-form" data-keep data-key="review-${esc(j.id)}" data-form="review">
+    <div class="main"><section class="panel" aria-label="Title">
+      ${short ? `<p class="note-box">Title is ${esc(fmtDur(main[0].title.duration))}, movie is ${esc(fmtDur(film))}. If it spans multiple discs, select “Movie spans multiple discs”.</p>` : ''}
+      ${numbered ? `<p class="note-box">The label (${esc(j.label)}) has a disc number. If the movie continues on another disc, select “Movie spans multiple discs”.</p>` : ''}
+      ${identityHTML(j, 'rev')}</section>
+    <section><h2>Titles to import</h2>
+      ${pictures ? '<p class="small soft">Click a still to play from that point.</p>' : '<p class="note-box">Previews need ffmpeg, which is not installed.</p>'}
+      <p class="small soft">${size ? `${esc(fmtBytes(size))}. ` : ''}<span data-expect></span></p>
+      <p class="small care" data-guide-note role="status" hidden></p>
+      <ul class="title-list">${picks.map(p => { const id = p.title.id, o = outs[id], dur = secs(o?.duration || p.title.duration); return `<li data-title="${id}" data-dur="${dur}">
+        <input type="checkbox" data-r="keep" checked aria-label="Import title ${id}">
+        <div class="name"><strong data-ep-name="${esc(p.extra_name || p.title.source_file || `Title ${id}`)}">${esc(p.episode_title || p.extra_name || p.title.source_file || `Title ${id}`)}</strong><span class="small soft">${esc([`Title ${id}`, fmtDur(p.title.duration), fmtBytes(o?.size || p.title.size_bytes), p.title.source_file].filter(Boolean).join(', '))}</span></div>
+        <div class="does">${pictures && o ? playButton(id) : ''}<label class="check" data-tv${tv ? '' : ' hidden'}>Episode <input type="number" min="1" data-r="ep" value="${p.episode || ''}" aria-label="Episode number of title ${id}"></label></div>
+        <span class="length" aria-hidden="true"><i></i><b hidden></b></span>
+        <div class="pics">${officialHTML}${!pictures ? '' : stillsHTML(j, id, (o?.duration || p.title.duration), [1, 2, 3, 4], o ? '' : 'File not found')}</div><div data-player></div></li>`; }).join('')}</ul></section></div>
+    <aside class="glass result-box" aria-label="Import summary"><h2 data-head></h2><ul data-files></ul><p data-note role="status"></p><p class="dim" data-left></p>
+      <div class="actions"><button class="you" data-r="approve"></button><button type="button" data-r="discard">Discard</button></div></aside>
   </form>`;
 };
 
 const wireReview = (form, j, refresh) => {
-  wireIdentity(form);
-  wireShots(form, j, (li, id) => ({ season: id.season, episode: +$('[data-r="ep"]', li).value }));
+  const rows = $$('li[data-title]', form), f = (li, n) => $(`[data-r="${n}"]`, li), go = f(form, 'approve');
+  const isKept = li => f(li, 'keep').checked, episode = li => parseInt(f(li, 'ep').value, 10) || 0;
+  const first = document.createElement('label');
+  first.className = 'f'; first.innerHTML = `<span>First episode</span><input type="number" min="1" data-first>`;
+  $('[data-i="more-tv"]', form).append(first);
+  const firstInput = $('input', first);
+  firstInput.value = Math.min(...rows.map(episode).filter(Boolean), Infinity) === Infinity ? 1 : Math.min(...rows.map(episode).filter(Boolean));
+  const number = () => { let n = +firstInput.value || 1; for (const li of rows) if (isKept(li)) f(li, 'ep').value = n++; };
+
+  const show = () => {
+    const id = readIdentity(form), tv = id.kind === 'tv', run = runtimeOf(form), name = nameOfIdentity(id);
+    const longest = Math.max(run, ...rows.map(li => +li.dataset.dur), 1), kept = rows.filter(isKept), left = rows.length - kept.length;
+    for (const li of rows) {
+      li.classList.toggle('left', !isKept(li));
+      $('.length i', li).style.width = `${(li.dataset.dur / longest * 100).toFixed(1)}%`;
+      const mark = $('.length b', li); mark.hidden = !run; mark.style.left = `calc(${(run / longest * 100).toFixed(1)}% - 2px)`;
+      f(li, 'ep').disabled = !isKept(li);
+    }
+    $('[data-expect]', form).textContent = run ? `Marker: ${tv ? 'episode' : 'movie'} runtime, ${run >= 3600 ? fmtDur(run * 1e9).replace(/:\d\d$/, '') : `${Math.round(run / 60)} min`}` : '';
+    const eps = tv ? kept.map(episode) : [], twice = eps.find((n, i) => n && eps.indexOf(n) !== i), split = id.parts > 0;
+    const wrong = !id.title ? 'Select a title.' : !kept.length ? 'Select at least one title to import.' : tv && !id.season ? 'Enter a season.' : tv && eps.some(n => !n) ? 'Enter an episode number for each selected title.' : twice ? `Episode ${twice} is used twice.` : split && id.part > id.parts ? 'Disc number is higher than the disc count.' : '';
+    $('[data-head]', form).textContent = name || 'No title selected';
+    $('[data-files]', form).innerHTML = kept.map(li => { const n = $('[data-ep-name]', li), known = n.textContent !== n.dataset.epName; return `<li>${esc(tv ? `S${pad(id.season)}E${pad(episode(li))}${known ? ' ' + n.textContent : ''}` : kept.length > 1 ? `Title ${li.dataset.title}, ${fmtDur(li.dataset.dur * 1e9)}` : filmName(id))}</li>`; }).join('');
+    const waits = Array.from({ length: id.parts }, (_, i) => i + 1).filter(n => n !== id.part);
+    $('[data-note]', form).textContent = wrong || (split ? `Waiting for disc ${listWords(waits)}` : tv ? `Next disc starts at episode ${Math.max(...eps) + 1}` : '');
+    $('[data-left]', form).textContent = left ? `${plural(left, 'title')} not selected. Files stay in staging.` : '';
+    if (!('busy' in go.dataset)) { go.textContent = tv ? `Import ${plural(kept.length, 'episode')}` : split ? `Save as disc ${id.part} of ${id.parts}` : kept.length > 1 ? `Import ${plural(kept.length, 'title')}` : 'Import movie'; go.disabled = !!wrong; }
+  };
+  wireIdentity(form, rows.map(li => +li.dataset.dur), x => {
+    // The titles that are as long as what was picked are what it is about.
+    const fit = rows.filter(li => fits(x.kind, x.runtime, +li.dataset.dur));
+    if (fit.length) for (const li of rows) f(li, 'keep').checked = fit.includes(li);
+    if (x.kind === 'tv' && rows.some(li => isKept(li) && !episode(li))) number();
+  });
+  firstInput.oninput = number;
+  wireOfficial(form, j, (li, id) => ({ season: id.season, episode: episode(li) }), show);
+  form.addEventListener('input', show);
+  form.addEventListener('change', show);
+  show();
+  // Beside the picture: what the title goes in as, and the same two fields.
+  wirePlay(form, j, li => `<p><span class="dim">Title ${li.dataset.title}</span><br><strong data-as></strong></p>${officialHTML}<label class="check" data-tv${readIdentity(form).kind === 'tv' ? '' : ' hidden'}>Episode number <input type="number" min="1" data-ep2></label><label class="check"><input type="checkbox" data-keep2> Import this title</label>`, (li, box) => {
+    const ep = $('[data-ep2]', box), keep = $('[data-keep2]', box);
+    const same = () => { keep.checked = isKept(li); if (document.activeElement !== ep) ep.value = f(li, 'ep').value; $('[data-as]', box).textContent = isKept(li) ? $('[data-ep-name]', li).textContent : 'Not imported'; };
+    ep.oninput = () => { f(li, 'ep').value = ep.value; };
+    keep.onchange = () => { f(li, 'keep').checked = keep.checked; };
+    new MutationObserver(same).observe($('[data-ep-name]', li), { childList: true, characterData: true, subtree: true });
+    form.addEventListener('input', same); form.addEventListener('change', same);
+    same(); form.dispatchEvent(new Event('input'));
+  });
   form.onsubmit = e => {
     e.preventDefault();
+    if (go.disabled) return;
     const id = readIdentity(form), tv = id.kind === 'tv', episodes = {};
-    for (const li of $$('[data-title]', form)) if ($('[data-r="keep"]', li).checked) episodes[li.dataset.title] = tv ? parseInt($('[data-r="ep"]', li).value, 10) || 0 : 0;
-    during($('[data-r="approve"]', form), 'Importing… this can take a minute', async () => {
+    for (const li of rows) if (isKept(li)) episodes[li.dataset.title] = tv ? episode(li) : 0;
+    during(go, 'Importing…', async () => {
       const r = await post(`/api/reviews/${encodeURIComponent(j.id)}/approve`, { ...id, episodes });
       const warn = r.warnings || [];
-      toast(warn.length ? 'Imported, but: ' + warn.join('; ') : waitingPart(r) ? `Kept as disc ${r.part.number} of ${r.part.total}. Put in the next disc.` : 'Imported.', warn.length > 0);
+      toast(warn.length ? 'Imported with warnings: ' + warn.join('; ') : waitingPart(r) ? `Saved as disc ${r.part.number} of ${r.part.total}. Insert the next disc.` : 'Imported', warn.length > 0);
       refresh();
     });
   };
-  $('[data-r="discard"]', form).onclick = async e => {
+  f(form, 'discard').onclick = async e => {
     const btn = e.currentTarget;
-    if (!await ask('Discard this disc?', 'It leaves this list and is not imported. Its files stay in the staging folder.', 'Discard', true)) return;
-    during(btn, 'Discarding…', async () => { await post(`/api/reviews/${encodeURIComponent(j.id)}/discard`); toast('Discarded. The files are still in the staging folder.'); refresh(); });
+    if (!await ask('Discard this disc?', 'It will not be imported. Files stay in the staging folder.', 'Discard', true)) return;
+    during(btn, 'Discarding…', async () => { await post(`/api/reviews/${encodeURIComponent(j.id)}/discard`); toast('Discarded'); refresh(); });
   };
 };
 
 // ---- labelling a disc that waits in the drive ----
 
-const KINDS = [['main', 'Main feature'], ['episode', 'Episode'], ['extra', 'Extra'], ['trailer', 'Trailer'], ['skip', 'Nothing worth keeping']];
-const NAME_HINT = { main: 'Cut, such as Extended (optional)', episode: 'Episode title (optional)', extra: 'Name, such as The Making of', trailer: 'Name, such as Theatrical trailer', skip: '' };
+const KINDS = [['main', 'Main movie'], ['episode', 'Episode'], ['extra', 'Extra'], ['trailer', 'Trailer'], ['skip', 'Skip']];
+const NAME_HINT = { main: 'Edition (optional)', episode: 'Episode title (optional)', extra: 'Name', trailer: 'Name', skip: '' };
 const CATEGORIES = [['featurette', 'Featurette'], ['behind-the-scenes', 'Behind the scenes'], ['deleted-scene', 'Deleted scene'], ['interview', 'Interview'], ['scene', 'Scene'], ['short', 'Short'], ['other', 'Other']];
 const options = (list, cur) => list.map(([v, n]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${esc(n)}</option>`).join('');
 
 const labelForm = (j, previews) => {
-  const titles = Object.fromEntries((j.titles || []).map(t => [t.id, t]));
-  return `<form class="panel" data-keep data-key="label-${esc(j.id)}" data-form="label">
-    <h2>Label the titles</h2>
-    <p>The disc waits in the drive. Say what each title is and tick the ones to rip. Extras and trailers go next to the movie or show, in the folders Plex and Jellyfin read.</p>
-    ${identityHTML(j, 'lab')}
-    ${previews ? '' : '<p class="small soft">There are no stills or previews because ffmpeg on this machine cannot read Blu-rays (it needs libbluray).</p>'}
-    <ul class="label-list">${(j.labels || []).map(l => {
-      const t = titles[l.title_id] || {}, playable = previews && /\.mpls$/i.test(t.source || '');
-      return `<li data-title="${l.title_id}">
-        ${shotsHTML(j, l.title_id, l.duration, playable ? '' : 'No still')}
-        <div><strong>Title ${l.title_id}, ${esc(fmtDur(l.duration))}</strong><p class="small soft">${esc([t.size, t.video, t.source].filter(Boolean).join(', '))}</p>
-          ${l.guess ? `<p class="small soft">Guess: ${esc(l.guess)}</p>` : ''}</div>
-        <div class="what"><select data-f="kind" aria-label="What title ${l.title_id} is">${options(KINDS, l.kind)}</select>
+  const titles = Object.fromEntries((j.titles || []).map(t => [t.id, t])), known = isTV(j) || isMovie(j);
+  return `<form class="check-form" data-keep data-key="label-${esc(j.id)}" data-form="label">
+    <div class="main"><details class="panel" data-ident-box${known ? '' : ' open'}><summary>${known ? 'Change title' : 'Title'}</summary>${identityHTML(j, 'lab')}</details>
+    <section><h2>Titles to rip</h2>
+      ${previews ? '<p class="small soft">Click a still to play. Extras and trailers are saved in Plex and Jellyfin folders.</p>' : '<p class="small soft">Previews need ffmpeg with libbluray.</p>'}
+      <p class="small care" data-guide-note role="status" hidden></p>
+      <ul class="title-list label">${(j.labels || []).map(l => {
+        const id = l.title_id, t = titles[id] || {}, playable = previews && /\.mpls$/i.test(t.source || '');
+        return `<li data-title="${id}" data-dur="${secs(l.duration)}" data-size="${t.size_bytes || 0}">
+        <label class="check"><input data-f="rip" type="checkbox"${l.rip ? ' checked' : ''}${l.kind === 'skip' ? ' disabled' : ''}> Rip</label>
+        <div class="name"><strong>Title ${id}, ${esc(fmtDur(l.duration))}</strong><span class="small soft">${esc([t.size, t.video, t.source].filter(Boolean).join(', '))}</span>${l.guess ? `<span class="small soft">${esc(cap(l.guess))}</span>` : ''}</div>
+        <div class="does">${playable ? playButton(id) : ''}</div>
+        <div class="what"><select data-f="kind" aria-label="What title ${id} is">${options(KINDS, l.kind)}</select>
           <span data-ep class="actions"${l.kind === 'episode' ? '' : ' hidden'}>Season <input data-f="season" type="number" min="1" value="${l.season || j.identity?.season || 1}" aria-label="Season"> episode <input data-f="episode" type="number" min="1" value="${l.episode || ''}" aria-label="Episode"></span>
           <select data-f="category" aria-label="Kind of extra"${l.kind === 'extra' ? '' : ' hidden'}>${options(CATEGORIES, l.category || 'featurette')}</select>
           <input data-f="name" type="text" value="${esc(l.name || '')}" placeholder="${esc(NAME_HINT[l.kind] || '')}" aria-label="Name"${l.kind === 'skip' ? ' hidden' : ''}></div>
-        <label class="check"><input data-f="rip" type="checkbox"${l.rip ? ' checked' : ''}${l.kind === 'skip' ? ' disabled' : ''}> Rip</label></li>`;
-    }).join('')}</ul>
-    <p class="small soft" data-guide-note hidden></p>
-    <div class="actions"><button class="primary" data-decide="rip">Rip ticked titles</button><button type="button" data-decide="contribute">Only keep it for TheDiscDB</button><button type="button" data-decide="eject">Eject without ripping</button></div>
+        <div class="pics">${stillsHTML(j, id, l.duration, [0], playable ? '' : previews ? 'No preview available' : ' ')}${officialHTML}</div><div data-player></div></li>`;
+      }).join('')}</ul></section></div>
+    <aside class="glass result-box" aria-label="Rip summary"><h2 data-head></h2><ul data-files></ul>
+      <div class="actions column"><button class="you" data-decide="rip">Rip selected</button><button type="button" data-decide="contribute">TheDiscDB only</button><button type="button" data-decide="eject">Eject without ripping</button></div></aside>
   </form>`;
 };
 
 const wireLabels = (form, j, refresh) => {
-  wireIdentity(form);
-  $$('[data-title]', form).forEach(li => {
-    const f = n => $(`[data-f="${n}"]`, li), kind = f('kind');
+  const rows = $$('li[data-title]', form), f = (li, n) => $(`[data-f="${n}"]`, li);
+  const box = $('[data-ident-box]', form), search = wireIdentity(form, rows.map(li => +li.dataset.dur), undefined, box.open);
+  let searched = box.open;
+  box.addEventListener('toggle', () => { if (box.open && !searched) { searched = true; search(); } });
+  for (const li of rows) {
+    const kind = f(li, 'kind');
     kind.onchange = () => {
       const k = kind.value;
-      f('rip').disabled = k === 'skip'; if (k === 'skip') f('rip').checked = false;
-      $('[data-ep]', li).hidden = k !== 'episode'; f('category').hidden = k !== 'extra';
-      f('name').hidden = k === 'skip'; f('name').placeholder = NAME_HINT[k];
+      f(li, 'rip').disabled = k === 'skip'; if (k === 'skip') f(li, 'rip').checked = false;
+      $('[data-ep]', li).hidden = k !== 'episode'; f(li, 'category').hidden = k !== 'extra';
+      f(li, 'name').hidden = k === 'skip'; f(li, 'name').placeholder = NAME_HINT[k];
     };
-  });
-  wireShots(form, j, li => $('[data-f="kind"]', li).value === 'episode' ? { season: +$('[data-f="season"]', li).value, episode: +$('[data-f="episode"]', li).value } : null);
-  const labels = () => $$('[data-title]', form).map(li => {
-    const f = n => $(`[data-f="${n}"]`, li), kind = f('kind').value;
-    return { title_id: +li.dataset.title, kind, name: f('name').value.trim(), category: kind === 'extra' ? f('category').value : '',
-      season: kind === 'episode' ? +f('season').value : 0, episode: kind === 'episode' ? +f('episode').value : 0, rip: f('rip').checked && !f('rip').disabled };
+  }
+  wireOfficial(form, j, li => f(li, 'kind').value === 'episode' ? { season: +f(li, 'season').value, episode: +f(li, 'episode').value } : null);
+  wirePlay(form, j, () => officialHTML, () => form.dispatchEvent(new Event('input')));
+  const show = () => {
+    const on = rows.filter(li => f(li, 'rip').checked && !f(li, 'rip').disabled), size = on.reduce((n, li) => n + +li.dataset.size, 0), id = readIdentity(form);
+    $('[data-head]', form).textContent = [plural(on.length, 'title'), fmtBytes(size)].filter(Boolean).join(', ');
+    $('[data-files]', form).innerHTML = on.map(li => {
+      const k = f(li, 'kind').value, name = f(li, 'name').value.trim();
+      const what = k === 'main' ? [filmName(id), name].filter(Boolean).join(', ') : k === 'episode' ? `S${pad(f(li, 'season').value)}E${pad(f(li, 'episode').value || 0)}${name ? ' ' + name : ''}` : name || `Title ${li.dataset.title}`;
+      return `<li><span>${esc(what || `Title ${li.dataset.title}`)}</span><span class="dim">${esc(k === 'extra' ? f(li, 'category').selectedOptions[0].text : k === 'main' ? 'Movie' : f(li, 'kind').selectedOptions[0].text)}</span></li>`;
+    }).join('');
+    const go = $('[data-decide="rip"]', form);
+    if (!('busy' in go.dataset)) go.disabled = !on.length;
+  };
+  form.addEventListener('input', show); form.addEventListener('change', show); show();
+  const labels = () => rows.map(li => {
+    const kind = f(li, 'kind').value;
+    return { title_id: +li.dataset.title, kind, name: f(li, 'name').value.trim(), category: kind === 'extra' ? f(li, 'category').value : '',
+      season: kind === 'episode' ? +f(li, 'season').value : 0, episode: kind === 'episode' ? +f(li, 'episode').value : 0, rip: f(li, 'rip').checked && !f(li, 'rip').disabled };
   });
   const decide = async (action, btn) => {
-    if (action === 'eject' && !await ask('Eject without ripping?', 'Nothing is ripped from this disc.', 'Eject')) return;
+    if (action === 'eject' && !await ask('Eject without ripping?', 'No titles will be ripped.', 'Eject')) return;
     const id = readIdentity(form), body = { action, labels: labels() };
     if (id.title) body.identity = id;
     during(btn, 'Sending…', async () => {
       await post(jobURL(j.id, '/labels'), body);
-      toast({ rip: 'Ripping the ticked titles.', contribute: 'Reading the disc for TheDiscDB.', eject: 'Ejecting the disc.' }[action]);
+      toast({ rip: 'Rip started', contribute: 'Reading disc for TheDiscDB', eject: 'Ejecting' }[action]);
       refresh();
     });
   };
@@ -117,27 +188,27 @@ const wireLabels = (form, j, refresh) => {
 
 const discdb = (j, f) => {
   const u = rest => jobURL(j.id, rest), steps = [];
-  if (f?.kept) steps.push(`<div class="steps" data-key="folder"><h3>The disc folder</h3>
-    <p>On thediscdb.com, Contribute and then Add Disc asks you to select the disc’s root folder. Pick the folder named <code>${esc(f.name)}</code>, the one that holds <code>BDMV</code>.</p>
-    ${f.nas ? `<p>It is in your library: <code>${esc(f.nas)}</code></p>` : ''}
-    <div class="actions">${f.nas ? '<button data-do="folder-remove">Remove it from the library</button>' : '<button class="primary" data-do="folder-nas">Put the folder in the library</button>'}
-      <a class="btn" href="${u('/disc-folder.zip')}" download>Download as zip</a></div>
-    <p class="small soft">In the library it takes almost no space. The zip is about ${esc(fmtBytes(f.bytes * 0.0013) || '1 MB')} to download, but its video files are placeholders that unpack to ${esc(fmtBytes(f.bytes))} of zeros, so delete the folder when the disc is added.</p></div>`);
-  if (f?.log) steps.push(`<div class="steps" data-key="log"><h3>The MakeMKV log</h3>
-    <p>When thediscdb.com shows a command that starts with <code>makemkvcon</code>, paste it here. Media Ripper sends the log it kept and shows the answer.</p>
+  if (f?.kept) steps.push(`<div class="steps" data-key="folder"><h3>Disc folder</h3>
+    <p>On thediscdb.com, go to Contribute, Add Disc, and select the folder <code>${esc(f.name)}</code> (it contains <code>BDMV</code>).</p>
+    ${f.nas ? `<p>Location: <code>${esc(f.nas)}</code></p>` : ''}
+    <div class="actions">${f.nas ? '<button data-do="folder-remove">Remove from library</button>' : '<button class="primary" data-do="folder-nas">Copy to library</button>'}
+      <a class="btn" href="${u('/disc-folder.zip')}" download>Download zip</a></div>
+    <p class="small soft">Video files are empty placeholders. The zip is about ${esc(fmtBytes(f.bytes * 0.0013) || '1 MB')} and unpacks to ${esc(fmtBytes(f.bytes))}. Delete the folder after submitting.</p></div>`);
+  if (f?.log) steps.push(`<div class="steps" data-key="log"><h3>MakeMKV log</h3>
+    <p>Paste the <code>makemkvcon</code> command from thediscdb.com to upload the saved log.</p>
     <div class="actions"><input id="log-url" class="grow" type="text" placeholder="https://thediscdb.com/api/contribute/…/logs" aria-label="Command or address from thediscdb.com" autocomplete="off">
       <button class="primary" data-do="log-send">Send log</button><a class="btn" href="${u('/makemkv-log?download=1')}" download>Download log</a></div>
     <p id="log-status" data-keep data-key="log-status" role="status"></p></div>`);
-  if (f?.reading) steps.push('<p data-key="reading"><strong>Reading the disc.</strong> This takes a minute or two, and the disc is ejected when it is done.</p>');
+  if (f?.reading) steps.push('<p data-key="reading"><strong>Reading disc…</strong> Ejects when done.</p>');
   else if (f && (!f.kept || !f.log)) steps.push(f.waiting
-    ? '<div class="steps" data-key="wait"><p><strong>Put the disc in the drive now.</strong> It is read, not ripped, and ejected after a minute or two.</p><button data-do="folder-cancel">Cancel</button></div>'
-    : `<div class="steps" data-key="read"><p>${f.kept ? 'The MakeMKV log was' : 'The disc’s small files and MakeMKV log were'} not kept. Media Ripper can read them from the disc without ripping it again.</p><button data-do="folder-read">Read from disc</button></div>`);
-  return `<details class="panel" data-key="discdb"><summary>Add this disc to TheDiscDB<span class="soft">${j.hash_matched ? 'it is already there' : j.catalog ? 'its titles are already there' : 'so others get its titles right'}</span></summary>
+    ? '<div class="steps" data-key="wait"><p><strong>Insert the disc.</strong> It will be read, not ripped.</p><button data-do="folder-cancel">Cancel</button></div>'
+    : `<div class="steps" data-key="read"><p>${f.kept ? 'MakeMKV log' : 'Disc folder and MakeMKV log'} not saved. Read them from the disc without ripping.</p><button data-do="folder-read">Read from disc</button></div>`);
+  return `<details class="panel" data-key="discdb"><summary>TheDiscDB<span class="soft">${j.hash_matched ? 'disc listed' : j.catalog ? 'titles listed' : 'not listed'}</span></summary>
     <div class="steps"><div class="actions">
       <a class="btn" href="https://thediscdb.com/contribute" target="_blank" rel="noopener">Open thediscdb.com</a>
-      <a class="btn" href="${u('/manifest')}" download>Download disc manifest</a>
-      <a class="btn" href="${u('/contribution')}" target="_blank">Show title list</a></div>
-    <p class="small soft">Upload the manifest on its Disc Manifest tab, and enter the title list once the files are imported.</p></div>
+      <a class="btn" href="${u('/manifest')}" download>Download manifest</a>
+      <a class="btn" href="${u('/contribution')}" target="_blank">Title list</a></div>
+    <p class="small soft">Upload the manifest on the Disc Manifest tab, then enter the title list.</p></div>
     ${steps.join('')}</details>`;
 };
 
@@ -145,21 +216,21 @@ const discdb = (j, f) => {
 const logURL = text => (String(text).match(/https:\/\/thediscdb\.com\/api\/contribute\/[A-Za-z0-9_-]+\/discs\/[A-Za-z0-9_-]+\/logs/) || [])[0];
 const sendLog = (id, btn) => {
   const out = $('#log-status'), url = logURL($('#log-url').value);
-  if (!url) { out.textContent = 'Paste the command or address that thediscdb.com shows. It holds https://thediscdb.com/api/contribute/ and ends in /logs.'; return; }
+  if (!url) { out.textContent = 'Invalid command. Expected an address like https://thediscdb.com/api/contribute/…/logs'; return; }
   during(btn, 'Sending…', async () => {
     try {
       const r = await post(jobURL(id, '/makemkv-log/send'), { url });
-      out.textContent = r.ok ? 'TheDiscDB accepted the log. Its page should move to the next step.' : `TheDiscDB answered ${r.status}${r.answer ? ': ' + r.answer : ''}`;
+      out.textContent = r.ok ? 'Log accepted' : `TheDiscDB returned ${r.status}${r.answer ? ': ' + r.answer : ''}`;
     } catch (e) {
-      if (e.status !== 502) { out.textContent = `Not sent: ${e.message}. Download the log and upload it on the site instead.`; return; }
+      if (e.status !== 502) { out.textContent = `Upload failed: ${e.message}. Download the log and upload it manually.`; return; }
       // The ripper cannot reach the site; the browser may. It cannot see the
       // answer, because TheDiscDB does not let other sites read it.
       try {
-        const log = await fetch(jobURL(id, '/makemkv-log')).then(r => { if (!r.ok) throw new Error('the log is not available'); return r.text(); });
+        const log = await fetch(jobURL(id, '/makemkv-log')).then(r => { if (!r.ok) throw new Error('log not available'); return r.text(); });
         await fetch(url, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain' }, body: log });
-        out.textContent = 'Media Ripper could not reach thediscdb.com, so your browser sent the log. Check that the site moved to the next step.';
+        out.textContent = 'Sent from your browser. Check thediscdb.com for the result.';
       } catch (e2) {
-        out.textContent = `Not sent: ${e2.message}. Download the log and upload it on the site instead.`;
+        out.textContent = `Upload failed: ${e2.message}. Download the log and upload it manually.`;
       }
     }
   });
@@ -167,7 +238,7 @@ const sendLog = (id, btn) => {
 
 // ---- the page ----
 
-const titleRows = (j, pictures) => {
+const titleRows = j => {
   const picks = Object.fromEntries(picksOf(j).map(p => [p.title.id, p])), outs = outputsOf(j);
   const skips = Object.fromEntries((j.selection?.skipped || []).map(s => [s.title_id, s]));
   // Records without a scan still know what was picked.
@@ -175,10 +246,9 @@ const titleRows = (j, pictures) => {
   const ripped = t => picks[t.id] ? 0 : 1;
   return [...titles].sort((a, b) => ripped(a) - ripped(b)).map(t => {
     const p = picks[t.id], o = outs[t.id], skip = skips[t.id];
-    const state = !p ? `<span class="soft">Left out${skip ? ': ' + esc(skip.reason.replace(/^left out /, '')) : ''}</span>`
+    const state = !p ? `<span class="soft">Not ripped${skip ? ': ' + esc(skip.reason) : ''}</span>`
       : `<strong>${esc(pickCode(p, isMovie(j)))}${p.episode || p.extra ? ' ' + esc(pickName(p, j)) : ''}</strong><br><span class="small soft">${esc(cap(p.reason))}</span>`;
-    const file = !o ? '' : `<code>${esc(o.path)}</code><br><span class="small ${/^not /.test(o.import || '') ? 'care' : 'good'}">${esc(cap(o.import || 'delivered'))}</span>${o.ripped_as ? `<span class="small soft">, ripped as ${esc(o.ripped_as)}</span>` : ''}
-      ${pictures && o.import !== 'imported' ? `<br><button class="plain" data-do="play" data-title="${t.id}" data-dur="${Math.round((o.duration || t.duration || 0) / 1e9)}">Play</button>` : ''}`;
+    const file = !o ? '' : `<code>${esc(o.path)}</code><br><span class="small ${/^not /.test(o.import || '') ? 'care' : 'good'}">${esc(cap(o.import || 'copied'))}</span>${o.ripped_as ? `<span class="small soft">, ripped as ${esc(o.ripped_as)}</span>` : ''}`;
     return `<tr data-key="${t.id}"><td>${state}</td><td class="num">${esc(fmtDur(t.duration))}</td><td class="num">${esc(t.size || fmtBytes(t.size_bytes))}</td>
       <td class="small soft">Title ${t.id}, <code>${esc(t.source || '')}</code><br>${plural(t.chapters || 0, 'chapter')}${t.audio != null ? `, ${t.audio} audio, ${plural(t.subtitles || 0, 'subtitle')}` : ''}${t.video ? ', ' + esc(t.video) : ''}</td><td>${file}</td></tr>`;
   }).join('');
@@ -191,41 +261,55 @@ export const load = async id => {
   return { id, job: j, folder, files };
 };
 
+// The titles whose files can still be reached, to look at and to play.
+const picturesOf = j => {
+  const outs = outputsOf(j), list = picksOf(j).filter(p => outs[p.title.id] && outs[p.title.id].import !== 'imported');
+  return list.length ? `<section data-key="pictures" data-play-root><h2>Preview</h2><ul class="title-list seen">${list.map(p => { const id = p.title.id, dur = outs[id].duration || p.title.duration; return `<li data-key="pic-${id}" data-keep data-title="${id}" data-dur="${secs(dur)}"><div class="name"><strong>${esc([pickCode(p, isMovie(j)), pickName(p, j)].filter((x, i, a) => x && a.indexOf(x) === i).join(' '))}</strong><span class="small soft">${esc(fmtDur(dur))}</span></div><div class="does">${playButton(id)}</div><div class="pics">${stillsHTML(j, id, dur, [1, 2, 3, 4])}</div><div data-player></div></li>`; }).join('')}</ul></section>` : '';
+};
+
+const logHTML = j => `<section class="glass log" data-key="log"><h2>Log</h2>${(j.log || []).length ? `<ol tabindex="0" aria-label="Log">${j.log.map((l, i) => `<li data-key="l${i}"><span class="dim">${esc(new Date(l.time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</span><span>${esc(cap(l.message))}</span></li>`).join('')}</ol>` : '<p class="dim">Log cleared on restart</p>'}</section>`;
+
 export const render = (d, s) => {
-  const j = d.job, o = terminal(j.stage) ? outcome(j) : { mark: 'active', text: stageText(j) };
-  const review = s.status.reviews.includes(j.id), files = d.files?.files || [];
-  const facts = [['Disc label', j.label], ['Kind of disc', j.disc_type], ['Titles from', j.catalog], ['Exact disc', j.hash_matched ? 'Known to TheDiscDB by its content hash' : j.content_hash ? 'Not known to TheDiscDB' : ''],
-    ['Content hash', j.content_hash], ['Fingerprint', j.fingerprint], ['Full copy', j.backup?.path], ['Drive', j.drive], ['Started', fmtWhen(j.started_at)], ['Took', j.elapsed && fmtElapsed(j.elapsed)]].filter(f => f[1]);
-  return `<div class="stack" data-key="disc-${esc(j.id)}">
-    <p><a href="#/discs">All discs</a></p>
-    <section class="dischead" data-key="head">${discFor(j)}<div><h1>${esc(heading(j))}</h1>
-      <p class="${{ warn: 'care', failed: 'bad', done: 'good' }[o.mark] || ''}">${esc(o.text)}</p>
-      ${verification(j) ? `<p class="soft small">${esc(verification(j))}</p>` : ''}
-      <div class="actions">
-        ${j.retry_delivery || (j.stage === 'failed' && s.history.some(h => h.id === j.id && h.retry_delivery)) ? `<button class="primary" data-do="redeliver" data-id="${esc(j.id)}">Retry delivery</button>` : ''}
-        ${importFailed(j) ? `<button class="primary" data-do="retry-import" data-id="${esc(j.id)}">Retry import</button>` : ''}
-        ${canRetitle(j) ? `<button data-do="title" data-id="${esc(j.id)}">Change title</button>` : ''}
-        ${j.stage === 'done' && !j.contribute && j.fingerprint ? `<button data-do="forget" data-fp="${esc(j.fingerprint)}">Rip it again next time</button>` : ''}
-        ${!terminal(j.stage) && !j.ejected ? `<button class="danger" data-do="cancel" data-id="${esc(j.id)}" data-name="${esc(heading(j))}">Cancel</button>` : ''}
-        ${j.part ? '<a class="btn" href="#/sets">See the film’s discs</a>' : ''}
-      </div></div></section>
-    ${j.pending_title ? `<p class="note-box info">It goes into your library as ${esc(j.pending_title)} once the copying is done.</p>` : ''}
+  const j = d.job, live = !terminal(j.stage), o = live ? { mark: 'active', text: stageText(j) } : outcome(j);
+  const review = s.status.reviews.includes(j.id), labelling = j.stage === 'labelling', files = d.files?.files || [], name = nameOf(s, j.drive), pct = shareOf(j), at = live && readyAt(j);
+  const facts = [['Disc label', j.label], ['Disc type', j.disc_type], ['Catalog', j.catalog], ['TheDiscDB match', j.hash_matched ? 'Content hash' : j.content_hash ? 'None' : ''],
+    ['Content hash', j.content_hash], ['Fingerprint', j.fingerprint], ['Backup', j.backup?.path], ['Drive', [name !== j.drive && name, j.drive].filter(Boolean).join(', ')], ['Started', fmtWhen(j.started_at)], ['Duration', j.elapsed && fmtElapsed(j.elapsed)]].filter(f => f[1]);
+  const state = live ? `${o.text}${j.ejected ? '' : `, ${name}`}${pct > 0 && pct < 100 ? `, ${Math.floor(pct)}%` : ''}${at ? `, done at ${clock(at).text}` : ''}` : o.text;
+  const actions = [
+    j.retry_delivery || (j.stage === 'failed' && s.history.some(h => h.id === j.id && h.retry_delivery)) ? `<button class="you" data-do="redeliver" data-id="${esc(j.id)}">Retry copy</button>` : '',
+    importFailed(j) ? `<button class="you" data-do="retry-import" data-id="${esc(j.id)}">Retry import</button>` : '',
+    canRetitle(j) ? `<button data-do="title" data-id="${esc(j.id)}">Change title</button>` : '',
+    j.stage === 'done' && !j.contribute && j.fingerprint ? `<button data-do="forget" data-fp="${esc(j.fingerprint)}">Allow re-rip</button>` : '',
+    j.part ? '<a class="btn" href="#/sets">Show all discs</a>' : '',
+    live && !j.ejected ? `<button class="danger" data-do="cancel" data-id="${esc(j.id)}" data-name="${esc(heading(j))}">Cancel</button>` : ''].join('');
+  const title = review ? 'Review disc' : labelling ? `Label titles: ${heading(j)}` : heading(j);
+  const lead = review ? `Disc label: ${j.label || 'none'}. Not imported yet.` : labelling ? `${name}. Disc label: ${j.label || 'none'}.` : state;
+  return `<div class="stack disc-page" data-key="disc-${esc(j.id)}">
+    <div class="dischead" data-key="head"><div class="stack-s"><a href="${review || labelling ? '#/' : '#/discs'}">${review || labelling ? 'Back to Drives' : 'Back to Shelf'}</a><h1 class="h1s">${esc(title)}</h1>
+      <p class="lead ${review || labelling ? '' : { warn: 'care', failed: 'bad', done: 'good' }[o.mark] || ''}">${esc(lead)}</p>
+      ${verification(j) ? `<p class="soft">${esc(verification(j))}</p>` : ''}
+      ${actions ? `<div class="actions">${actions}</div>` : ''}</div>${j.stage === 'ripping' ? soFarHTML(j) : ''}</div>
+    ${j.pending_title ? `<p class="note-box info">Will be imported as ${esc(j.pending_title)}</p>` : ''}
     ${j.error ? `<p class="note-box bad">${esc(cap(j.error))}</p>` : ''}
     ${(j.warnings || []).map(w => `<p class="note-box">${esc(cap(w))}</p>`).join('')}
     ${review ? reviewForm(j, s.status.pictures) : ''}
-    ${j.stage === 'labelling' ? labelForm(j, s.status.previews) : ''}
-    ${j.stage === 'labelling' ? '' : `<section class="panel" data-key="titles"><h2>Titles on the disc</h2>
-      <div class="scroll"><table><thead><tr><th>What it is</th><th>Length</th><th>Size</th><th>On the disc</th><th>File</th></tr></thead><tbody>${titleRows(j, s.status.pictures && !review) || '<tr><td colspan="5" class="soft">The disc has not been scanned yet.</td></tr>'}</tbody></table></div></section>`}
-    ${terminal(j.stage) || j.ejected ? discdb(j, d.folder) : ''}
-    <details class="panel" data-key="facts"><summary>Technical details</summary><dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${k === 'Content hash' ? `<code>${esc(v)}</code> <button class="plain" data-do="copy" data-copy="${esc(v)}">Copy</button>` : esc(v)}</dd>`).join('')}</dl></details>
-    ${files.length ? `<details class="panel" data-key="files"><summary>Files on the disc<span class="soft">${plural(files.length, 'file')}, ${esc(fmtBytes(files.reduce((n, f) => n + f.size, 0)))}</span></summary>
-      <div class="scroll"><table><tbody>${files.map(f => `<tr><td><code>${esc(f.path)}</code></td><td class="num">${esc(fmtBytes(f.size) || '0 MB')}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
-    <details class="panel" data-key="steps"><summary>Log</summary>${(j.log || []).length ? `<pre>${esc(j.log.map(l => `${new Date(l.time).toLocaleTimeString()}  ${l.message}`).join('\n'))}</pre>` : '<p class="soft">The step-by-step log is not kept after a restart.</p>'}</details>
+    ${labelling ? labelForm(j, s.status.previews) : ''}
+    <div class="room" data-key="about"><div class="decks">
+      ${labelling ? '' : `<section data-key="titles"><h2>Titles</h2>
+        <div class="scroll"><table><thead><tr><th scope="col">Title</th><th scope="col">Length</th><th scope="col">Size</th><th scope="col">Source</th><th scope="col">File</th></tr></thead><tbody>${titleRows(j) || '<tr><td colspan="5" class="soft">Not scanned yet</td></tr>'}</tbody></table></div></section>`}
+      ${s.status.pictures && !review && !labelling ? picturesOf(j) : ''}
+      ${terminal(j.stage) || j.ejected ? discdb(j, d.folder) : ''}
+      <details class="panel" data-key="facts"><summary>Details</summary><dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${k === 'Content hash' ? `<code>${esc(v)}</code> <button class="plain" data-do="copy" data-copy="${esc(v)}">Copy</button>` : esc(v)}</dd>`).join('')}</dl></details>
+      ${files.length ? `<details class="panel" data-key="files"><summary>Disc files<span class="soft">${plural(files.length, 'file')}, ${esc(fmtBytes(files.reduce((n, f) => n + f.size, 0)))}</span></summary>
+        <div class="scroll"><table><tbody>${files.map(f => `<tr><td><code>${esc(f.path)}</code></td><td class="num">${esc(fmtBytes(f.size) || '0 MB')}</td></tr>`).join('')}</tbody></table></div></details>` : ''}
+    </div><div class="side">${logHTML(j)}</div></div>
   </div>`;
 };
 
 // wire connects the forms once they are on the page.
 export const wire = (root, d, refresh) => {
+  const seen = $('[data-play-root]', root);
+  if (seen && !seen.wired) { seen.wired = true; wirePlay(seen, d.job); }
   const form = $('[data-form]', root);
   if (!form || form.dataset.wired) return;
   form.dataset.wired = '1';
@@ -233,11 +317,10 @@ export const wire = (root, d, refresh) => {
 };
 
 export const actions = {
-  play: (b, d) => openPlayer(d.job, b.dataset.title, +b.dataset.dur),
   'log-send': (b, d) => sendLog(d.id, b),
-  'folder-nas': (b, d, refresh) => during(b, 'Writing… this can take a few minutes', async () => { await post(jobURL(d.id, '/disc-folder/nas')); toast('The folder is in your library.'); refresh(); }),
-  'folder-remove': (b, d, refresh) => during(b, 'Removing…', async () => { await api('DELETE', jobURL(d.id, '/disc-folder/nas')); toast('The folder is removed.'); refresh(); }),
+  'folder-nas': (b, d, refresh) => during(b, 'Copying…', async () => { await post(jobURL(d.id, '/disc-folder/nas')); toast('Copied to library'); refresh(); }),
+  'folder-remove': (b, d, refresh) => during(b, 'Removing…', async () => { await api('DELETE', jobURL(d.id, '/disc-folder/nas')); toast('Removed'); refresh(); }),
   'folder-read': (b, d, refresh) => during(b, '', async () => { await post(jobURL(d.id, '/disc-folder/read')); refresh(); }),
   'folder-cancel': (b, d, refresh) => during(b, '', async () => { await api('DELETE', jobURL(d.id, '/disc-folder/read')); refresh(); }),
-  copy: b => navigator.clipboard?.writeText(b.dataset.copy).then(() => toast('Copied.'), () => toast('Select the text to copy it.', true)) ?? toast('Select the text to copy it.', true),
+  copy: b => navigator.clipboard?.writeText(b.dataset.copy).then(() => toast('Copied'), () => toast('Copy failed', true)) ?? toast('Copy failed', true),
 };

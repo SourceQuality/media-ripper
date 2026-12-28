@@ -25,7 +25,7 @@ func TestProgressLines(t *testing.T) {
 	}
 	lines, summary := progressLines(s)
 	want := []string{
-		"✅ S01E16 The Hitch-Hiker · delivered",
+		"✅ S01E16 The Hitch-Hiker · copied",
 		"▶️ S01E17 The Fever · copying 66% · 17.4 MB/s · 1m37s left",
 		"▶️ S01E18 The Last Flight · ripping 40% · 20.1 MB/s · 3m0s left",
 		"⏳ S01E19 The Purple Testament",
@@ -33,7 +33,7 @@ func TestProgressLines(t *testing.T) {
 	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("lines:\n%s", strings.Join(lines, "\n"))
 	}
-	if summary != "Ripping 3 of 4 · 1 delivered" {
+	if summary != "Ripping 3 of 4 · 1 copied" {
 		t.Fatalf("summary = %q", summary)
 	}
 
@@ -44,11 +44,11 @@ func TestProgressLines(t *testing.T) {
 	if lines[1] != "✅ S01E17 The Fever · imported" || lines[2] != "☑️ S01E18 The Last Flight · ripped, waiting to copy" {
 		t.Fatalf("after the rip:\n%s", strings.Join(lines, "\n"))
 	}
-	if !strings.HasPrefix(summary, "Disc ripped, tray open") {
+	if !strings.HasPrefix(summary, "Copying to library") {
 		t.Fatalf("summary = %q", summary)
 	}
 	s.Stage, s.Elapsed = StageDone, (40 * time.Minute).String()
-	if _, summary = progressLines(s); summary != "Done · 2 of 4 delivered in 40m0s" {
+	if _, summary = progressLines(s); summary != "Done · 2 of 4 copied in 40m0s" {
 		t.Fatalf("done summary = %q", summary)
 	}
 }
