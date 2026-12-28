@@ -105,8 +105,9 @@ type Manager struct {
 	// deliverSlot lets one copy run at a time: copies share the link to
 	// the library, and two take longer than one after the other.
 	deliverSlot chan struct{}
-	// driveRetries counts, per disc, the runs lost to the drive dropping.
-	driveRetries map[string]int
+	// driveRetries holds, per drive (runner.key), the disc that failed with
+	// the drive disconnecting.
+	driveRetries map[string]*driveRetry
 	// live is each job's Discord message, kept across settings changes
 	// and restarts.
 	live *notify.LiveMessages
@@ -317,7 +318,7 @@ func (m *Manager) Run(ctx context.Context) error {
 		}
 		seen[p] = true
 		rctx, stop := context.WithCancel(ctx)
-		r := &runner{m: m, path: p, port: m.deps.Port(p), stop: stop, log: m.log.With("drive", p)}
+		r := &runner{m: m, path: p, port: m.deps.Port(p), stop: stop, log: m.log.With("drive", p), backAt: time.Now()}
 		m.mu.Lock()
 		m.runners = append(m.runners, r)
 		m.mu.Unlock()
@@ -552,6 +553,10 @@ type runner struct {
 	// runner when its drive has come back under another name.
 	port string
 	stop context.CancelFunc
+	// backAt is when the drive was last seen to come back, or first seen.
+	backAt time.Time
+	// busy: the loop is running a job.
+	busy bool
 }
 
 func (r *runner) current() *Job {
@@ -577,7 +582,9 @@ func (r *runner) status() DriveStatus {
 		j := r.job.Snapshot()
 		s.Job = &j
 	}
-	if r.job != nil && r.drv != nil {
+	// A drive that is being read has its disc in, and is not asked: the web
+	// UI looks every two seconds, and USB bridges are fragile.
+	if r.job != nil && r.drv != nil && !s.Job.reading() {
 		if st, err := r.drv.Status(); err == nil {
 			s.Status = st.String()
 		}
@@ -635,6 +642,9 @@ func (r *runner) loop(ctx context.Context) {
 			r.lastLabel = ""
 			r.ignored = false
 			r.mu.Unlock()
+			if (st == drive.TrayOpen || st == drive.NoDisc) && r.settled() {
+				r.m.clearDriveRetry(r.key()) // the disc was taken out
+			}
 			continue
 		}
 		handled, forced, next := r.handled, r.forced, r.next
@@ -663,13 +673,26 @@ func (r *runner) loop(ctx context.Context) {
 		if r.m.finishingDisc(fp) {
 			continue // its paused job is still being finished
 		}
+		if r.m.endingElsewhere(r) {
+			continue
+		}
+		if forced {
+			r.m.clearDriveRetry(r.key())
+		}
+		retried := r.m.driveRetryOf(r.key(), fp)
+		if retried.gaveUp != nil {
+			r.log.Info("given up on this disc; not started again", "label", label)
+			r.keepGivenUp(retried.gaveUp, fp)
+			continue
+		}
 		r.mu.Lock()
 		r.handled = fp
 		r.forced = false
 		r.ignored = false
 		r.mu.Unlock()
 
-		if !forced && !contribute && !cfg.Eject.ReripSameDisc && !r.m.reripWanted(fp) {
+		// A run that is tried again got past this the first time.
+		if !forced && !contribute && retried.runs == 0 && !cfg.Eject.ReripSameDisc && !r.m.reripWanted(fp) {
 			if rec, ok := r.m.deps.Store.Disc(fp); ok {
 				r.log.Info("disc already ripped; ejecting", "label", label, "ripped_at", rec.RippedAt.Format(time.RFC3339))
 				rt.notifier.Send(ctx, notify.Event{Type: "skipped", Drive: r.path, Label: label, Title: rec.Title, Error: "already ripped"})
@@ -691,14 +714,17 @@ func (r *runner) loop(ctx context.Context) {
 		job := newJob(r.path, rt)
 		job.Fingerprint = fp
 		job.Label = label
+		job.port = r.port
 		job.Contribute = contribute
-		job.Manual = !contribute && (next == "label" || cfg.Mode == "manual")
+		job.Manual = !contribute && (next == "label" || cfg.Mode == "manual" || retried.label)
 		r.mu.Lock()
 		r.job = job
 		r.next = "" // once, for this disc
 		r.mu.Unlock()
 		r.m.remember(job)
+		r.setBusy(true)
 		ejected := r.m.runJob(ctx, d, job)
+		r.setBusy(false)
 		retry := false
 		job.set(func(j *Job) { retry = j.retryDisc })
 		if ejected || retry {
@@ -1031,7 +1057,8 @@ func (m *Manager) fail(job *Job, err error) {
 		return
 	}
 	job.logf("error: %v", err)
-	job.set(func(j *Job) { j.Error = err.Error() })
+	var re readError
+	job.set(func(j *Job) { j.Error, j.readFailed = err.Error(), errors.As(err, &re) })
 	job.setStage(StageFailed, "failed")
 }
 
@@ -1051,6 +1078,7 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 	if m.pauseForDrive(ctx, d, job) {
 		return false
 	}
+	m.driveRetryOver(job, false)
 	snap = job.Snapshot() // giving up rewrites the error
 
 	switch {
@@ -1075,7 +1103,6 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 			}
 		}
 		_ = os.RemoveAll(workDir)
-		m.clearDriveRetries(snap.Fingerprint)
 		m.reripDone(job)
 		m.markBoxSet(snap)
 		m.saveInventory(job)
@@ -1141,6 +1168,7 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 			return false
 		}
 		log.Info("ejected", "stage", snap.Stage)
+		m.driveRetryOver(job, true)
 		job.rt.notifier.Send(context.WithoutCancel(ctx), m.readyEvent(job))
 	}
 	return eject
@@ -1225,23 +1253,26 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 	job.setStage(StageScanning, "scanning disc")
 	var disc *makemkv.Disc
 	var err error
-	for attempt := 0; attempt <= cfg.MakeMKV.Retries; attempt++ {
-		if attempt > 0 {
-			job.logf("scan retry %d", attempt)
-			select {
-			case <-ctx.Done():
-				return nil, nil, ctx.Err()
-			case <-time.After(5 * time.Second):
-			}
-		}
+	for attempt := 1; ; attempt++ {
 		disc, err = job.rt.mk.Info(ctx, job.Drive)
 		if err == nil {
 			break
 		}
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		log.Warn("scan failed", "try", attempt, "err", err)
 		job.logf("scan failed: %v", err)
+		if attempt > cfg.MakeMKV.Retries || !m.waitToRetry(ctx, job, scanRetryWait, false) {
+			break
+		}
+		job.logf("scan retry %d", attempt)
+	}
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("scan: %w", err)
+		return nil, nil, readError{fmt.Errorf("scan: %w", err)}
 	}
 	label := disc.Label()
 	if label == "" {
@@ -1381,17 +1412,9 @@ func (m *Manager) ripPick(ctx context.Context, job *Job, disc *makemkv.Disc, pic
 	// An interrupted earlier attempt may have left a partial file here.
 	_ = os.RemoveAll(dir)
 	defer job.watchRip(dir, pick.Title.ID)()
+	job.startReading()
 	var lastErr error
-	for attempt := 0; attempt <= cfg.MakeMKV.Retries; attempt++ {
-		if attempt > 0 {
-			job.logf("rip retry %d", attempt)
-			_ = os.RemoveAll(dir)
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-time.After(10 * time.Second):
-			}
-		}
+	for attempt := 1; ; attempt++ {
 		var plog progressLog
 		// MakeMKV runs a short analysis phase before "Saving to MKV file";
 		// only the save moves the title's bytes, so only it is metered.
@@ -1432,13 +1455,29 @@ func (m *Manager) ripPick(ctx context.Context, job *Job, disc *makemkv.Disc, pic
 			return file, nil
 		}
 		lastErr = err
-		job.logf("rip failed: %v", err)
 		if ctx.Err() != nil {
+			job.logf("rip failed: %v", err)
 			return "", ctx.Err()
 		}
+		m.log.Warn("rip failed", "drive", job.Drive, "job", job.ID, "title", pick.Title.ID, "try", attempt, "err", err)
+		job.logf("rip failed: %v", err)
+		if attempt > cfg.MakeMKV.Retries || !m.waitToRetry(ctx, job, ripRetryWait, true) {
+			break
+		}
+		job.logf("rip retry %d", attempt)
+		_ = os.RemoveAll(dir)
 	}
-	return "", fmt.Errorf("rip title %d: %w", pick.Title.ID, lastErr)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return "", readError{fmt.Errorf("rip title %d: %w", pick.Title.ID, lastErr)}
 }
+
+// How long a failed read of the disc waits before it is tried again.
+var (
+	scanRetryWait = 5 * time.Second
+	ripRetryWait  = 10 * time.Second
+)
 
 // progressLog throttles rip progress logging to one line per 10 points.
 // MakeMKV reports each phase of a rip (analysis, then saving) from 0 to 100,

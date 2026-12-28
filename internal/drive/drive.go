@@ -100,10 +100,10 @@ func modelFrom(sysBlock, path string) string {
 	return strings.TrimSpace(read("vendor") + " " + read("model"))
 }
 
-// Port names where a drive is attached, from sysfs: the USB port or ATA link
-// above its SCSI host. A USB drive that resets can come back as another
-// /dev/srN (while something still holds the old node open) but on the same
-// port. "" when sysfs has nothing for path.
+// Port names where a drive is attached, from sysfs: the USB port above its
+// SCSI host, or the SCSI address of any other drive. A USB drive that resets
+// can come back as another /dev/srN (while something still holds the old node
+// open) but on the same port. "" when sysfs has nothing for path.
 func Port(path string) string { return portFrom("/sys/class/block", path) }
 
 func portFrom(sysBlock, path string) string {
@@ -115,7 +115,9 @@ func portFrom(sysBlock, path string) string {
 	if err != nil {
 		return ""
 	}
-	if i := strings.Index(dev, "/host"); i > 0 {
+	// Only a USB drive gets another host each time. Drives on one SCSI
+	// adapter share theirs.
+	if i := strings.Index(dev, "/host"); i > 0 && strings.Contains(dev[:i], "/usb") {
 		return dev[:i]
 	}
 	return dev

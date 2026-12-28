@@ -152,7 +152,7 @@ func TestDriveDropRunsTheJobAgain(t *testing.T) {
 	counted := func() bool {
 		e.m.mu.Lock()
 		defer e.m.mu.Unlock()
-		_, ok := e.m.driveRetries["fp-friends-1"]
+		_, ok := e.m.driveRetries["/dev/fake0"]
 		return ok
 	}
 	e.waitFinalized(t, id) // the count goes when the job is recorded
@@ -167,14 +167,14 @@ func TestDriveDropRunsTheJobAgain(t *testing.T) {
 func TestDriveDropGivesUpAfterTheLimit(t *testing.T) {
 	e := setup(t, tvInfo, fakeProvider{friends()})
 	l := listen(t, e)
-	e.m.driveRetries = map[string]int{"fp-friends-1": maxDriveRetries}
+	e.m.driveRetries = map[string]*driveRetry{"/dev/fake0": {disc: "fp-friends-1", runs: maxDriveRetries}}
 	dropOnTitle(t, e)
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	go e.m.Run(ctx)
 	e.drv.insert("fp-friends-1", "FRIENDS_S1_D1")
 	j, _ := e.m.Record(e.waitDone(t).ID) // once the failure is final
-	if j.Stage != StageFailed || !strings.Contains(j.Error, "disconnected 4 times") {
+	if j.Stage != StageFailed || !strings.HasPrefix(j.Error, "Drive disconnected on 4 attempts in a row. Last error: rip title 2: ") {
 		t.Fatalf("stage %s err %q", j.Stage, j.Error)
 	}
 	l.wait(t, "failed")
