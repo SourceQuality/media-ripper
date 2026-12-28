@@ -43,6 +43,12 @@ type resumedTitle struct {
 	Delivered *Output `json:"delivered,omitempty"`
 }
 
+// resumeFileMu lets one at a time read and change a resume record. The copy of
+// a title can finish while a stop flags the record; without this, whichever
+// wrote last would undo the other, and a title that is in the library already
+// would be ripped and copied again.
+var resumeFileMu sync.Mutex
+
 // resume tracks one job's progress on disk so a later attempt on the same
 // disc can pick up where this one stopped. Safe for concurrent use by the
 // ripper and the delivery worker.
@@ -166,6 +172,8 @@ func (r *resume) update(titleID int, fn func(t *resumedTitle)) error {
 }
 
 func (r *resume) saveLocked() error {
+	resumeFileMu.Lock()
+	defer resumeFileMu.Unlock()
 	r.state.Updated = time.Now()
 	data, err := json.MarshalIndent(r.state, "", "  ")
 	if err != nil {

@@ -337,3 +337,27 @@ func TestDriveThatComesLater(t *testing.T) {
 		t.Fatalf("stage=%s err=%s", j.Stage, j.Error)
 	}
 }
+
+// A title delivered while the service is told to stop stays delivered in the
+// record, so it is not ripped and copied again.
+func TestStopKeepsWhatIsDelivered(t *testing.T) {
+	dir := t.TempDir()
+	job := Job{ID: "a", Fingerprint: "fp"}
+	rs := openResume(dir, &job, true)
+	if err := rs.begin(job.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 300; i++ {
+		done := make(chan error, 1)
+		go func() { done <- rs.markDelivered(i, Output{TitleID: i}) }()
+		if err := markInterrupted(dir, job); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if st, ok := readResumeState(dir); !ok || st.Titles[i] == nil || st.Titles[i].Delivered == nil {
+			t.Fatalf("title %d is no longer recorded as delivered", i)
+		}
+	}
+}

@@ -269,6 +269,8 @@ func (m *Manager) endPause(dir string, title *ReviewEdit) {
 	if err := os.Remove(filepath.Join(dir, jobFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		m.log.Warn("end the pause", "path", dir, "err", err)
 	}
+	resumeFileMu.Lock()
+	defer resumeFileMu.Unlock()
 	st, ok := readResumeState(dir)
 	if !ok || !st.Interrupted && st.TitleChange == title {
 		return
@@ -303,6 +305,8 @@ func (m *Manager) keepImport(job *Job) {
 func markInterrupted(dir string, snap Job) error { return markStopped(dir, snap, false) }
 
 func markStopped(dir string, snap Job, importing bool) error {
+	resumeFileMu.Lock()
+	defer resumeFileMu.Unlock()
 	path := filepath.Join(dir, resumeFile)
 	data, err := os.ReadFile(path)
 	if err != nil {
