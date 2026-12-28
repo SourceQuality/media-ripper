@@ -56,7 +56,7 @@ func (m *Manager) Busy() string {
 	}
 	m.mu.Unlock()
 	for _, r := range runners {
-		if why := r.busy(); why != "" {
+		if why := r.doing(); why != "" {
 			return why
 		}
 	}
@@ -78,7 +78,8 @@ func (m *Manager) Busy() string {
 	return ""
 }
 
-func (r *runner) busy() string {
+// doing is Busy for one drive.
+func (r *runner) doing() string {
 	if !r.idle() {
 		if job := r.current().Snapshot(); job.Stage == StageLabelling {
 			return "labels needed"
