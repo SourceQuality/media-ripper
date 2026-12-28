@@ -234,7 +234,7 @@ const headline = (s, wants, outside) => {
   if (!drives.length) return { h: 'No drives found', p: 'Connect a DVD or Blu-ray drive.', action: '<a class="btn you" href="#/settings/setup-check">Setup check</a>' };
   const names = l => l.map(d => nameOf(s, d.path)).join(', ');
   const times = busy.filter(d => !d.last_error).map(d => ({ d, at: readyAt(d.job) })).filter(x => x.at).sort((a, b) => a.at - b.at);
-  const timeText = times.map(x => `${nameOf(s, x.d.path)} done at ${clock(x.at).text}`).join(', ');
+  const timeText = times.map(x => `${drives.length > 1 ? `${nameOf(s, x.d.path)} done` : 'Done'} at ${clock(x.at).text}`).join(', ');
   const broken = drives.filter(d => d.last_error);
   if (broken.length) return { h: broken.length > 1 ? `${broken.length} drives not responding` : `${names(broken)} not responding`, p: ['Check cable and power.', timeText].filter(Boolean).join(' ') };
   const rips = busy.filter(d => d.job.stage === 'ripping');
