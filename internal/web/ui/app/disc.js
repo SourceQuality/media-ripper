@@ -1,6 +1,6 @@
 // One disc: what it is, what came of it, and everything a person can do
 // about it, from checking its titles to adding it to TheDiscDB.
-import { $, $$, esc, get, post, api, jobURL, heading, outcome, verification, terminal, isMovie, isTV, picksOf, outputsOf, pickCode, pickName, importFailed, canRetitle, waitingPart, shareOf, filmName, listWords, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, pad, toast, ask, during } from './lib.js';
+import { $, $$, esc, get, post, api, jobURL, heading, outcome, verification, terminal, isMovie, isTV, picksOf, outputsOf, pickCode, pickName, importFailed, importing, canRetitle, waitingPart, shareOf, filmName, listWords, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, pad, toast, ask, during } from './lib.js';
 import { identityHTML, readIdentity, wireIdentity, runtimeOf, fits, nameOfIdentity } from './identity.js';
 import { stageText, nameOf, readyAt } from './now.js';
 import { clearButton } from './discs.js';
@@ -96,7 +96,8 @@ const wireReview = (form, j, refresh) => {
     during(go, 'Importing…', async () => {
       const r = await post(`/api/reviews/${encodeURIComponent(j.id)}/approve`, { ...id, episodes });
       const warn = r.warnings || [];
-      toast(warn.length ? 'Imported with warnings: ' + warn.join('; ') : waitingPart(r) ? `Saved as disc ${r.part.number} of ${r.part.total}. Insert the next disc.` : 'Imported', warn.length > 0);
+      if (r.stage === 'handoff') toast(importing(r));
+      else toast(warn.length ? 'Imported with warnings: ' + warn.join('; ') : waitingPart(r) ? `Saved as disc ${r.part.number} of ${r.part.total}. Insert the next disc.` : 'Imported', warn.length > 0);
       refresh();
     });
   };

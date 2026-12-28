@@ -145,25 +145,20 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 			already = sizes
 		}
 	}
-	allThere := true
-	for _, o := range s.Outputs {
-		allThere = allThere && already[o.Size]
+	var send []string
+	for _, o := range outs {
+		if !already[o.Size] {
+			send = append(send, o.Path)
+		}
 	}
 	res := arr.ImportResult{Rejected: map[string][]string{}, ItemID: item.ID}
-	if allThere {
+	if len(send) == 0 {
 		job.logf("%s already has every file", client.Kind)
 	} else {
-		if res, err = client.Import(ctx, dir, arr.ImportOptions{Wait: wait, Files: paths, Quality: importQuality(client.Kind, s)}); err != nil {
+		if res, err = client.Import(ctx, dir, arr.ImportOptions{Wait: wait, Files: send, Quality: importQuality(client.Kind, s)}); err != nil {
 			return err
 		}
 		job.logf("%s was given %d file(s)", client.Kind, res.Imported)
-		// A file it already holds is rejected as "not an upgrade"; that
-		// one is in, not left out.
-		for _, o := range s.Outputs {
-			if already[o.Size] {
-				delete(res.Rejected, filepath.Base(o.Path))
-			}
-		}
 		if len(res.Rejected) > 0 {
 			job.warn(fmt.Sprintf("%s rejected %s", client.Kind, res.DescribeRejected()))
 		}

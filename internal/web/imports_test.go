@@ -1,0 +1,98 @@
+package web
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sourcequality/media-ripper/internal/config"
+	"github.com/sourcequality/media-ripper/internal/metadata"
+	"github.com/sourcequality/media-ripper/internal/pipeline"
+)
+
+// An import that takes long does not keep the request waiting: it goes on,
+// and the disc shows it. Failed ones can be checked, and what they left in
+// staging is reported and deleted on demand.
+func TestImportEndpoints(t *testing.T) {
+	was := answerWait
+	answerWait = 50 * time.Millisecond
+	t.Cleanup(func() { answerWait = was })
+	lib := t.TempDir()
+	busy := make(chan struct{})
+	radarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		say := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+		file := map[string]any{"path": filepath.Join(lib, "film.mkv"), "size": 4}
+		switch r.URL.Path {
+		case "/api/v3/movie", "/api/v3/movie/lookup":
+			say([]any{map[string]any{"id": 7, "title": "Film", "tmdbId": 5, "path": lib}})
+		case "/api/v3/command":
+			<-busy
+			say([]any{})
+		case "/api/v3/moviefile":
+			say([]any{file})
+		case "/api/v3/filesystem":
+			say(map[string]any{"files": []any{file}})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(radarr.Close)
+	var out string
+	st, do := testServer(t, func(cfg *config.Config) {
+		out = cfg.Output.Path
+		cfg.Arr.Radarr = config.ArrApp{Enabled: true, URL: radarr.URL, APIKey: "k", ImportMode: "move"}
+	})
+	staged := filepath.Join(out, "_incoming", "Film", "film.mkv")
+	record := func(id, why string) {
+		t.Helper()
+		_ = os.MkdirAll(filepath.Dir(staged), 0o755)
+		if err := os.WriteFile(staged, []byte("film"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AppendHistory(pipeline.Job{ID: id, Stage: pipeline.StageDone, FinishedAt: time.Now().Add(time.Minute),
+			Identity: &metadata.Identity{Kind: metadata.KindMovie, Title: "Film", TMDBID: 5},
+			Outputs:  []pipeline.Output{{Path: staged, Size: 4, Import: why}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("one", "not imported: radarr: ManualImport did not finish within 10m0s")
+
+	code, body := do("POST", "/api/jobs/one/retry-import", "")
+	if code != 202 || !strings.Contains(body, `"handoff"`) || !strings.Contains(body, `"one"`) {
+		t.Fatalf("a long import: %d %s", code, body)
+	}
+	if _, body := do("GET", "/api/status?lean=1", ""); !strings.Contains(body, `"finishing"`) || !strings.Contains(body, `"handoff"`) {
+		t.Fatalf("status: %s", body)
+	}
+	if code, body := do("POST", "/api/jobs/one/retry-import", ""); code != 400 || !strings.Contains(body, "already importing") {
+		t.Fatalf("a second one: %d %s", code, body)
+	}
+	close(busy)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, body := do("GET", "/api/history", ""); strings.Contains(body, `"import": "imported"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the import was not carried on")
+		}
+	}
+
+	record("two", "not imported: radarr: ManualImport did not finish within 10m0s")
+	if code, body := do("POST", "/api/imports/check", ""); code != 200 || !strings.Contains(body, `"imported": 1`) || !strings.Contains(body, `"missing": 0`) {
+		t.Fatalf("check: %d %s", code, body)
+	}
+	if _, body := do("GET", "/api/status?lean=1", ""); !strings.Contains(strings.Join(strings.Fields(body), ""), `"staged":{"files":1,"bytes":4}`) {
+		t.Fatalf("status: %s", body)
+	}
+	if code, body := do("DELETE", "/api/imports/staged", ""); code != 200 || !strings.Contains(body, `"files": 1`) || !strings.Contains(body, `"kept": 0`) {
+		t.Fatalf("delete: %d %s", code, body)
+	}
+	if _, err := os.Stat(staged); !os.IsNotExist(err) {
+		t.Fatal("still there")
+	}
+}

@@ -93,7 +93,7 @@ const SECTIONS = [
   { title: 'Sonarr', groups: [{ fields: app('sonarr', 'Sonarr') }] },
   { title: 'Import', groups: [{ fields: [
     S('arr.import_policy', 'Automatic import', 'select', { basic: 1, wide: 1, options: [['confident', 'Verified discs and movies with matching runtime'], ['verified', 'Verified discs only'], ['always', 'All discs']], hint: 'Other discs need review' }),
-    S('arr.staging_subdir', 'Staging folder', 'text', { hint: 'Inside the library folder' }), S('arr.import_timeout', 'Import timeout', 'duration'),
+    S('arr.staging_subdir', 'Staging folder', 'text', { hint: 'Inside the library folder' }), S('arr.import_timeout', 'Import timeout', 'duration', { hint: 'Extended for large files' }),
   ] }] },
   { title: 'Google Sheet', groups: [{ fields: [
     S('sheet.url', 'Sheet link', 'secret', { basic: 1, wide: 1, hint: 'File, Share, Publish to web. Select the tab and Microsoft Excel (.xlsx). Read-only. Anyone with the link can view the tab' }),

@@ -294,11 +294,33 @@ func TestApproveDuringAnotherImport(t *testing.T) {
 	}
 }
 
+// Discord takes no answer after 15 minutes, so a long import is announced
+// first; its own message says how it ended.
+func TestDiscordLongImport(t *testing.T) {
+	was := discordWait
+	discordWait = 50 * time.Millisecond
+	t.Cleanup(func() { discordWait = was })
+	e, app := twoFilms(t)
+	e.cfg.Arr.ImportPolicy = PolicyVerified
+	e.set(t)
+	app.hold = true
+	e.run(t)
+	e.insert(t, "fp-a", "WRONG_MOVIE")
+	e.waitReviews(t, 1)
+	id := e.m.Reviews()[0].ID
+	if got := e.m.DiscordAction(context.Background(), "mr:approve:"+id); got != "📥 Importing" {
+		t.Fatalf("answer = %q", got)
+	}
+	app.waitStarted(t, 1)
+	app.letGo()
+	e.waitHistory(t, func(j Job) bool { return j.ID == id && j.Stage == StageDone && !importFailed(j) })
+}
+
 func (e *env) waitReviews(t *testing.T, n int) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); len(e.st.Reviews()) < n; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); len(e.m.Reviews()) < n; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("%d reviews, want %d", len(e.st.Reviews()), n)
+			t.Fatalf("%d reviews, want %d", len(e.m.Reviews()), n)
 		}
 	}
 }
