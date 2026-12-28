@@ -146,7 +146,7 @@ func runRollback() error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s replaces %s after: systemctl restart media-ripper (or restart the container)\n%s is not installed again automatically.\n", to, from, from)
+	fmt.Printf("Rolled back from %s to %s. To apply, run: systemctl restart media-ripper (Docker: docker restart media-ripper)\n", from, to)
 	return nil
 }
 

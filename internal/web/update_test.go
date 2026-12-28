@@ -51,7 +51,7 @@ func TestUpdateEndpoints(t *testing.T) {
 		t.Fatalf("status: %d %s", code, body)
 	}
 	// This release has no program for any machine.
-	if code, body := do("POST", "/api/update/install"); code != 400 || !strings.Contains(body, "the release has no") {
+	if code, body := do("POST", "/api/update/install"); code != 400 || !strings.Contains(body, "release has no") {
 		t.Fatalf("install: %d %s", code, body)
 	}
 

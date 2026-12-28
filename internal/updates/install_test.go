@@ -297,7 +297,7 @@ func TestFailedDownloadIsShownAndRetried(t *testing.T) {
 	w := watch(t, g, d, "v1.0.0")
 	w.start(t)
 	s := w.waitStatus(t, "the error", func(s *Status) bool { return s != nil && s.Error != "" })
-	if s.State != Available || !strings.Contains(s.Error, "download") {
+	if s.State != Available || !strings.Contains(s.Error, "bytes") {
 		t.Fatalf("status %+v", s)
 	}
 	g.mu.Lock()

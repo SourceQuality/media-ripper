@@ -50,9 +50,9 @@ func (r *Release) installable() error {
 	case !releaseTag.MatchString(r.Tag): // it becomes a file name
 		return fmt.Errorf("unexpected version name %q", r.Tag)
 	case r.asset == nil || r.asset.State != "uploaded":
-		return errors.New("the release has no " + assetName())
+		return errors.New("release has no " + assetName())
 	case !strings.HasPrefix(r.asset.Digest, "sha256:"):
-		return errors.New("the release has no checksum")
+		return errors.New("release has no checksum")
 	case r.asset.Size <= 0 || r.asset.Size > maxBuildSize:
 		return fmt.Errorf("unexpected size: %d bytes", r.asset.Size)
 	}
@@ -74,7 +74,7 @@ func (w *Watcher) fetch(ctx context.Context, r *Release) (Build, error) {
 	}
 	if w.Dir.verify(b) != nil { // not there yet from before a restart
 		if err := w.download(ctx, r, b); err != nil {
-			return Build{}, fmt.Errorf("download: %w", err)
+			return Build{}, err
 		}
 		if err := w.Dir.verify(b); err != nil {
 			return Build{}, err
@@ -116,10 +116,10 @@ func (w *Watcher) download(ctx context.Context, r *Release, b Build) error {
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, r.asset.Size+1))
 	if err == nil && n != r.asset.Size {
-		err = fmt.Errorf("got %d bytes of %d", n, r.asset.Size)
+		err = fmt.Errorf("incomplete download, %d of %d bytes", n, r.asset.Size)
 	}
 	if err == nil && hex.EncodeToString(h.Sum(nil)) != b.SHA256 {
-		err = errors.New("the checksum does not match")
+		err = errors.New("checksum mismatch")
 	}
 	if err == nil {
 		err = f.Chmod(0o755)

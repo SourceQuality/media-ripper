@@ -311,7 +311,7 @@ func (d Dir) RollBack(installed string) (from, to string, err error) {
 		return "", "", err
 	}
 	if s.Current == nil {
-		return "", "", fmt.Errorf("no update to undo in %s", d.Path)
+		return "", "", fmt.Errorf("no update found in %s; run this as the user of the service", d.Path)
 	}
 	if err := d.verify(*s.Current); errors.Is(err, errNotOurs) {
 		return "", "", err
