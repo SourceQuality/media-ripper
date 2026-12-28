@@ -87,7 +87,7 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 		return fmt.Errorf("%s: %w", c.Kind, err)
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if resp.StatusCode == http.StatusUnauthorized {
 		return fmt.Errorf("%s: invalid api key", c.Kind)
 	}
@@ -132,6 +132,8 @@ type Episode struct {
 	Number  int
 	Title   string
 	Runtime time.Duration
+	// Picture is the address of its official picture. Only Season has it.
+	Picture string
 }
 
 func parseItem(raw map[string]any) Item {
@@ -202,6 +204,21 @@ func (c *Client) InLibrary(ctx context.Context, it Item) (Item, bool, error) {
 		p := parseItem(r)
 		if (c.Kind == Radarr && p.TMDBID == it.TMDBID) || (c.Kind == Sonarr && p.TVDBID == it.TVDBID) {
 			return p, true, nil
+		}
+	}
+	return Item{}, false, nil
+}
+
+// SeriesByTMDB finds a series in Sonarr by its TMDB id. Sonarr filters by
+// the TVDB id only, so this reads the whole list.
+func (c *Client) SeriesByTMDB(ctx context.Context, id int) (Item, bool, error) {
+	var raw []map[string]any
+	if err := c.do(ctx, http.MethodGet, "/series", nil, nil, &raw); err != nil {
+		return Item{}, false, err
+	}
+	for _, r := range raw {
+		if it := parseItem(r); id > 0 && it.TMDBID == id {
+			return it, true, nil
 		}
 	}
 	return Item{}, false, nil
@@ -304,6 +321,23 @@ func (c *Client) WaitReady(ctx context.Context, it Item, wait time.Duration) err
 
 // Episodes lists a library series' episodes (Sonarr only).
 func (c *Client) Episodes(ctx context.Context, seriesID int) ([]Episode, error) {
+	return c.episodes(ctx, url.Values{"seriesId": {strconv.Itoa(seriesID)}})
+}
+
+// Season lists one season of a library series, with its official pictures
+// (Sonarr only).
+func (c *Client) Season(ctx context.Context, seriesID, season int) ([]Episode, error) {
+	eps, err := c.episodes(ctx, url.Values{"seriesId": {strconv.Itoa(seriesID)}, "seasonNumber": {strconv.Itoa(season)}, "includeImages": {"true"}})
+	out := eps[:0]
+	for _, e := range eps {
+		if e.Season == season {
+			out = append(out, e)
+		}
+	}
+	return out, err
+}
+
+func (c *Client) episodes(ctx context.Context, q url.Values) ([]Episode, error) {
 	if c.Kind != Sonarr {
 		return nil, nil
 	}
@@ -312,13 +346,27 @@ func (c *Client) Episodes(ctx context.Context, seriesID int) ([]Episode, error) 
 		EpisodeNumber int    `json:"episodeNumber"`
 		Title         string `json:"title"`
 		Runtime       int    `json:"runtime"`
+		Images        []struct {
+			CoverType string `json:"coverType"`
+			URL       string `json:"url"`
+			RemoteURL string `json:"remoteUrl"`
+		} `json:"images"`
 	}
-	if err := c.do(ctx, http.MethodGet, "/episode", url.Values{"seriesId": {strconv.Itoa(seriesID)}}, nil, &raw); err != nil {
+	if err := c.do(ctx, http.MethodGet, "/episode", q, nil, &raw); err != nil {
 		return nil, err
 	}
 	out := make([]Episode, 0, len(raw))
 	for _, e := range raw {
-		out = append(out, Episode{Season: e.SeasonNumber, Number: e.EpisodeNumber, Title: e.Title, Runtime: time.Duration(e.Runtime) * time.Minute})
+		ep := Episode{Season: e.SeasonNumber, Number: e.EpisodeNumber, Title: e.Title, Runtime: time.Duration(e.Runtime) * time.Minute}
+		for _, img := range e.Images {
+			if strings.EqualFold(img.CoverType, "screenshot") {
+				ep.Picture = img.RemoteURL
+				if ep.Picture == "" { // Sonarr 3
+					ep.Picture = img.URL
+				}
+			}
+		}
+		out = append(out, ep)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Season != out[j].Season {

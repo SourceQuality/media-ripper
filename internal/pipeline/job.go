@@ -156,7 +156,9 @@ type Job struct {
 	ejectTries   int
 	// copyWaiting: a title is waiting for another job's copy to finish.
 	copyWaiting bool
-	rt          *runtime
+	// view is the title being ripped, for the live picture.
+	view *ripView
+	rt   *runtime
 }
 
 // CatalogDisc identifies a disc within a catalogued release.

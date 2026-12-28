@@ -58,6 +58,7 @@ export const wireIdentity = (root, changed = () => {}, searchNow = false) => {
         q('title').value = x.title; q('year').value = x.year || '';
         ident.dataset.tmdb = x.tmdb_id || ''; ident.dataset.tvdb = x.tvdb_id || '';
         $$('button', found).forEach(o => o.setAttribute('aria-pressed', String(o === b)));
+        ident.dispatchEvent(new Event('input', { bubbles: true })); // as if typed
       });
     } catch (e) {
       if (me === asked) found.textContent = e.message;

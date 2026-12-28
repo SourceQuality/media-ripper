@@ -124,6 +124,7 @@ mkdir -p "$outdir"
 echo 'PRGC:5017,0,"Saving to MKV file"'
 echo 'PRGV:0,0,65536'
 echo 'PRGV:32768,32768,65536'
+[ -n "$FAKE_GROWING" ] && cat "$FAKE_GROWING" > "$outdir/Disc_t0${title}.mkv"
 [ -n "$FAKE_SLOW" ] && sleep "$FAKE_SLOW"
 head -c 100000 /dev/zero > "$outdir/Disc_t0${title}.mkv"
 echo 'PRGV:65536,65536,65536'

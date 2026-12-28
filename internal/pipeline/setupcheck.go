@@ -55,10 +55,13 @@ func (m *Manager) SetupCheck(ctx context.Context) []SetupItem {
 			return SetupItem{"Films on several discs", "warn", "mkvmerge is missing, so discs cannot be joined; install mkvtoolnix"}
 		},
 		func() SetupItem {
-			if err := m.PreviewsAvailable(); err != nil {
-				return SetupItem{"Previews while labelling", "warn", err.Error()}
+			if err := m.PicturesAvailable(); err != nil {
+				return SetupItem{"Stills and previews", "warn", err.Error()}
 			}
-			return SetupItem{"Previews while labelling", "ok", "ffmpeg can read discs"}
+			if err := m.PreviewsAvailable(); err != nil {
+				return SetupItem{"Stills and previews", "warn", "of ripped files only, not of a disc being labelled: " + err.Error()}
+			}
+			return SetupItem{"Stills and previews", "ok", "ffmpeg can read ripped files and discs"}
 		},
 		func() SetupItem {
 			if !cfg.Metadata.OCR.Enabled {

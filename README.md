@@ -312,11 +312,29 @@ start. Radarr and Sonarr can be tested before saving, and **Setup check** goes
 through everything a rip depends on. Saving rewrites the file without
 comments, so keep `config.example.yaml` as the reference.
 
+**Seeing what a title is.** While you check titles, each has a still from the
+ripped file and a Play button, which works for DVDs, Blu-rays and 4K alike (4K
+shows about one picture a second, with its sound). A TV episode also gets its
+official picture next to it, which follows the season and episode you type. It
+comes from Sonarr when the series is in it, else from TMDB when
+`metadata.tmdb_api_key` is set and `metadata.provider` is `auto` or `tmdb`. Files that were not handed to Radarr or Sonarr
+can be played from the disc's page. While you *label* a disc nothing is ripped
+yet, so there the stills come from the disc itself: that takes an ffmpeg with
+libbluray, and works for playlists on Blu-rays, not for DVDs or lone clips.
+
+**The picture while it rips.** The drive's panel shows a picture from the
+title being ripped, about every ten seconds. It never reads the disc: it is
+taken from the last few megabytes of the file MakeMKV is writing, at the lowest
+priority, and only while the page is open in front of someone. If it cannot be
+made there is no picture, and the rip goes on as if nobody had asked.
+
 `GET /api/status`, `/api/history`, `/api/series`, `/api/film-sets` and
 `/api/config` give the same as JSON (`PUT /api/config` saves);
 `POST /api/series/next` with `{"series":"tmdb:1668","season":1,"next":5}` sets
 the episode the next disc of a season starts with, and `/api/series/reset`
-starts the season over.
+starts the season over. `/api/jobs/{id}/live` is the picture of a running rip
+as a JPEG (204 when there is none), `/api/jobs/{id}/titles/{n}/thumb` and
+`/preview?start=60` a still and a video of a title.
 
 State lives in `workspace/state/`: `history.jsonl`, `discs.json` (ripped
 fingerprints), `series.json` (next episode per season), `filmsets.json`
