@@ -30,6 +30,9 @@ const sourceManual = "manual"
 // needsReview reports whether a delivered job should wait for a person
 // instead of being imported straight away.
 func needsReview(s Job, rt *runtime) bool {
+	if len(s.Outputs) > 0 && maybeHalf(s, rt.cfg) {
+		return true
+	}
 	if rt.arrFor(s.Identity) == nil || len(s.Outputs) == 0 {
 		return false // nothing would be imported anyway
 	}
@@ -260,6 +263,7 @@ func episodeName(id *metadata.Identity, ep int) string {
 // job's warnings; otherwise they go, as for a new import.
 func (m *Manager) restage(job *Job, keepWarnings bool) (err error) {
 	var undo [][2]string
+	var emptied []string
 	defer func() {
 		if err != nil {
 			for i := len(undo) - 1; i >= 0; i-- {
@@ -296,6 +300,7 @@ func (m *Manager) restage(job *Job, keepWarnings bool) (err error) {
 				return fmt.Errorf("rename %s: %w", filepath.Base(o.Path), err)
 			}
 			undo = append(undo, [2]string{o.Path, dest})
+			emptied = append(emptied, filepath.Dir(o.Path))
 			job.logf("renamed %s → %s", filepath.Base(o.Path), filepath.Base(dest))
 			o.Path = dest
 		}
@@ -304,6 +309,9 @@ func (m *Manager) restage(job *Job, keepWarnings bool) (err error) {
 	}
 	if len(outs) == 0 {
 		return errors.New("no delivered files left to import")
+	}
+	for _, dir := range emptied {
+		removeEmptyUpTo(dir, filepath.Join(cfg.Output.Path, cfg.Arr.StagingSubdir))
 	}
 	job.set(func(j *Job) {
 		j.Outputs = outs
@@ -416,6 +424,9 @@ func (m *Manager) DiscordAction(ctx context.Context, customID string, values ...
 		}
 		if len(j.Warnings) > 0 {
 			return fmt.Sprintf("Imported %d of %d; %s", imported, len(j.Outputs), strings.Join(j.Warnings, "; "))
+		}
+		if imported == 0 { // no Radarr or Sonarr: straight into the library
+			return "✅ Approved"
 		}
 		return fmt.Sprintf("✅ Approved and imported %d title(s)", imported)
 	case "retry":

@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -133,18 +134,71 @@ func (m *Manager) detectPart(job *Job, id *metadata.Identity, sel *selector.Sele
 	}
 	length := main[0].Title.Duration
 	share := float64(length) / float64(id.Runtime)
-	if share < 0.25 || share > 0.8 || absDur(length-id.Runtime) <= job.rt.cfg.Selection.MovieRuntimeTolerance.D() {
-		return nil
-	}
 	s := job.Snapshot()
 	number := id.Disc
 	if number == 0 && s.CatalogDisc != nil {
 		number = s.CatalogDisc.Index
 	}
+	if total := m.awaitedPart(id, number); total > 0 {
+		return &DiscPart{Number: number, Total: total, Auto: true}
+	}
+	if share < 0.25 || share > 0.8 || absDur(length-id.Runtime) <= job.rt.cfg.Selection.MovieRuntimeTolerance.D() {
+		return nil
+	}
 	if number <= 0 || number > maxDiscs || m.hasWholeFilm(id) {
 		return nil
 	}
 	return &DiscPart{Number: number, Total: max(2, number, int(math.Round(1/share))), Auto: true}
+}
+
+// awaitedPart returns how many discs a film has when it waits for this disc
+// number and the listed length says nothing: a person has put a disc as long
+// as the whole listed film down as one part, so the listing is a shorter cut.
+func (m *Manager) awaitedPart(id *metadata.Identity, number int) int {
+	set, ok := m.deps.Store.FilmSet(filmSetID(id))
+	if !ok {
+		return 0
+	}
+	awaited, longCut := false, false
+	for _, n := range set.Missing() {
+		awaited = awaited || n == number
+	}
+	for _, p := range set.Parts {
+		longCut = longCut || float64(p.Duration) > 0.8*float64(id.Runtime)
+	}
+	if !awaited || !longCut {
+		return 0
+	}
+	return set.Total
+}
+
+// discNumber finds a disc number in a label: "FILM_DISC_2", "FILM_D2". A
+// volume or part number is not one: it is usually in the film's own title.
+var discNumber = regexp.MustCompile(`(?i)(?:^|[ _.-])(?:DISC|DISK|DVD|BD|D)[ _.-]*0*[1-9]\d?(?:$|[ _.-])`)
+
+// numberedDisc reports whether a movie's disc is labelled as one of several.
+func numberedDisc(s Job) bool {
+	return s.Identity != nil && s.Identity.Kind == metadata.KindMovie && discNumber.MatchString(s.Label)
+}
+
+// maybeHalf reports whether a movie that would be filed as a whole film may be
+// only a part of one: its disc is labelled as one of several (half of a long
+// cut can be as long as the listed, shorter one), or it is much shorter than
+// the film. Such a disc stays in staging for a person, with or without Radarr,
+// unless TheDiscDB verified it or everything is to be imported.
+func maybeHalf(s Job, cfg *config.Config) bool {
+	id := s.Identity
+	if cfg.Arr.ImportPolicy == PolicyAlways || !id.Identified() || id.Kind != metadata.KindMovie || id.Source == sourceManual || s.Part != nil {
+		return false
+	}
+	if s.HashMatched || s.CatalogMatched > 0 && s.CatalogMatched == s.CatalogCompared {
+		return false
+	}
+	main := mainPicks(s.Selection)
+	if len(main) != 1 {
+		return false
+	}
+	return numberedDisc(s) || float64(main[0].Title.Duration) < 0.8*float64(id.Runtime)
 }
 
 // hasWholeFilm reports whether another disc already gave the whole film.
