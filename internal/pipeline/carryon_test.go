@@ -60,6 +60,10 @@ func (e *env) nextDisc(t *testing.T, mode string) {
 
 func (e *env) ripAs(t *testing.T, id string, as *ReviewEdit, labels ...TitleLabel) {
 	t.Helper()
+	if as != nil { // labelling adds the episodes to it
+		own := *as
+		as = &own
+	}
 	if err := e.m.SubmitLabels(id, LabelDecision{Action: "rip", Labels: labels, Identity: as}); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +181,8 @@ func TestCorrectedTitleWithTheDiscOut(t *testing.T) {
 	if err := os.WriteFile(ripped, []byte("movie"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	job.Ejected, job.DryRun, job.titleChange = true, false, &otherFilm
+	as := otherFilm
+	job.Ejected, job.DryRun, job.titleChange = true, false, &as
 	rs := openResume(ws, job, true)
 	if err := rs.markRipped(job.Selection.Picks[0].Title.ID, ripped); err != nil {
 		t.Fatal(err)
