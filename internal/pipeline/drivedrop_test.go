@@ -393,6 +393,15 @@ func (r *runner) isBusy() bool {
 	return r.busy
 }
 
+// An update would forget that the disc was given up on.
+func TestGivenUpDiscHoldsAnUpdateBack(t *testing.T) {
+	e, h, _, _ := givenUpWhileAway(t)
+	e.waitBusy(t, "drive not responding")
+	d := h.reconnect("/dev/sr1", "usb2/2-1.3", "fp-bad", drive.DiscOK)
+	eventually(t, "the eject", func() bool { return d.ejectCount() == 1 })
+	e.waitBusy(t, "")
+}
+
 // Tried in another drive, the disc is read there.
 func TestGivenUpDiscIsReadByAnotherDrive(t *testing.T) {
 	_, h, _, scans := givenUpWhileAway(t)

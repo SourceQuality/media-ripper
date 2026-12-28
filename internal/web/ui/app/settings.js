@@ -1,6 +1,6 @@
 // Every setting, in plain groups, with search. The form stays in memory
 // while other pages are open, so unsaved changes are not lost.
-import { $, $$, esc, api, get, post, toast, ask, during, plural, cap } from './lib.js';
+import { $, $$, esc, api, get, post, toast, ask, during, dialog, plural, cap, canInstall, updateState } from './lib.js';
 
 const S = (key, label, type, more = {}) => ({ key, label, type, ...more });
 const app = (kind, name) => [
@@ -147,12 +147,14 @@ const SECTIONS = [
     ] },
   ] },
   { title: 'Updates and logging', groups: [{ fields: [
-    S('updates.check', 'Check for updates', 'bool'), S('updates.repo', 'GitHub repository', 'text'), S('updates.token', 'GitHub token', 'secret', { hint: 'Required for a private repository. Read access only' }),
+    S('updates.version', 'Version', 'update', { basic: 1, wide: 1 }),
+    S('updates.check', 'Check for updates', 'bool', { basic: 1 }), S('updates.auto', 'Install updates automatically', 'bool', { basic: 1, hint: 'When no disc is in a drive' }),
+    S('updates.repo', 'GitHub repository', 'text'), S('updates.token', 'GitHub token', 'secret', { hint: 'Required for a private repository. Read access only' }),
     S('log.level', 'Log level', 'select', { options: [['debug', 'Debug'], ['info', 'Info'], ['warn', 'Warning'], ['error', 'Error']] }), S('log.format', 'Log format', 'select', { options: [['text', 'Text'], ['json', 'JSON']] }),
   ] }] },
 ];
 const FIELDS = SECTIONS.flatMap(s => s.groups.flatMap(g => g.fields));
-const CONTROLS = new Set(['app-test', 'sheet-test', 'invite', 'notify-test', 'password', 'token', 'tls']);
+const CONTROLS = new Set(['app-test', 'sheet-test', 'invite', 'notify-test', 'password', 'token', 'tls', 'update']);
 
 const slug = t => t.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 const fid = key => 'f-' + key.replace(/\./g, '-');
@@ -179,6 +181,7 @@ const control = (f, v, locked) => {
     case 'sheet-test': return '<span class="actions"><button type="button" data-sheet-test>Test</button><span role="status" class="small"></span></span>';
     case 'invite': return `<a class="btn" ${at} target="_blank" rel="noopener">Invite bot</a>`;
     case 'notify-test': return '<span class="actions"><button type="button" data-notify>Send test</button><span role="status" class="small"></span></span>';
+    case 'update': return '<span class="actions" data-update><span></span><button type="button">Check now</button><button type="button" hidden>Install</button><span role="status" class="small"></span></span>';
     case 'tls': return state.tls ? `<span class="small">${state.tls.mode === 'auto' ? 'Self-signed' : 'Custom'}, expires ${esc(new Date(state.tls.expires).toLocaleDateString())}. SHA-256 fingerprint:<br><code>${esc(state.tls.fingerprint)}</code></span>` : '<span class="soft">HTTPS is off</span>';
     case 'password': return '<span class="actions"><input type="password" data-pw="old" placeholder="Current password" aria-label="Current password" autocomplete="current-password"><input type="password" data-pw="new" placeholder="New password (8+ characters)" aria-label="New password" autocomplete="new-password"><button type="button" data-pw="save">Change password</button></span>';
     case 'token': { const is = state.secrets['auth.api_token_hash']; return `<span class="actions"><button type="button" data-token="new">${is ? 'Replace token' : 'Create token'}</button>${is ? '<button type="button" data-token="revoke">Revoke token</button>' : ''}</span><code data-token="value"></code>`; }
@@ -204,7 +207,8 @@ const build = () => {
         : s.groups.map((g, i) => `<div class="panel" data-group><h2>${esc(g.title || s.title)}</h2><div class="fields">${g.fields.map(field).join('')}</div></div>`).join('')}
       <p class="soft" data-none hidden>Advanced settings only</p></section>`).join('')}
       <p class="panel quiet" data-nohit hidden>No matches</p>
-      <div class="savebar" hidden><span class="grow" role="status"></span><button type="button" data-undo>Discard changes</button><button type="submit" class="primary">Save</button></div></form></div>`;
+      <div class="savebar" hidden><span class="grow" role="status"></span><button type="button" data-undo>Discard changes</button><button type="submit" class="primary">Save</button></div>
+      <div class="savebar" data-restart hidden><span class="grow" role="status"></span><button type="button">Cancel</button><button type="button" class="primary">Restart</button></div></form></div>`;
   for (const f of FIELDS.filter(f => f.type === 'secret')) $('#' + fid(f.key), root)?.setAttribute('aria-labelledby', fid(f.key) + '-name');
   baseline = JSON.stringify(collect());
   wire(); invite(); arrange();
@@ -237,6 +241,7 @@ const bar = () => {
   const n = changes();
   $('.savebar', root).hidden = !n;
   if (n) $('.savebar [role=status]', root).textContent = plural(n, 'unsaved change');
+  showRestart();
   tell();
 };
 
@@ -271,6 +276,61 @@ const invite = () => {
 const load = async () => { state = await get('/api/config'); cleared = new Set(); };
 const rebuild = async parent => { const at = root?.parentNode || parent; const old = root; build(); if (at) old ? old.replaceWith(root) : at.append(root); tell(); };
 
+// What the server said last. The page is told every two seconds, and text
+// that is written again loses its selection.
+let status = {};
+const put = (e, text) => { if (e.textContent !== text) e.textContent = text; };
+export const show = s => {
+  if (state && status.started && s.started !== status.started) state.restart_required = [];
+  status = s;
+  if (root) { showUpdate(); showRestart(); }
+};
+
+// showRestart offers the restart that some of the saved settings need.
+const showRestart = () => {
+  const box = $('[data-restart]', root), r = status.restart, waiting = r?.state === 'waiting', [cancel, go] = $$('button', box);
+  box.hidden = !(r || state.restart_required.length) || changes() > 0;
+  put($('[role=status]', box), !r ? 'Restart required' : waiting ? `Restart waiting: ${r.busy}` : r.state === 'failed' ? `Restart failed: ${r.error}` : 'Restarting…');
+  cancel.hidden = !waiting;
+  go.hidden = r?.state === 'restarting';
+  if (!('busy' in go.dataset)) put(go, waiting ? 'Restart now' : 'Restart');
+};
+const after = busy => {
+  if (busy === 'disc in drive') return 'The disc is read again after the restart.';
+  if (busy === 'labels needed') return 'Unsaved labels will be lost.';
+  if (busy === 'next disc mode set') return 'It will be reset.';
+  if (busy !== 'rip in progress' && busy !== 'copying') return '';
+  if (!state.config.output.resume || state.restart_required.includes('workspace')) return 'Unfinished titles will be lost.';
+  return 'It resumes after the restart.' + (busy === 'copying' ? '' : ' The current title starts over.');
+};
+const whenBusy = busy => new Promise(done => {
+  const d = dialog(`<h2>Restart now?</h2><p>${esc(cap(busy))}. ${after(busy)}</p>
+    <div class="actions end"><button data-close>Cancel</button><button data-pick="wait">Restart when idle</button><button class="primary" data-pick="now">Restart now</button></div>`, 'ask');
+  let pick = null;
+  $$('[data-pick]', d).forEach(b => b.onclick = () => { pick = { [b.dataset.pick]: true }; d.close(); });
+  d.addEventListener('close', () => done(pick));
+});
+const restart = async () => {
+  let r = await post('/api/restart', { now: status.restart?.state === 'waiting' });
+  if (r.state === 'busy') {
+    const pick = await whenBusy(r.busy);
+    if (!pick) return;
+    r = await post('/api/restart', pick);
+  }
+  status.restart = r;
+  status.next_url = r.next_url || status.next_url;
+};
+
+// showUpdate keeps the version row current; none is what to say without an update.
+const showUpdate = none => {
+  const row = $('[data-update]', root), u = status.update;
+  const [version, state] = $$('span', row), install = $$('button', row)[1];
+  put(version, status.version || '');
+  install.hidden = !canInstall(u);
+  if (u || none || state.dataset.tag) put(state, u ? [`${u.tag} available`, updateState(u)].filter(Boolean).join('. ') : none || '');
+  state.className = u?.error ? 'small bad' : 'small'; state.dataset.tag = u?.tag || '';
+};
+
 const wire = () => {
   const form = $('form', root);
   form.oninput = () => { invite(); bar(); };
@@ -280,7 +340,7 @@ const wire = () => {
       const r = await api('PUT', '/api/config', { config: collect(), clear_secrets: removed() });
       state = r; cleared = new Set();
       await rebuild();
-      toast(r.restart_required.length ? 'Saved. Restart required.' : 'Saved');
+      toast('Saved');
     });
   };
   $('[data-undo]', root).onclick = async () => { cleared = new Set(); await rebuild(); };
@@ -319,6 +379,16 @@ const wire = () => {
     try { await post('/api/notify/test'); out.className = 'small good'; out.textContent = 'Sent'; } catch (x) { out.className = 'small bad'; out.textContent = x.message; }
     b.disabled = false;
   };
+  const [look, install] = $$('[data-update] button', root);
+  look.onclick = () => during(look, 'Checking…', async () => { const u = await post('/api/update/check'); status.update = u; showUpdate('Up to date'); });
+  install.onclick = () => during(install, '', async () => { const u = await post('/api/update/install'); status.update = u; showUpdate(); });
+  showUpdate();
+  const [cancel, go] = $$('[data-restart] button', root);
+  // The button that was pressed may be gone afterwards; the keyboard stays here.
+  const press = (b, fn) => async () => { await during(b, '', fn); showRestart(); if (document.activeElement === document.body) [go, cancel].find(x => !x.hidden)?.focus(); };
+  go.onclick = press(go, restart);
+  cancel.onclick = press(cancel, async () => { const r = await api('DELETE', '/api/restart'); status.restart = r; });
+  showRestart();
   const pw = n => $(`[data-pw="${n}"]`, root);
   pw('save').onclick = () => during(pw('save'), 'Changing…', async () => {
     await post('/api/auth/password', { current: pw('old').value, password: pw('new').value });

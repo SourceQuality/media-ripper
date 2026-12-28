@@ -338,12 +338,7 @@ func (m *Manager) pauseForDrive(ctx context.Context, d drive.Drive, job *Job) bo
 		job.set(func(j *Job) { j.Error = msg })
 		return false
 	}
-	dir := workDir(job.rt.cfg, job)
-	if _, err := os.Stat(filepath.Join(dir, resumeFile)); err == nil {
-		if err := markInterrupted(dir, s); err != nil {
-			m.log.Warn("save paused job", "job", job.ID, "err", err)
-		}
-	}
+	m.savePaused(job, s)
 	m.log.Warn("drive disconnected; the job runs again when the disc is back", "drive", job.Drive, "job", job.ID, "attempt", n, "of", maxDriveRetries+1, "err", s.Error)
 	job.logf("attempt %d of %d failed; retrying when the drive is back", n, maxDriveRetries+1)
 	job.set(func(j *Job) {
@@ -386,6 +381,14 @@ func (j *Job) driveKey() string {
 		return j.port
 	}
 	return j.Drive
+}
+
+// retrying reports whether a drive's disc is to be tried again, or was given
+// up on and is still in.
+func (m *Manager) retrying(key string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.driveRetries[key] != nil
 }
 
 func (m *Manager) clearDriveRetry(key string) {

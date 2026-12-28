@@ -109,12 +109,16 @@ type Auth struct {
 	APITokenHash string `yaml:"api_token_hash" json:"api_token_hash"`
 }
 
-// Updates shows a notice in the web UI when a newer release is published.
+// Updates looks for newer releases, shows them in the web UI and installs
+// them.
 type Updates struct {
-	Check bool   `yaml:"check" json:"check"`
-	Repo  string `yaml:"repo" json:"repo"`
-	// Token is a GitHub token with read access, needed while the
-	// repository is private.
+	Check bool `yaml:"check" json:"check"`
+	// Auto installs a newer release by itself once the drives are empty and
+	// nothing is going on.
+	Auto bool   `yaml:"auto" json:"auto"`
+	Repo string `yaml:"repo" json:"repo"`
+	// Token is a GitHub token with read access, needed when the repository
+	// is private.
 	Token string `yaml:"token" json:"token"`
 }
 
@@ -356,7 +360,7 @@ func Default() Config {
 			CheckKey:      true,
 		},
 		Notify:  Notify{Discord: Discord{Buttons: true, Panel: true}},
-		Updates: Updates{Check: true, Repo: "SourceQuality/media-ripper"},
+		Updates: Updates{Check: true, Auto: true, Repo: "SourceQuality/media-ripper"},
 		Auth:    Auth{Enabled: true},
 		Metadata: Metadata{
 			TheDiscDB: TheDiscDB{Enabled: true, Repo: "TheDiscDb/data", API: "https://thediscdb.com/graphql", DiscFolder: "unmatched"},
@@ -412,7 +416,13 @@ func Default() Config {
 
 // Load reads the YAML file at path (if non-empty), applies environment
 // overrides, fills defaults and validates the result.
-func Load(path string) (*Config, error) {
+func Load(path string) (*Config, error) { return load(path, true) }
+
+// LoadNewer is Load for a file that a newer version may have written: it
+// leaves out the keys this version does not know.
+func LoadNewer(path string) (*Config, error) { return load(path, false) }
+
+func load(path string, strict bool) (*Config, error) {
 	cfg := Default()
 	if path != "" {
 		data, err := os.ReadFile(path)
@@ -420,7 +430,7 @@ func Load(path string) (*Config, error) {
 			return nil, fmt.Errorf("read config: %w", err)
 		}
 		dec := yaml.NewDecoder(strings.NewReader(string(data)))
-		dec.KnownFields(true)
+		dec.KnownFields(strict)
 		if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("parse config %s: %w", path, err)
 		}

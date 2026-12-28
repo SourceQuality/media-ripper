@@ -36,9 +36,15 @@ type Server struct {
 	Updates *updates.Watcher
 	// TLS describes the HTTPS certificate in use (nil when off).
 	TLS *TLSInfo
+	// Restart starts the app again; now does not wait for what is going on.
+	// Nil: that is not possible.
+	Restart func(now bool)
+	// CanStart says why the app would not start with the saved settings.
+	CanStart func() error
 
 	mu              sync.Mutex
 	restartRequired []string
+	restarting      restartState
 	auth            authState
 }
 
@@ -71,6 +77,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/film-sets/{id}/discs", s.filmSetDiscs)
 	mux.HandleFunc("DELETE /api/film-sets/{id}", s.forgetFilmSet)
 	mux.HandleFunc("GET /api/setup-check", s.setupCheck)
+	mux.HandleFunc("POST /api/update/check", s.checkUpdate)
+	mux.HandleFunc("POST /api/update/install", s.installUpdate)
+	mux.HandleFunc("POST /api/restart", s.restart)
+	mux.HandleFunc("DELETE /api/restart", s.cancelRestart)
 	mux.HandleFunc("POST /api/arr/{app}/test", s.testApp)
 	mux.HandleFunc("GET /api/checklist", s.checklist)
 	mux.HandleFunc("POST /api/checklist/test", s.testChecklist)
@@ -109,7 +119,20 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/password", s.authPassword)
 	mux.HandleFunc("POST /api/auth/token", s.authToken)
 	mux.HandleFunc("DELETE /api/auth/token", s.authToken)
-	return logRequests(s.guard(mux), s.Logger)
+	return logRequests(s.guard(s.count(mux)), s.Logger)
+}
+
+// count tells the manager about requests that a restart would cut short:
+// everything that changes something, and downloads.
+func (s *Server) count(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		restarts := r.URL.Path == "/api/restart" || strings.HasPrefix(r.URL.Path, "/api/update/")
+		// Anyone can keep a request to a public path open.
+		if !restarts && !publicPaths[r.URL.Path] && (r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, ".zip")) {
+			defer s.Manager.Begin()()
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 func logRequests(h http.Handler, log *slog.Logger) http.Handler {
@@ -172,8 +195,32 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"finishing":        snap.Finishing,
 		"storage":          snap.Storage,
 		"makemkv_key":      s.Manager.BetaKey(),
-		"update":           s.Updates.Available(),
+		"update":           s.Updates.Status(),
+		"restart":          s.restartView(),
+		"next_url":         s.nextURL(r),
 	})
+}
+
+// checkUpdate looks for a newer release now and returns it, null for none.
+func (s *Server) checkUpdate(w http.ResponseWriter, r *http.Request) {
+	if s.Updates == nil {
+		writeErr(w, http.StatusNotFound, errors.New("updates are not available here"))
+		return
+	}
+	if err := s.Updates.Check(r.Context()); err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.Updates.Status())
+}
+
+// installUpdate installs the newer release once nothing is going on.
+func (s *Server) installUpdate(w http.ResponseWriter, r *http.Request) {
+	if err := s.Updates.Install(); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, s.Updates.Status())
 }
 
 func (s *Server) history(w http.ResponseWriter, r *http.Request) {
@@ -267,6 +314,9 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	restart := s.Manager.SetConfig(&next)
 	s.mu.Lock()
 	s.restartRequired = mergeKeys(s.restartRequired, restart)
+	if s.restarting.State == "failed" {
+		s.restarting = restartState{} // it may work now
+	}
 	s.mu.Unlock()
 	if s.Logger != nil {
 		s.Logger.Info("config saved", "file", path, "restart_required", restart)

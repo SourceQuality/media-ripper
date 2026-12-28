@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -46,6 +47,7 @@ Usage:
   media-ripper eject  [DEVICE]                  open the tray
   media-ripper label  [DEVICE]                  print the disc label and fingerprint
   media-ripper passwd [-config FILE] [-user NAME]  set the web UI sign-in password
+  media-ripper rollback                         go back to the version before the last update
   media-ripper version
 
 Config file: -config FILE, $MR_CONFIG, /etc/media-ripper/config.yaml, ./config.yaml
@@ -65,10 +67,17 @@ func main() {
 	userName := fs.String("user", "", "user name (passwd)")
 	_ = fs.Parse(args)
 
+	var self updates.Process
+	switch cmd {
+	case "run", "scan", "check", "eject", "label", "passwd":
+		self = launchUpdate(cmd == "run")
+	}
 	var err error
 	switch cmd {
 	case "run":
-		err = runDaemon(*cfgPath)
+		if err = runDaemon(*cfgPath, self); errors.Is(err, errRestart) {
+			err = self.Restart()
+		}
 	case "scan":
 		err = runScan(*cfgPath, fs.Arg(0), *jsonOut)
 	case "check":
@@ -79,6 +88,8 @@ func main() {
 		err = runLabel(fs.Arg(0), *jsonOut)
 	case "passwd":
 		err = runPasswd(*cfgPath, *userName)
+	case "rollback":
+		err = runRollback()
 	case "version":
 		fmt.Println(version)
 	case "help", "-h", "--help":
@@ -108,6 +119,43 @@ func findConfig(path string) string {
 	return ""
 }
 
+// updatesDir is where updates are kept: in the home folder, like MakeMKV's
+// settings, so that nothing in the config file has to be read to find them.
+func updatesDir() updates.Dir {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return updates.Dir{}
+	}
+	return updates.Dir{Path: filepath.Join(home, ".media-ripper", "updates")}
+}
+
+// launchUpdate starts the update that replaces this program, if there is one,
+// and does not return then.
+func launchUpdate(service bool) updates.Process {
+	self, err := updatesDir().Launch(version, service)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "media-ripper %s: installed update not used: %v\n", version, err)
+	}
+	return self
+}
+
+// runRollback undoes the last update. It is the installed program that does
+// it, so it works when the update does not.
+func runRollback() error {
+	from, to, err := updatesDir().RollBack(version)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Rolled back from %s to %s. To apply, run: systemctl restart media-ripper (Docker: docker restart media-ripper)\n", from, to)
+	return nil
+}
+
+// errRestart ends the daemon so that an update can take over.
+var errRestart = errors.New("restarting to update")
+
+// restartLimit is how long the daemon may take to wind down for an update.
+const restartLimit = 90 * time.Second
+
 func newLogger(cfg *config.Config) *slog.Logger {
 	var level slog.Level
 	switch strings.ToLower(cfg.Log.Level) {
@@ -130,13 +178,27 @@ func newLogger(cfg *config.Config) *slog.Logger {
 	return slog.New(h)
 }
 
-func build(cfgPath string) (*config.Config, *pipeline.Manager, *store.Store, *slog.Logger, error) {
+// loadConfig reads the config file. unknown is about settings that a newer
+// version saved there, which are left out.
+func loadConfig(path string) (cfg *config.Config, unknown, err error) {
+	cfg, err = config.Load(path)
+	if err != nil && updatesDir().NewerRan(version) {
+		unknown = err
+		cfg, err = config.LoadNewer(path)
+	}
+	return cfg, unknown, err
+}
+
+func build(cfgPath string, updated bool) (*config.Config, *pipeline.Manager, *store.Store, *slog.Logger, error) {
 	path := findConfig(cfgPath)
-	cfg, err := config.Load(path)
+	cfg, unknown, err := loadConfig(path)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
 	log := newLogger(cfg)
+	if unknown != nil {
+		log.Warn("some settings are from a newer version and are ignored", "err", unknown)
+	}
 	if path != "" {
 		log.Info("config loaded", "file", path)
 	}
@@ -144,12 +206,12 @@ func build(cfgPath string) (*config.Config, *pipeline.Manager, *store.Store, *sl
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("open state: %w", err)
 	}
-	m := pipeline.New(pipeline.Deps{Config: cfg, Store: st, Logger: log})
+	m := pipeline.New(pipeline.Deps{Config: cfg, Store: st, Logger: log, Updated: updated})
 	return cfg, m, st, log, nil
 }
 
-func runDaemon(cfgPath string) error {
-	cfg, m, st, log, err := build(cfgPath)
+func runDaemon(cfgPath string, self updates.Process) error {
+	cfg, m, st, log, err := build(cfgPath, self.Updated)
 	if err != nil {
 		return err
 	}
@@ -159,13 +221,40 @@ func runDaemon(cfgPath string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if cfg.Web.Enabled {
-		watcher := &updates.Watcher{Current: version, Logger: log, Settings: func() updates.Settings {
+	var restarting, interrupt atomic.Bool
+	webDown := make(chan struct{})
+	restart := func(now bool) {
+		interrupt.Store(now)
+		restarting.Store(true)
+		stop()
+		time.AfterFunc(restartLimit, func() {
+			log.Error("still stopping; restarting anyway")
+			updatesDir().Stopped(version)
+			log.Error("restart", "err", self.Restart())
+			os.Exit(1)
+		})
+	}
+	ready := func() error { return canStart(m.Config().Path, cfg) }
+	watcher := &updates.Watcher{Current: version, Logger: log, Dir: updatesDir(), Busy: m.Busy, Used: m.Used,
+		Settings: func() updates.Settings {
 			u := m.Config().Updates
-			return updates.Settings{Check: u.Check, Repo: u.Repo, Token: u.Token}
-		}}
-		go watcher.Run(ctx)
-		srv := &web.Server{Manager: m, Store: st, Version: version, Logger: log, Updates: watcher}
+			return updates.Settings{Check: u.Check, Auto: u.Auto, Repo: u.Repo, Token: u.Token}
+		},
+		Tell:    func(n updates.Notice) { m.TellUpdate(version, n) },
+		Ready:   ready,
+		Restart: func() { restart(false) }}
+	go watcher.Run(ctx)
+
+	if !cfg.Web.Enabled {
+		close(webDown)
+	} else {
+		srv := &web.Server{Manager: m, Store: st, Version: version, Logger: log, Updates: watcher,
+			Restart: func(now bool) {
+				log.Info("restarting")
+				watcher.UseReady()
+				restart(now)
+			},
+			CanStart: ready}
 		hs := &http.Server{Addr: cfg.Web.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		ln, err := net.Listen("tcp", cfg.Web.Listen)
 		if err != nil {
@@ -185,7 +274,9 @@ func runDaemon(cfgPath string) error {
 			hs.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 			// Plain http:// on the same port goes to https://.
 			redirect := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, "https://"+r.Host+r.URL.RequestURI(), http.StatusPermanentRedirect)
+				// Not for good: HTTPS can be switched off again.
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, "https://"+r.Host+r.URL.RequestURI(), http.StatusTemporaryRedirect)
 			})}
 			servers = append(servers, redirect)
 			go serve(hs, tls.NewListener(tlsL, hs.TLSConfig), log)
@@ -193,6 +284,7 @@ func runDaemon(cfgPath string) error {
 			log.Info("web ui", "listen", cfg.Web.Listen, "tls", cfg.Web.TLS, "fingerprint", srv.TLS.Fingerprint, "expires", srv.TLS.Expires.Format("2006-01-02"))
 		}
 		go func() {
+			defer close(webDown)
 			<-ctx.Done()
 			sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
@@ -206,6 +298,7 @@ func runDaemon(cfgPath string) error {
 		bot := &discordbot.Bot{Token: d.BotToken, AppID: d.ApplicationID, Allowed: d.AllowedUsers, Logger: log,
 			Handle: func(ctx context.Context, in discordbot.Interaction) string {
 				log.Info("discord button", "action", in.CustomID, "user", in.UserName)
+				defer m.Begin()()
 				return m.DiscordAction(ctx, in.CustomID, in.Values...)
 			},
 			// "Set as movie" / "Set as TV show": a search form, then a menu
@@ -220,10 +313,92 @@ func runDaemon(cfgPath string) error {
 	log.Info("media-ripper started", "version", version, "output", cfg.Output.Path, "drives", cfg.Drives)
 	err = m.Run(ctx)
 	if errors.Is(err, context.Canceled) {
+		updatesDir().Stopped(version)
+		if restarting.Load() {
+			<-webDown
+			if !interrupt.Load() {
+				m.Finish()
+			}
+			return errRestart
+		}
 		log.Info("stopped")
 		return nil
 	}
 	return err
+}
+
+// canStart says why the daemon would not start with the settings saved at
+// path. running are the ones it runs with. Without this, a restart from the
+// web UI could take the web UI away.
+func canStart(path string, running *config.Config) error {
+	next, _, err := loadConfig(path)
+	if err != nil {
+		return err
+	}
+	if _, err := store.Open(next.StateDir()); err != nil {
+		return fmt.Errorf("workspace: %w", err)
+	}
+	if err := os.MkdirAll(next.RipDir(), 0o775); err != nil {
+		return fmt.Errorf("workspace: %w", err)
+	}
+	if !next.Web.Enabled {
+		return nil
+	}
+	if next.Web.TLS != "off" {
+		if _, err := webCertificate(next); err != nil {
+			return fmt.Errorf("certificate: %w", err)
+		}
+	}
+	now := ""
+	if running.Web.Enabled {
+		now = running.Web.Listen
+	}
+	return canListen(next.Web.Listen, now)
+}
+
+// canListen says why the web UI could not listen on addr once the address it
+// uses now, "" for none, is free again.
+func canListen(addr, now string) error {
+	to, err := net.ResolveTCPAddr("tcp", addr)
+	if err != nil {
+		return err
+	}
+	if to.Port == 0 {
+		return fmt.Errorf("listen address %q: port missing", addr)
+	}
+	all := func(ip net.IP) bool { return ip == nil || ip.IsUnspecified() }
+	if cur, err := net.ResolveTCPAddr("tcp", now); err == nil && now != "" && cur.Port == to.Port {
+		switch {
+		case all(cur.IP) || cur.IP.Equal(to.IP):
+			// Nobody else has the port there. Is it an address of this machine?
+			addr = (&net.TCPAddr{IP: to.IP, Zone: to.Zone}).String()
+		case all(to.IP):
+			// This app is in the way of trying.
+			if listeners(to.Port) > 1 {
+				return fmt.Errorf("listen %s: %w", addr, syscall.EADDRINUSE)
+			}
+			return nil
+		}
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return ln.Close()
+}
+
+// listeners counts who listens on a port, on any address.
+func listeners(port int) (n int) {
+	for _, file := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		data, _ := os.ReadFile(file)
+		for _, line := range strings.Split(string(data), "\n") {
+			// "0: 0100007F:1F90 00000000:0000 0A …", 0A for listening
+			if f := strings.Fields(line); len(f) > 3 && f[3] == "0A" && strings.HasSuffix(f[1], fmt.Sprintf(":%04X", port)) {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 func checkTools(cfg *config.Config, log *slog.Logger) error {
@@ -263,7 +438,7 @@ func checkTools(cfg *config.Config, log *slog.Logger) error {
 }
 
 func runCheck(cfgPath string) error {
-	cfg, _, _, log, err := build(cfgPath)
+	cfg, _, _, log, err := build(cfgPath, false)
 	if err != nil {
 		return err
 	}
@@ -295,7 +470,7 @@ func runCheck(cfgPath string) error {
 }
 
 func runScan(cfgPath, device string, asJSON bool) error {
-	_, m, _, _, err := build(cfgPath)
+	_, m, _, _, err := build(cfgPath, false)
 	if err != nil {
 		return err
 	}
@@ -384,7 +559,7 @@ func runPasswd(cfgPath, user string) error {
 	if path == "" {
 		path = config.DefaultPath()
 	}
-	cfg, err := config.Load(path)
+	cfg, _, err := loadConfig(path)
 	if err != nil {
 		return err
 	}

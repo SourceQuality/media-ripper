@@ -169,7 +169,7 @@ func (m *Manager) filePreview(ctx context.Context, id string, titleID int, start
 	case <-wait.C:
 		return fmt.Errorf("limit of %d previews reached, close one first", maxPlaying)
 	}
-	return stream(ctx, m.ffmpegCmd(ctx, streamArgs(uhd, "-ss", seconds(start), "-i", fileInput(o.Path))...), lowPriority, w)
+	return m.stream(ctx, m.ffmpegCmd(ctx, streamArgs(uhd, "-ss", seconds(start), "-i", fileInput(o.Path))...), lowPriority, w)
 }
 
 // fileReads are the previews reading one job's files.
@@ -195,6 +195,7 @@ func (m *Manager) readFiles(ctx context.Context, id string) (context.Context, fu
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	r.reads[&cancel] = true
+	m.previewed.Store(time.Now().UnixNano())
 	return ctx, func() {
 		cancel()
 		m.mu.Lock()

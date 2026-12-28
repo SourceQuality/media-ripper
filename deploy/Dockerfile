@@ -16,8 +16,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-ARG VERSION=docker
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/media-ripper ./cmd/media-ripper
+# The version decides which releases are updates. Default: the git tag.
+ARG VERSION=
+RUN VERSION="${VERSION:-$(git describe --tags --always 2>/dev/null || echo docker)}"; \
+    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/media-ripper ./cmd/media-ripper
 
 # ---- MakeMKV ---------------------------------------------------------------
 FROM debian:bookworm-slim AS makemkv

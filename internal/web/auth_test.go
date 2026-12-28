@@ -194,3 +194,28 @@ func TestBrowserHTTPS(t *testing.T) {
 		}
 	}
 }
+
+// A browser that signed in over https can sign in again once HTTPS is off:
+// it would not let an http page replace the https cookie.
+func TestSignInOnHTTPAfterHTTPS(t *testing.T) {
+	c, _, _ := authServer(t)
+	_, _, resp := c.do("POST", "/api/auth/setup", `{"username":"jack","password":"correct horse battery"}`, "X-Forwarded-Proto", "https")
+	secure := resp.Cookies()
+	_, _, resp = c.do("POST", "/api/auth/login", `{"username":"jack","password":"correct horse battery"}`)
+	plain := resp.Cookies()
+	if len(secure) != 1 || len(plain) != 1 || !secure[0].Secure || plain[0].Secure || secure[0].Name == plain[0].Name {
+		t.Fatalf("https %v, http %v", secure, plain)
+	}
+	// Either will do, also an http cookie from before they had two names.
+	for _, ck := range []string{secure[0].Name + "=" + secure[0].Value, plain[0].Name + "=" + plain[0].Value,
+		secure[0].Name + "=old; " + plain[0].Name + "=" + plain[0].Value} {
+		bare := &testClient{t: t, srv: c.srv, c: &http.Client{}}
+		if code, body, _ := bare.do("GET", "/api/status", "", "Cookie", ck); code != 200 {
+			t.Fatalf("%s: %d %s", ck, code, body)
+		}
+	}
+	_, _, resp = c.do("POST", "/api/auth/logout", "")
+	if out := resp.Cookies(); len(out) != 2 || out[0].MaxAge >= 0 || out[1].MaxAge >= 0 {
+		t.Fatalf("signed out with %v", out)
+	}
+}
