@@ -321,7 +321,7 @@ func TestOwnerGetsTheDetails(t *testing.T) {
 		}
 		return out
 	}
-	for _, typ := range []string{"storage", "expiring", "drive_lost", "drive_back", "makemkv_key"} {
+	for _, typ := range []string{"storage", "expiring", "drive_lost", "drive_back", "makemkv_key", "updated", "update_failed"} {
 		if m := send(Event{Type: typ, Title: "x", Summary: "s"}); len(m) != 1 || m["owner"] == "" && typ != "storage" {
 			t.Fatalf("%s went to %v", typ, m)
 		}
@@ -382,5 +382,33 @@ func TestBetaKeyNoticeLinks(t *testing.T) {
 	embed := got.body[0]["embeds"].([]any)[0].(map[string]any)
 	if desc, _ := embed["description"].(string); !strings.Contains(desc, "Its last day is near.") || !strings.Contains(desc, "("+post+")") {
 		t.Fatalf("discord: %v", embed)
+	}
+}
+
+func TestUpdateNotices(t *testing.T) {
+	const notes = "https://github.com/o/r/releases/tag/v1.1.0"
+	discord, got := discordServer(t, 200)
+	var click, body string
+	ntfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		click, body = r.Header.Get("Click"), r.Header.Get("Title")+"\n"+string(data)
+	}))
+	defer ntfy.Close()
+	n := &Notifier{NtfyURL: ntfy.URL, Discord: &Discord{BotToken: "tok", ChannelID: "1", apiBase: discord.URL}}
+	for i, ev := range []Event{
+		{Type: "updated", Title: "Updated to v1.1.0", Summary: "Media Ripper v1.1.0 is running.", URL: notes},
+		{Type: "update_failed", Title: "Update to v1.1.0 failed", Summary: "v1.1.0 did not start. v1.0.0 is running again."},
+	} {
+		n.Send(context.Background(), ev)
+		if body != ev.Title+"\n"+ev.Summary || click != ev.URL {
+			t.Fatalf("ntfy: click %q, message %q", click, body)
+		}
+		want := ev.Summary
+		if ev.URL != "" {
+			want += "\n[Release notes](" + notes + ")"
+		}
+		if embed := got.body[i]["embeds"].([]any)[0].(map[string]any); embed["title"] != ev.Title || embed["description"] != want {
+			t.Fatalf("discord: %v", embed)
+		}
 	}
 }

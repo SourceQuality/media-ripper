@@ -62,6 +62,8 @@ type Deps struct {
 	// ReadDisc lists a disc's files and reads the contents of those want
 	// accepts, up to limit bytes (tests replace the reader).
 	ReadDisc func(device string, want func(udf.File) bool, limit int64) ([]udf.File, map[string][]byte, error)
+	// Updated: this start follows an update, so the trays stay as they are.
+	Updated bool
 }
 
 // runtime is one immutable configuration generation with the components
@@ -136,6 +138,8 @@ type Manager struct {
 	joining map[string]bool
 	// checklist is a person's own list of discs, as last read.
 	checklist checklistCache
+	// asked counts what people asked for that is still being done.
+	asked atomic.Int32
 }
 
 // New builds a manager. Drives are opened lazily by Run.
@@ -594,7 +598,7 @@ func (r *runner) loop(ctx context.Context) {
 	r.drv = d
 	r.model = drive.Model(r.path)
 	r.mu.Unlock()
-	if r.m.Config().Eject.CloseTrayOnStart {
+	if r.m.Config().Eject.CloseTrayOnStart && !r.m.deps.Updated {
 		_ = d.CloseTray()
 	}
 	r.m.running.Add(1)

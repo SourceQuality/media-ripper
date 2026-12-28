@@ -28,7 +28,7 @@ type Notifier struct {
 
 // Event is what gets sent.
 type Event struct {
-	Type  string `json:"type"` // started | label | ready | done | failed | skipped | review | part | storage | expiring | drive_lost | drive_back | makemkv_key | test
+	Type  string `json:"type"` // started | label | ready | done | failed | skipped | review | part | storage | expiring | drive_lost | drive_back | makemkv_key | updated | update_failed | test
 	JobID string `json:"job_id,omitempty"`
 	Drive string `json:"drive"`
 	// DriveName is the drive model, e.g. "HL-DT-ST BD-RE BU40N".
@@ -161,7 +161,7 @@ func (n *Notifier) route(ev Event) (forDrive, forOwner *Event) {
 		return &ev, nil
 	}
 	switch ev.Type {
-	case "storage", "expiring", "drive_lost", "drive_back", "makemkv_key":
+	case "storage", "expiring", "drive_lost", "drive_back", "makemkv_key", "updated", "update_failed":
 		return nil, &ev
 	case "review", "test":
 		return &ev, &ev
@@ -251,6 +251,8 @@ func ntfyBody(ev Event) string {
 		return ev.Summary
 	case "makemkv_key":
 		return ev.Summary + "\n" + ev.URL
+	case "updated", "update_failed":
+		return ev.Summary
 	}
 	return ev.Drive
 }

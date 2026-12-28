@@ -312,6 +312,15 @@ func discordEmbed(ev Event) map[string]any {
 	case "makemkv_key":
 		e["title"], e["color"] = "🔑 "+name, colorAmber
 		e["description"] = ev.Summary + "\n[Open the MakeMKV forum post](" + ev.URL + ")"
+	case "updated", "update_failed":
+		e["title"], e["color"] = ev.Title, colorGreen
+		if ev.Type == "update_failed" {
+			e["color"] = colorRed
+		}
+		e["description"] = ev.Summary
+		if ev.URL != "" {
+			e["description"] = strings.TrimSpace(ev.Summary + "\n[Release notes](" + ev.URL + ")")
+		}
 	case "test":
 		e["title"], e["color"] = "media-ripper is connected", colorBlue
 		e["description"] = "Notifications for this ripper will be posted here."
