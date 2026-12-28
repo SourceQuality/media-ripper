@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -76,6 +78,65 @@ func TestFingerprintUDF(t *testing.T) {
 	}
 	if label != "FRIENDS_S1_D2" {
 		t.Fatalf("label = %q", label)
+	}
+}
+
+// readerFunc fails or changes reads of the disc under it.
+type readerFunc func(p []byte, off int64) (int, error)
+
+func (f readerFunc) ReadAt(p []byte, off int64) (int, error) { return f(p, off) }
+
+// A drive that disconnects while its disc is read does not turn that into
+// another disc. A disc that is damaged there still has its fingerprint.
+func TestFingerprintOfAHalfReadDisc(t *testing.T) {
+	img := udfImage("FRIENDS_S1_D2")
+	whole, _, _ := FingerprintReader(img)
+	// after answers reads of the anchor, sector 256, by how often it was read.
+	after := func(gone func(p []byte, off int64, n int) (int, error)) readerFunc {
+		n := 0
+		return func(p []byte, off int64) (int, error) {
+			if off == 256*sectorSize {
+				n++
+			}
+			return gone(p, off, n)
+		}
+	}
+	for name, r := range map[string]readerFunc{
+		"read error": after(func(p []byte, off int64, n int) (int, error) {
+			if n > 0 {
+				return 0, syscall.EIO
+			}
+			return img.ReadAt(p, off)
+		}),
+		"reads as empty": after(func(p []byte, off int64, n int) (int, error) {
+			if n > 0 {
+				return 0, io.EOF
+			}
+			return img.ReadAt(p, off)
+		}),
+	} {
+		if fp, _, err := FingerprintReader(r); err == nil {
+			t.Errorf("%s: %s, the disc is %s", name, fp, whole)
+		}
+	}
+	once := after(func(p []byte, off int64, n int) (int, error) {
+		if off == 256*sectorSize && n == 1 {
+			return 0, syscall.EIO
+		}
+		return img.ReadAt(p, off)
+	})
+	if fp, label, err := FingerprintReader(once); err != nil || fp != whole || label != "FRIENDS_S1_D2" {
+		t.Errorf("one read error: %s %q %v, want %s", fp, label, err, whole)
+	}
+	damaged := readerFunc(func(p []byte, off int64) (int, error) {
+		if off == 256*sectorSize {
+			return 0, syscall.EIO
+		}
+		return img.ReadAt(p, off)
+	})
+	fp, _, err := FingerprintReader(damaged)
+	if again, _, _ := FingerprintReader(damaged); err != nil || fp == "" || fp != again {
+		t.Errorf("damaged: %q, %q %v", fp, again, err)
 	}
 }
 

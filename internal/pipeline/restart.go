@@ -238,6 +238,9 @@ func (m *Manager) leftBehind(job *Job) {
 		return
 	}
 	m.savePaused(job, snap) // its title may have been corrected meanwhile
+	if snap.titleChange == nil {
+		m.countEpisodes(snap, true) // the next disc does not get its episodes
+	}
 	job.set(func(j *Job) { j.Error = "Drive disconnected before the rip finished. Reinsert the disc to finish it." })
 	job.setStage(StageFailed, "failed")
 	snap = job.Snapshot()

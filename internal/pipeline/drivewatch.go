@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"syscall"
 	"time"
@@ -39,6 +38,9 @@ var (
 	// read errors that fail it come just before the drive disappears.
 	driveFailGrace  = 3 * time.Second
 	ejectRetryEvery = 5 * time.Second
+	// ejectWait is how long an import waits for the eject before it, when
+	// that failed: the drive takes no other disc until the disc is out.
+	ejectWait = 15 * time.Second
 	// driveSettle is how long a drive that has just come back may say that
 	// it is empty while it still looks for its disc.
 	driveSettle = 20 * time.Second
@@ -205,6 +207,26 @@ func (r *runner) retryEject(ctx context.Context, d drive.Drive, st drive.Status)
 	r.log.Info("ejected on retry", "job", job.ID)
 	job.rt.notifier.Send(context.WithoutCancel(ctx), r.m.readyEvent(job))
 	return true
+}
+
+// awaitEject reports whether a job's disc is out. If its eject failed, it
+// gives retryEject a moment.
+func (m *Manager) awaitEject(ctx context.Context, job *Job) bool {
+	late := time.After(ejectWait)
+	for {
+		out, failed := false, false
+		job.set(func(j *Job) { out, failed = j.Ejected, j.ejectPending || j.ejectTries > 0 })
+		if out || !failed {
+			return out
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-late:
+			return false
+		case <-time.After(driveWatchEvery):
+		}
+	}
 }
 
 // readyEvent says the tray is open, and how the disc ended if it has.
@@ -580,7 +602,8 @@ func (r *runner) setBusy(on bool) {
 // a copy to a slow share, or be killed, without losing the pause.
 func (m *Manager) savePausedJobs() {
 	m.mu.Lock()
-	jobs := append([]*Job(nil), m.finishing...)
+	finishing := slices.Clone(m.finishing)
+	jobs := slices.Clone(finishing)
 	runners := append([]*runner(nil), m.runners...)
 	for _, j := range m.recent { // one that waits for its drive has no runner
 		j.mu.Lock()
@@ -603,8 +626,9 @@ func (m *Manager) savePausedJobs() {
 			continue
 		}
 		dir := workDir(job.rt.cfg, job)
-		if _, err := os.Stat(filepath.Join(dir, resumeFile)); err != nil {
-			continue
+		st, ok := readResumeState(dir)
+		if !ok || slices.Contains(finishing, job) && st.JobID != s.ID {
+			continue // nothing to carry on, or it is of a later rip of the disc
 		}
 		if err := markInterrupted(dir, s); err != nil {
 			m.log.Warn("save paused job", "job", job.ID, "err", err)

@@ -256,16 +256,34 @@ func (d *linuxDrive) Fingerprint() (string, string, error) {
 
 // FingerprintReader hashes the volume descriptor areas of an ISO9660/UDF image
 // and extracts the volume label. It reads at most a few hundred KB.
-func FingerprintReader(r io.ReaderAt) (string, string, error) {
+//
+// A disc with a damaged area reads the same every time. One whose drive
+// disconnects halfway does not, and must not pass for another disc.
+func FingerprintReader(r io.ReaderAt) (fp, label string, err error) {
+	fp, label, whole, err := fingerprint(r)
+	for try := 0; err == nil && !whole; try++ {
+		if try == 3 {
+			return "", "", errors.New("read volume descriptors: not the same twice")
+		}
+		was := fp
+		if fp, label, whole, err = fingerprint(r); fp == was {
+			break
+		}
+	}
+	return fp, label, err
+}
+
+// fingerprint is one look at the disc; whole says that nothing was missing.
+func fingerprint(r io.ReaderAt) (fp, label string, whole bool, err error) {
 	h := sha256.New()
-	var label string
 
 	// ISO9660 volume descriptors start at sector 16.
 	iso := make([]byte, 32*sectorSize)
 	n, err := r.ReadAt(iso, 16*sectorSize)
-	if err != nil && !errors.Is(err, io.EOF) && n == 0 {
-		return "", "", fmt.Errorf("read volume descriptors: %w", err)
+	if n == 0 { // a drive that is gone can read as an empty one
+		return "", "", false, fmt.Errorf("read volume descriptors: %w", err)
 	}
+	whole = n == len(iso)
 	iso = iso[:n]
 	h.Write(iso)
 	if len(iso) >= sectorSize && bytes.Equal(iso[1:6], []byte("CD001")) && iso[0] == 1 {
@@ -274,14 +292,18 @@ func FingerprintReader(r io.ReaderAt) (string, string, error) {
 
 	// UDF anchor volume descriptor pointer lives at sector 256.
 	avdp := make([]byte, sectorSize)
-	if n, _ := r.ReadAt(avdp, 256*sectorSize); n == sectorSize {
+	if n, _ := r.ReadAt(avdp, 256*sectorSize); n != sectorSize {
+		whole = false
+	} else {
 		h.Write(avdp)
 		if binary.LittleEndian.Uint16(avdp[0:2]) == 2 { // TAG_IDENT_AVDP
 			vdsLen := binary.LittleEndian.Uint32(avdp[16:20])
 			vdsLoc := binary.LittleEndian.Uint32(avdp[20:24])
 			if vdsLen > 0 && vdsLen <= 64*sectorSize {
 				vds := make([]byte, vdsLen)
-				if n, _ := r.ReadAt(vds, int64(vdsLoc)*sectorSize); n > 0 {
+				n, _ := r.ReadAt(vds, int64(vdsLoc)*sectorSize)
+				whole = whole && n == len(vds)
+				if n > 0 {
 					vds = vds[:n]
 					h.Write(vds)
 					if l := udfLabel(vds); l != "" && label == "" {
@@ -292,7 +314,7 @@ func FingerprintReader(r io.ReaderAt) (string, string, error) {
 		}
 	}
 	sum := h.Sum(nil)
-	return hex.EncodeToString(sum[:16]), label, nil
+	return hex.EncodeToString(sum[:16]), label, whole, nil
 }
 
 func udfLabel(vds []byte) string {

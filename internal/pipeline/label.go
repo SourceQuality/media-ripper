@@ -177,7 +177,7 @@ func (m *Manager) waitForLabels(ctx context.Context, d drive.Drive, job *Job, di
 		}
 		switch {
 		case err != nil:
-			if held != nil && driveGone(err) {
+			if held != nil && held.Action == "rip" && driveGone(err) {
 				return *held, true // the rip fails, and runs again when the drive is back
 			}
 		case st == drive.DiscOK:
@@ -206,7 +206,7 @@ func (m *Manager) waitForLabels(ctx context.Context, d drive.Drive, job *Job, di
 		case <-ctx.Done():
 			return LabelDecision{}, false
 		case <-tick.C:
-			if held == nil && r != nil && !r.present() && m.servedElsewhere(r) {
+			if (held == nil || held.Action == "contribute") && r != nil && !r.present() && m.servedElsewhere(r) {
 				job.set(func(j *Job) { j.moved = true })
 				return LabelDecision{}, false
 			}

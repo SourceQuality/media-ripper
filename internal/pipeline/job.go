@@ -162,9 +162,9 @@ type Job struct {
 	moved, removed, cancelled bool
 	// cut is the job on this disc that a restart or a lost drive cut short,
 	// until this one has got as far as the rip. again: the disc was ripped
-	// before, and is to be ripped once more.
-	cut   *Job
-	again bool
+	// before, and is to be ripped once more. carriedOn: there was such a job.
+	cut              *Job
+	again, carriedOn bool
 	// port is where the drive is attached (drive.Port); it changes when the
 	// drive is plugged in elsewhere.
 	port string

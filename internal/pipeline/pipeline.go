@@ -761,16 +761,18 @@ func (r *runner) loop(ctx context.Context) {
 			r.keepGivenUp(retried.gaveUp, fp)
 			continue
 		}
+		var cut *Job
+		if !contribute {
+			cut = pausedJob(cfg, fp)
+		}
+		if finishing && (retried.runs > 0 || cut != nil) {
+			continue // carried on once an earlier rip of the disc is imported
+		}
 		r.mu.Lock()
 		r.handled = fp
 		r.forced = false
 		r.ignored = false
 		r.mu.Unlock()
-
-		var cut *Job
-		if !contribute {
-			cut = pausedJob(cfg, fp)
-		}
 		if cut != nil && next == "label" {
 			cut.Labelled = false // asked for once more
 		}
@@ -958,7 +960,7 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 	if err := rs.begin(job.ID, job.StartedAt); err != nil {
 		log.Warn("resume state", "err", err)
 	}
-	job.set(func(j *Job) { j.cut = nil }) // taken over
+	job.set(func(j *Job) { j.cut, j.carriedOn = nil, j.cut != nil }) // taken over
 	backupOnly := cfg.Output.Backup == "only"
 	var backupBytes int64
 	if cfg.Output.Backup != "off" {
@@ -1164,7 +1166,7 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 		job.setStage(StageDone, "done")
 		return false
 	}
-	if apart = m.importApart(job); apart {
+	if apart = m.importApart(ctx, job); apart {
 		return true
 	}
 	m.settle(ctx, job)
@@ -1315,8 +1317,8 @@ func dropWork(dir string, s Job) {
 
 // countDisc remembers a disc as ripped, and where its season goes on, once.
 func (m *Manager) countDisc(job *Job) {
-	var counted bool
-	job.set(func(j *Job) { counted, j.counted = j.counted, true })
+	var counted, carriedOn bool
+	job.set(func(j *Job) { counted, j.counted, carriedOn = j.counted, true, j.carriedOn })
 	if counted {
 		return
 	}
@@ -1328,14 +1330,23 @@ func (m *Manager) countDisc(job *Job) {
 	if err := m.deps.Store.MarkDisc(store.DiscRecord{Fingerprint: s.Fingerprint, Label: s.Label, Title: displayTitleSnap(s), Outputs: outs}); err != nil {
 		m.log.Warn("record disc", "job", s.ID, "err", err)
 	}
-	if s.Selection != nil && s.Selection.Kind == metadata.KindTV && s.Selection.NextEpisode > 0 && s.Identity != nil {
-		// Without its drive: later discs of the season may be done already.
-		if m.finishingJob(job) && s.Selection.NextEpisode <= m.deps.Store.NextEpisode(seriesKey(s.Identity), s.Identity.Season) {
-			return
-		}
-		if err := m.deps.Store.SetNextEpisode(seriesKey(s.Identity), s.Identity.Season, s.Selection.NextEpisode, s.Identity.Disc); err != nil {
-			m.log.Warn("record series progress", "job", s.ID, "err", err)
-		}
+	// Without its drive or carried on, later discs of the season may be done
+	// already.
+	m.countEpisodes(s, carriedOn || m.finishingJob(job))
+}
+
+// countEpisodes remembers where a disc's season goes on; with onlyLater, not
+// if that is behind what is known.
+func (m *Manager) countEpisodes(s Job, onlyLater bool) {
+	if s.Selection == nil || s.Selection.Kind != metadata.KindTV || s.Selection.NextEpisode <= 0 || s.Identity == nil {
+		return
+	}
+	series, season, next := seriesKey(s.Identity), s.Identity.Season, s.Selection.NextEpisode
+	if onlyLater && next <= m.deps.Store.NextEpisode(series, season) {
+		return
+	}
+	if err := m.deps.Store.SetNextEpisode(series, season, next, s.Identity.Disc); err != nil {
+		m.log.Warn("record series progress", "job", s.ID, "err", err)
 	}
 }
 

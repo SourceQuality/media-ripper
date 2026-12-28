@@ -12,6 +12,7 @@ import (
 
 	"github.com/sourcequality/media-ripper/internal/drive"
 	"github.com/sourcequality/media-ripper/internal/metadata"
+	"github.com/sourcequality/media-ripper/internal/udf"
 )
 
 // longSettle gives a drive that has just come back time to find its disc.
@@ -390,4 +391,159 @@ func TestCopyRetriedWhileTheDiscIsReadAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertDelivered(t, e, e.waitJobStage(t, j.ID, StageDone))
+}
+
+// "TheDiscDB only" chosen while the drive is away waits for it.
+func TestReadForTheDiscDBWaitsForTheDrive(t *testing.T) {
+	longSettle(t)
+	e := manualEnv(t, movieInfo)
+	fakeDisc(e)
+	read := e.m.deps.ReadDisc
+	e.m.deps.ReadDisc = func(p string, want func(udf.File) bool, limit int64) ([]udf.File, map[string][]byte, error) {
+		if _, err := e.drv.Status(); err != nil {
+			return nil, nil, err
+		}
+		return read(p, want, limit)
+	}
+	e.start(t)
+	e.drv.insert("fp-matrix", "THE_MATRIX")
+	id := e.waitStage(t, StageLabelling).ID
+	e.drv.setGone(true)
+	e.waitLost("/dev/fake0")
+	if err := e.m.SubmitLabels(id, LabelDecision{Action: "contribute", Labels: []TitleLabel{mainTitle}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the wait", func() bool { return e.job().Message == "waiting for drive" })
+	e.drv.setGone(false)
+	if j := e.waitHistory(t, func(j Job) bool { return j.ID == id }); j.Stage != StageDone {
+		t.Fatalf("%s err=%s", j.Stage, j.Error)
+	}
+}
+
+// The same choice, and the drive is back under another name: asked again.
+func TestReadForTheDiscDBInARenamedDrive(t *testing.T) {
+	e, h := hotplugged(t)
+	h.add("/dev/sr0", "usb2/2-1.3").insert("fp-matrix", "THE_MATRIX")
+	eventually(t, "labelling", func() bool { return e.onDrive("/dev/sr0").Stage == StageLabelling })
+	id := e.onDrive("/dev/sr0").ID
+	h.remove("/dev/sr0")
+	if err := e.m.SubmitLabels(id, LabelDecision{Action: "contribute", Labels: []TitleLabel{mainTitle}}); err != nil {
+		t.Fatal(err)
+	}
+	h.add("/dev/sr1", "usb2/2-1.3").insert("fp-matrix", "THE_MATRIX")
+	eventually(t, "labelling again", func() bool {
+		j := e.onDrive("/dev/sr1")
+		return j.Stage == StageLabelling && j.ID == id
+	})
+}
+
+// A rip that was cut short waits for the import of an earlier rip of the same
+// disc. The disc is not ejected as already ripped.
+func TestCutRipWaitsForAnEarlierImport(t *testing.T) {
+	e, _, sonarr := titleEnv(t, tvInfo, fakeProvider{friends()})
+	waits := handoffRetryWaits
+	handoffRetryWaits = nil
+	t.Cleanup(func() { handoffRetryWaits = waits })
+	e.set(t)
+	sonarr.set(func() { sonarr.down = true })
+	e.start(t)
+	e.drv.insert("fp-friends-1", "FRIENDS_S1_D1")
+	first := e.waitHistory(t, importFailed).ID
+	eventually(t, "a free drive", func() bool { return e.job().ID == "" })
+	e.waitEject(t, 1)
+
+	dropOnTitle(t, e)
+	e.drv.insert("fp-friends-1", "FRIENDS_S1_D1")
+	if err := e.m.Rescan("/dev/fake0"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a job that waits for its drive", func() bool { return e.job().Message == "waiting for drive" })
+	t.Setenv("FAKE_FAIL_TITLE", "")
+	second := e.job().ID
+	sonarr.set(func() { sonarr.down, sonarr.hold = false, true })
+	imported := make(chan struct{})
+	go func() { _, _ = e.m.RetryImport(context.Background(), first); close(imported) }()
+	sonarr.waitStarted(t, 1)
+
+	e.drv.setGone(false)
+	time.Sleep(20 * driveWatchEvery)
+	if n := e.drv.ejectCount(); n != 1 {
+		t.Fatalf("%d ejects during the import", n)
+	}
+	sonarr.letGo()
+	<-imported
+	if j := e.waitJobStage(t, second, StageDone); len(j.Outputs) != 2 {
+		t.Fatalf("outputs=%+v", j.Outputs)
+	}
+}
+
+// Stopping during the import of an earlier rip of a disc keeps what the later,
+// unfinished one has saved.
+func TestStopKeepsTheLaterRip(t *testing.T) {
+	e := setup(t, movieInfo, fakeProvider{matrix()})
+	rip := func(id string) *Job {
+		j := newJob("/dev/fake0", e.m.rt.Load())
+		j.ID, j.Fingerprint, j.Stage = id, "fp-matrix", StageHandoff
+		return j
+	}
+	earlier, later := rip("earlier"), rip("later")
+	ws := workDir(e.cfg, later)
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := openResume(ws, later, true).begin(later.ID, later.StartedAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := markInterrupted(ws, later.Snapshot()); err != nil {
+		t.Fatal(err)
+	}
+	e.m.setFinishing(earlier, true)
+	e.m.savePausedJobs()
+	if j, ok := readPaused(ws); !ok || j.ID != "later" {
+		t.Fatalf("saved: %+v", j)
+	}
+}
+
+// A season numbered by the order of its discs keeps that order when another
+// disc goes in before the unfinished one.
+func TestSeasonAfterAnUnfinishedDisc(t *testing.T) {
+	e, _ := waitingForDrive(t)
+	e.drv.takeOut()
+	e.drv.setGone(false)
+	for i, want := range []struct {
+		fp          string
+		first, next int
+	}{{"fp-friends-2", 3, 5}, {"fp-friends-1", 1, 5}, {"fp-friends-3", 5, 7}} {
+		e.drv.insert(want.fp, "FRIENDS_S1_D"+want.fp[len("fp-friends-"):])
+		j := e.waitHistory(t, func(j Job) bool { return j.Fingerprint == want.fp && j.Stage == StageDone })
+		e.waitEject(t, i+1)
+		if got := j.Selection.Picks[0].Episode; got != want.first {
+			t.Errorf("%s starts at episode %d, want %d", want.fp, got, want.first)
+		}
+		if got := e.st.NextEpisode(seriesKey(j.Identity), 1); got != want.next {
+			t.Errorf("after %s the next episode is %d, want %d", want.fp, got, want.next)
+		}
+	}
+}
+
+// The drive disconnects just when the disc is to be ejected. It is ejected
+// once the drive is back, and the drive takes the next one during the import.
+func TestDisconnectAtTheEject(t *testing.T) {
+	e, app := twoFilms(t)
+	app.hold = true
+	e.drv.mu.Lock()
+	e.drv.ejectErrs = 1
+	e.drv.mu.Unlock()
+	e.run(t)
+	e.insert(t, "fp-a", "WRONG_MOVIE")
+	app.waitStarted(t, 1)
+	if n := e.drv.ejectCount(); n != 1 {
+		t.Fatalf("%d ejects before the import", n)
+	}
+	e.insert(t, "fp-b", "RIGHT_MOVIE")
+	app.waitStarted(t, 2)
+	app.letGo()
+	for _, title := range []string{"Wrong Movie", "Right Movie"} {
+		e.waitHistory(t, titleIs(title))
+	}
 }
