@@ -70,12 +70,20 @@ func (m *Manager) holdForReview(job *Job, why string) {
 	}
 }
 
-// Reviews lists the jobs waiting for a person, oldest first.
+// Reviews lists the jobs waiting for a person, oldest first. One that has
+// been approved and is being imported does not wait any more.
 func (m *Manager) Reviews() []Job {
 	var out []Job
+	m.mu.Lock()
+	working := append([]*Job(nil), m.finishing...)
+	m.mu.Unlock()
+	approved := map[string]bool{}
+	for _, j := range working {
+		approved[j.currentID()] = true
+	}
 	for _, raw := range m.deps.Store.Reviews() {
 		var j Job
-		if json.Unmarshal(raw, &j) == nil {
+		if json.Unmarshal(raw, &j) == nil && !approved[j.ID] {
 			j.Verification = verification(j)
 			out = append(out, j)
 		}
@@ -103,7 +111,9 @@ type ReviewEdit struct {
 	KeepExtras bool `json:"-"`
 }
 
-var reviewMu sync.Mutex // one approval at a time: they rename shared staging
+// reviewMu lets one approval or correction at a time rename files: they share
+// the staging folder. It is not held while Radarr or Sonarr imports.
+var reviewMu sync.Mutex
 
 // ApproveReview imports a held job, as it was or with a person's edit:
 // staged files are renamed to the confirmed episodes, the import runs, and
@@ -114,13 +124,20 @@ func (m *Manager) ApproveReview(ctx context.Context, id string, edit *ReviewEdit
 			return nil
 		}
 		return applyEdit(job, edit)
-	})
+	}, func() {})
 }
 
-// approveReview imports a held job after change has corrected it.
-func (m *Manager) approveReview(ctx context.Context, id string, change func(job *Job) error) (Job, error) {
+// approveReview imports a held job after change has corrected it. planned is
+// called when the files have their names and only the import is left.
+func (m *Manager) approveReview(ctx context.Context, id string, change func(job *Job) error, planned func()) (Job, error) {
+	release, err := m.claim(id)
+	if err != nil {
+		return Job{}, err
+	}
+	defer release()
 	reviewMu.Lock()
-	defer reviewMu.Unlock()
+	unlock := sync.OnceFunc(reviewMu.Unlock)
+	defer unlock()
 	raw, ok := m.deps.Store.Review(id)
 	if !ok {
 		return Job{}, errors.New("disc is not waiting for review")
@@ -152,11 +169,11 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 		return Job{}, err
 	}
 	job.logf("approved manually")
-	m.settle(ctx, job)
-
 	s := job.Snapshot()
-	if err := m.deps.Store.SetDiscMatch(s.Fingerprint, matchOf(s)); err != nil {
-		m.log.Warn("remember match", "err", err)
+	// After a crash in the middle it waits for review again, with its files
+	// where they are now.
+	if err := m.deps.Store.SaveReview(id, s); err != nil {
+		m.log.Warn("save review", "job", id, "err", err)
 	}
 	if s.Identity.Kind == metadata.KindTV && s.Selection != nil {
 		next := 0
@@ -169,10 +186,22 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 			_ = m.deps.Store.SetNextEpisode(seriesKey(s.Identity), s.Identity.Season, next, s.Identity.Disc)
 		}
 	}
+	unlock()
+	planned()
+	defer m.importing(job)()
+	m.settle(ctx, job)
+	job.set(func(j *Job) { j.Elapsed = snap.Elapsed }) // the disc's own time, not a person's
+
+	s = job.Snapshot()
+	if err := m.deps.Store.SetDiscMatch(s.Fingerprint, matchOf(s)); err != nil {
+		m.log.Warn("remember match", "err", err)
+	}
 	if err := m.deps.Store.AppendHistory(historyRecord(s)); err != nil {
 		m.log.Warn("write history", "err", err)
 	}
-	_ = m.deps.Store.DeleteReview(id)
+	if s.Stage != StageReview { // held again: a film's discs do not fit together
+		_ = m.deps.Store.DeleteReview(id)
+	}
 	m.forgetStills(id)
 	m.refreshRecent(s)
 	rt.notifier.Send(context.WithoutCancel(ctx), m.doneEvent(job))
@@ -181,6 +210,11 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 
 // DiscardReview forgets a held job and leaves its files where they are.
 func (m *Manager) DiscardReview(id string) error {
+	release, err := m.claim(id)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if _, ok := m.deps.Store.Review(id); !ok {
 		return errors.New("disc is not waiting for review")
 	}
@@ -456,8 +490,21 @@ func (m *Manager) Lookup(ctx context.Context, kind metadata.Kind, q string) ([]L
 
 // DiscordAction carries out a button pressed on a Discord message
 // ("mr:<action>:<argument>"), or an option picked in a menu (values), and
-// says what happened, for the message.
-func (m *Manager) DiscordAction(ctx context.Context, customID string, values ...string) string {
+// says what happened, for the message. An import can take hours; the message
+// is updated again when it ends.
+func (m *Manager) DiscordAction(_ context.Context, customID string, values ...string) string {
+	out := ""
+	if !m.Background(discordWait, func(ctx context.Context) { out = m.discordAction(ctx, customID, values...) }) {
+		return "📥 Importing"
+	}
+	return out
+}
+
+// discordWait is how long a Discord message waits for an import. Discord
+// takes an answer for 15 minutes.
+var discordWait = time.Minute
+
+func (m *Manager) discordAction(ctx context.Context, customID string, values ...string) string {
 	parts := strings.SplitN(customID, ":", 3)
 	if len(parts) != 3 || parts[0] != "mr" {
 		return "Unknown action"

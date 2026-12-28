@@ -98,8 +98,17 @@ type Manager struct {
 	// runCtx is Run's context: once it is done the service is stopping,
 	// and jobs ending then are paused, not cancelled.
 	runCtx context.Context
-	// finishing are paused jobs being finished without their disc.
+	// finishing are the jobs that go on without a drive: a paused job being
+	// finished, and every import that a drive does not wait for.
 	finishing []*Job
+	// claimed are the discs whose files someone is working on (claim).
+	claimed map[string]bool
+	// imports counts the imports Run waits for when it stops.
+	imports sync.WaitGroup
+	// checkMu lets one look through Radarr's and Sonarr's files at a time;
+	// staged is what the last one found left in staging.
+	checkMu sync.Mutex
+	staged  StagedCopies
 	// redelivering guards retryFailedDeliveries: one pass at a time.
 	redelivering atomic.Bool
 	// deliverSlot lets one copy run at a time: copies share the link to
@@ -277,7 +286,7 @@ func (m *Manager) Run(ctx context.Context) error {
 
 	var wg sync.WaitGroup
 	m.resumeFilmSets()
-	wg.Add(8)
+	wg.Add(9)
 	go func() {
 		defer wg.Done()
 		<-ctx.Done()
@@ -286,6 +295,10 @@ func (m *Manager) Run(ctx context.Context) error {
 	go func() {
 		defer wg.Done()
 		m.watchFailedImports(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		m.watchImportChecks(ctx)
 	}()
 	go func() {
 		defer wg.Done()
@@ -361,6 +374,7 @@ func (m *Manager) Run(ctx context.Context) error {
 		}()
 	}
 	wg.Wait()
+	m.waitImports()
 	return ctx.Err()
 }
 
@@ -412,10 +426,12 @@ type DriveStatus struct {
 type Snapshot struct {
 	Drives []DriveStatus `json:"drives"`
 	Recent []Job         `json:"recent"`
-	// Finishing are jobs carried on after a restart without their disc.
+	// Finishing are the jobs that go on without a drive, as an import does.
 	Finishing []Job          `json:"finishing,omitempty"`
 	Started   time.Time      `json:"started"`
 	Storage   *StorageStatus `json:"storage,omitempty"`
+	// Staged are the staged copies of files Radarr and Sonarr have.
+	Staged StagedCopies `json:"staged"`
 }
 
 // Snapshot returns the current state.
@@ -424,8 +440,8 @@ func (m *Manager) Snapshot() Snapshot {
 	runners := append([]*runner(nil), m.runners...)
 	recent := append([]*Job(nil), m.recent...)
 	finishing := append([]*Job(nil), m.finishing...)
+	s := Snapshot{Started: m.started, Staged: m.staged, Drives: []DriveStatus{}, Recent: []Job{}}
 	m.mu.Unlock()
-	s := Snapshot{Started: m.started, Drives: []DriveStatus{}, Recent: []Job{}}
 	names := m.Config().DriveNames
 	for _, r := range runners {
 		d := r.status()
@@ -498,10 +514,16 @@ func (m *Manager) Rescan(path string) error {
 // Cancel aborts a running job; the disc is ejected per configuration.
 func (m *Manager) Cancel(jobID string) error {
 	m.mu.Lock()
+	jobs := append([]*Job(nil), m.finishing...)
 	runners := append([]*runner(nil), m.runners...)
 	m.mu.Unlock()
 	for _, r := range runners {
-		if j := r.current(); j != nil && j.currentID() == jobID {
+		if j := r.current(); j != nil {
+			jobs = append(jobs, j)
+		}
+	}
+	for _, j := range jobs {
+		if j.currentID() == jobID {
 			j.mu.Lock()
 			c := j.cancel
 			j.mu.Unlock()
@@ -514,14 +536,10 @@ func (m *Manager) Cancel(jobID string) error {
 	return fmt.Errorf("no running job %q", jobID)
 }
 
-// Job finds a job by id among recent ones.
+// Job finds a job by id among those in memory.
 func (m *Manager) Job(id string) (Job, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, j := range m.recent {
-		if j.currentID() == id {
-			return j.Snapshot(), true
-		}
+	if j := m.liveJob(id); j != nil {
+		return j.Snapshot(), true
 	}
 	return Job{}, false
 }
@@ -765,7 +783,12 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 	job.set(func(j *Job) { j.cancel = cancel })
 	log := m.log.With("drive", job.Drive, "job", job.ID)
 
+	apart := false // handed over to importApart
 	defer func() {
+		if apart {
+			ejected = true
+			return
+		}
 		if rec := recover(); rec != nil {
 			log.Error("job panicked", "panic", rec)
 			job.set(func(j *Job) { j.Error = fmt.Sprintf("internal error: %v", rec) })
@@ -1047,6 +1070,9 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 		job.setStage(StageDone, "done")
 		return false
 	}
+	if apart = m.importApart(job); apart {
+		return true
+	}
 	m.settle(ctx, job)
 	return false // the deferred finish sets the real value
 }
@@ -1090,23 +1116,16 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		ev.Items, ev.Summary, ev.Elapsed = nil, "Saved for TheDiscDB, not ripped", snap.Elapsed
 		job.rt.notifier.Send(context.WithoutCancel(ctx), ev)
 	case snap.Stage == StageDone || snap.Stage == StageReview:
-		var outs []string
-		for _, o := range snap.Outputs {
-			outs = append(outs, o.Path)
-		}
-		if err := m.deps.Store.MarkDisc(store.DiscRecord{Fingerprint: snap.Fingerprint, Label: snap.Label, Title: displayTitle(job), Outputs: outs}); err != nil {
-			log.Warn("record disc", "err", err)
-		}
-		if snap.Selection != nil && snap.Selection.Kind == metadata.KindTV && snap.Selection.NextEpisode > 0 && snap.Identity != nil {
-			if err := m.deps.Store.SetNextEpisode(seriesKey(snap.Identity), snap.Identity.Season, snap.Selection.NextEpisode, snap.Identity.Disc); err != nil {
-				log.Warn("record series progress", "err", err)
-			}
+		var counted bool
+		job.set(func(j *Job) { counted = j.counted })
+		if !counted {
+			m.countDisc(job)
 		}
 		_ = os.RemoveAll(workDir)
 		m.reripDone(job)
 		m.markBoxSet(snap)
 		m.saveInventory(job)
-		log.Info("done", "title", displayTitle(job), "files", len(outs), "elapsed", snap.Elapsed, "warnings", len(snap.Warnings))
+		log.Info("done", "title", displayTitle(job), "files", len(snap.Outputs), "elapsed", snap.Elapsed, "warnings", len(snap.Warnings))
 		ev := m.doneEvent(job)
 		if lines, summary := progressLines(snap); lines != nil {
 			ev.Items = lines
@@ -1172,6 +1191,23 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		job.rt.notifier.Send(context.WithoutCancel(ctx), m.readyEvent(job))
 	}
 	return eject
+}
+
+// countDisc remembers a disc as ripped, and where its season goes on.
+func (m *Manager) countDisc(job *Job) {
+	s := job.Snapshot()
+	var outs []string
+	for _, o := range s.Outputs {
+		outs = append(outs, o.Path)
+	}
+	if err := m.deps.Store.MarkDisc(store.DiscRecord{Fingerprint: s.Fingerprint, Label: s.Label, Title: displayTitleSnap(s), Outputs: outs}); err != nil {
+		m.log.Warn("record disc", "job", s.ID, "err", err)
+	}
+	if s.Selection != nil && s.Selection.Kind == metadata.KindTV && s.Selection.NextEpisode > 0 && s.Identity != nil {
+		if err := m.deps.Store.SetNextEpisode(seriesKey(s.Identity), s.Identity.Season, s.Selection.NextEpisode, s.Identity.Disc); err != nil {
+			m.log.Warn("record series progress", "job", s.ID, "err", err)
+		}
+	}
 }
 
 type historyEntry struct {

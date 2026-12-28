@@ -99,7 +99,7 @@ var handoffRetryWaits = []time.Duration{30 * time.Second, 2 * time.Minute}
 // refusal (not an upgrade, nothing matched) is not.
 func transientImport(msg string) bool {
 	msg = strings.ToLower(msg)
-	for _, s := range []string{"deadline exceeded", "timeout", "connection refused", "connection reset",
+	for _, s := range []string{"deadline exceeded", "timeout", "restarted during", "connection refused", "connection reset",
 		"no such host", "eof", "http 500", "http 502", "http 503", "http 504"} {
 		if strings.Contains(msg, s) {
 			return true
@@ -125,6 +125,18 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 	if dir == "" {
 		return errors.New("no files")
 	}
+	var paths []string
+	for _, o := range outs {
+		paths = append(paths, o.Path)
+	}
+	// The app may still be at work on an earlier import of these files; a
+	// second one would copy them twice.
+	wait := importWait(job.rt, outs)
+	if found, err := client.FollowImport(ctx, paths, wait); err != nil {
+		return err
+	} else if found {
+		job.logf("%s was already importing", client.Kind)
+	}
 	// Files the app already holds (an earlier import that was reported
 	// as failed, or one done by hand) need no new import.
 	already := map[int64]bool{}
@@ -141,7 +153,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 	if allThere {
 		job.logf("%s already has every file", client.Kind)
 	} else {
-		if res, err = client.Import(ctx, dir, arr.ImportOptions{Wait: cfg.Arr.ImportTimeout.D(), Quality: importQuality(client.Kind, s)}); err != nil {
+		if res, err = client.Import(ctx, dir, arr.ImportOptions{Wait: wait, Files: paths, Quality: importQuality(client.Kind, s)}); err != nil {
 			return err
 		}
 		job.logf("%s was given %d file(s)", client.Kind, res.Imported)
@@ -174,11 +186,23 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 		return err
 	}
 	move := strings.EqualFold(client.Cfg.ImportMode, "move")
+	inPlace := map[string]bool{}
+	if move {
+		files, err := client.Files(ctx, itemID)
+		if err != nil {
+			return err
+		}
+		for _, o := range expect {
+			for _, f := range files {
+				inPlace[o.Path] = inPlace[o.Path] || samePath(client, f.Path, o.Path)
+			}
+		}
+	}
 	var missing []string
 	for _, o := range expect {
 		if !held[o.Path] {
 			missing = append(missing, filepath.Base(o.Path))
-		} else if move {
+		} else if move && !inPlace[o.Path] {
 			// The app copied it; finish the move here, as the owner of
 			// the staged file.
 			if err := os.Remove(o.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -325,8 +349,8 @@ func removeEmptyTree(dir string) {
 	_ = os.Remove(dir) // fails, harmlessly, while anything is left in it
 }
 
-// ensureInLibrary finds the title in the app, adding it when allowed.
-func (m *Manager) ensureInLibrary(ctx context.Context, job *Job, client *arr.Client, id *metadata.Identity) (arr.Item, error) {
+// findTitle looks a title up in the app's search.
+func findTitle(ctx context.Context, client *arr.Client, id *metadata.Identity) (*arr.Item, error) {
 	var term string
 	switch {
 	case client.Kind == arr.Radarr && id.TMDBID > 0:
@@ -341,26 +365,30 @@ func (m *Manager) ensureInLibrary(ctx context.Context, job *Job, client *arr.Cli
 	}
 	items, err := client.Lookup(ctx, term)
 	if err != nil {
-		return arr.Item{}, err
+		return nil, err
 	}
-	var pick *arr.Item
 	for i := range items {
 		it := &items[i]
 		if client.Kind == arr.Radarr && id.TMDBID > 0 && it.TMDBID == id.TMDBID {
-			pick = it
-			break
+			return it, nil
 		}
 		if client.Kind == arr.Sonarr && id.TVDBID > 0 && it.TVDBID == id.TVDBID {
-			pick = it
-			break
+			return it, nil
 		}
 		if metadata.Similarity(id.Title, it.Title) >= 0.8 && (id.Year == 0 || it.Year == 0 || absInt(it.Year-id.Year) <= 1) {
-			pick = it
-			break
+			return it, nil
 		}
 	}
-	if pick == nil {
-		return arr.Item{}, fmt.Errorf("%q not found in %s", term, client.Kind)
+	return nil, fmt.Errorf("%q %w in %s", term, errNotFound, client.Kind)
+}
+
+var errNotFound = errors.New("not found")
+
+// ensureInLibrary finds the title in the app, adding it when allowed.
+func (m *Manager) ensureInLibrary(ctx context.Context, job *Job, client *arr.Client, id *metadata.Identity) (arr.Item, error) {
+	pick, err := findTitle(ctx, client, id)
+	if err != nil {
+		return arr.Item{}, err
 	}
 	lib, ok, err := client.InLibrary(ctx, *pick)
 	if err != nil {

@@ -59,6 +59,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/jobs/{id}", s.job)
 	mux.HandleFunc("POST /api/jobs/{id}/cancel", s.cancel)
 	mux.HandleFunc("POST /api/jobs/{id}/retry-import", s.retryImport)
+	mux.HandleFunc("POST /api/imports/check", s.checkImports)
+	mux.HandleFunc("DELETE /api/imports/staged", s.deleteStaged)
 	mux.HandleFunc("POST /api/jobs/{id}/retry-delivery", s.retryDelivery)
 	mux.HandleFunc("POST /api/jobs/{id}/title", s.correctTitle)
 	mux.HandleFunc("POST /api/drives/{drive}/eject", s.eject)
@@ -171,6 +173,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"mode":             cfg.Mode,
 		"finishing":        snap.Finishing,
 		"storage":          snap.Storage,
+		"staged":           snap.Staged,
 		"makemkv_key":      s.Manager.BetaKey(),
 		"update":           s.Updates.Available(),
 	})
@@ -500,8 +503,44 @@ func (s *Server) reviews(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, list)
 }
 
+// answerWait is how long a request waits for an import. A large one takes
+// longer, even hours: it goes on, and the page follows it like any disc.
+var answerWait = 10 * time.Second
+
+// importing answers with what fn, an import, returns; or, when that takes too
+// long, with 202 and later's answer.
+func (s *Server) importing(w http.ResponseWriter, wait time.Duration, fn func(ctx context.Context) (any, error), later func() any) {
+	type result struct {
+		v   any
+		err error
+	}
+	answer := make(chan result, 1)
+	if !s.Manager.Background(wait, func(ctx context.Context) {
+		v, err := fn(ctx)
+		answer <- result{v, err}
+		if err != nil && s.Logger != nil {
+			s.Logger.Warn("import", "err", err) // nobody may be waiting for it
+		}
+	}) {
+		writeJSON(w, http.StatusAccepted, later())
+		return
+	}
+	r := <-answer
+	if r.err != nil {
+		writeErr(w, http.StatusBadRequest, r.err)
+		return
+	}
+	writeJSON(w, http.StatusOK, r.v)
+}
+
+// running is a disc as it is while its import goes on.
+func (s *Server) running(id string) pipeline.Job {
+	j, _ := s.Manager.Record(id)
+	return j
+}
+
 // approveReview imports a held disc, with the person's correction when the
-// body carries one. Importing can take minutes (the app moves the files).
+// body carries one.
 func (s *Server) approveReview(w http.ResponseWriter, r *http.Request) {
 	var edit *pipeline.ReviewEdit
 	if r.ContentLength != 0 {
@@ -513,45 +552,45 @@ func (s *Server) approveReview(w http.ResponseWriter, r *http.Request) {
 			edit = &e
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Minute)
-	defer cancel()
-	j, err := s.Manager.ApproveReview(ctx, r.PathValue("id"), edit)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, j)
+	id := r.PathValue("id")
+	s.importing(w, answerWait, func(ctx context.Context) (any, error) { return s.Manager.ApproveReview(ctx, id, edit) },
+		func() any { return s.running(id) })
 }
 
 // correctTitle corrects a disc's title (and kind) in whatever state it is:
-// running, held for review or done. Moving or importing can take minutes.
+// running, held for review or done.
 func (s *Server) correctTitle(w http.ResponseWriter, r *http.Request) {
 	var e pipeline.ReviewEdit
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&e); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Minute)
-	defer cancel()
-	j, msg, err := s.Manager.CorrectTitle(ctx, r.PathValue("id"), e)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"job": j, "message": msg})
+	id := r.PathValue("id")
+	s.importing(w, answerWait, func(ctx context.Context) (any, error) {
+		j, msg, err := s.Manager.CorrectTitle(ctx, id, e)
+		return map[string]any{"job": j, "message": msg}, err
+	}, func() any { return map[string]any{"job": s.running(id), "message": "Import in progress"} })
 }
 
 // retryImport runs a finished disc's Radarr/Sonarr import again. It keeps
 // going if the browser leaves; a restart picks it up again.
 func (s *Server) retryImport(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 60*time.Minute)
-	defer cancel()
-	j, err := s.Manager.RetryImport(ctx, r.PathValue("id"))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, j)
+	id := r.PathValue("id")
+	s.importing(w, answerWait, func(ctx context.Context) (any, error) { return s.Manager.RetryImport(ctx, id) },
+		func() any { return s.running(id) })
+}
+
+// checkImports compares the failed imports with Radarr and Sonarr and marks
+// the ones that made it.
+func (s *Server) checkImports(w http.ResponseWriter, r *http.Request) {
+	s.importing(w, 6*answerWait, func(ctx context.Context) (any, error) { return s.Manager.CheckImports(ctx) },
+		func() any { return map[string]bool{"running": true} })
+}
+
+// deleteStaged deletes the staged copies of files Radarr and Sonarr have.
+func (s *Server) deleteStaged(w http.ResponseWriter, r *http.Request) {
+	s.importing(w, 6*answerWait, func(ctx context.Context) (any, error) { return s.Manager.DeleteStaged(ctx) },
+		func() any { return map[string]bool{"running": true} })
 }
 
 // markRetryDelivery flags a failed job that can be delivered without its

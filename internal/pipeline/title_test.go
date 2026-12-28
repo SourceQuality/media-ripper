@@ -35,6 +35,93 @@ type fakeApp struct {
 	next    int
 	removed []string
 	modes   []string
+	// hold keeps imports going until letGo; down has it answer 503.
+	hold, down bool
+	commands   []*fakeCommand
+	ghosts     map[int][]map[string]any // files listed for an item that are not on disk
+}
+
+type fakeCommand struct {
+	id     int
+	status string
+	mode   string
+	files  []fakeImport
+}
+
+type fakeImport struct {
+	Path     string `json:"path"`
+	MovieID  int    `json:"movieId"`
+	SeriesID int    `json:"seriesId"`
+}
+
+// answer is a command as the app describes it.
+func (c *fakeCommand) answer() map[string]any {
+	return map[string]any{"id": c.id, "name": "ManualImport", "status": c.status, "body": map[string]any{"files": c.files}}
+}
+
+// letGo finishes the imports under way and holds no more.
+func (a *fakeApp) letGo() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.hold = false
+	for _, c := range a.commands {
+		if c.status == "started" {
+			a.run(c)
+		}
+	}
+}
+
+func (a *fakeApp) set(fn func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	fn()
+}
+
+// started counts the imports asked for so far.
+func (a *fakeApp) started() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.commands)
+}
+
+// waitStarted waits until n imports have been asked for.
+func (a *fakeApp) waitStarted(t *testing.T, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if a.started() >= n {
+			return
+		}
+	}
+	t.Fatalf("%d imports started, want %d", a.started(), n)
+}
+
+// run copies or moves a command's files. The caller holds the lock.
+func (a *fakeApp) run(c *fakeCommand) {
+	c.status = "completed"
+	for _, f := range c.files {
+		id := f.MovieID
+		if a.sonarr {
+			id = f.SeriesID
+		}
+		it := a.items[id]
+		if it == nil {
+			a.t.Errorf("import into unknown item %d", id)
+			continue
+		}
+		dst := filepath.Join(it["path"].(string), filepath.Base(f.Path))
+		if c.mode == "move" {
+			if err := os.Rename(f.Path, dst); err != nil {
+				a.t.Errorf("move: %v", err)
+			}
+			continue
+		}
+		data, err := os.ReadFile(f.Path)
+		if err != nil {
+			a.t.Errorf("copy: %v", err)
+			continue
+		}
+		_ = os.WriteFile(dst, data, 0o644)
+	}
 }
 
 func newFakeApp(t *testing.T, sonarr bool, root string, catalog ...map[string]any) (*fakeApp, string) {
@@ -126,6 +213,13 @@ func (a *fakeApp) serve(w http.ResponseWriter, r *http.Request) {
 	res, key := a.res()
 	q := r.URL.Query()
 	write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+	a.mu.Lock()
+	down := a.down
+	a.mu.Unlock()
+	if down {
+		w.WriteHeader(503)
+		return
+	}
 	switch p := r.URL.Path; {
 	case p == "/api/v3/"+res+"/lookup":
 		term := strings.ToLower(q.Get("term"))
@@ -197,13 +291,13 @@ func (a *fakeApp) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		id, _ := strconv.Atoi(idq)
 		a.mu.Lock()
-		it := a.items[id]
+		it, ghosts := a.items[id], a.ghosts[id]
 		a.mu.Unlock()
 		if it == nil {
 			write([]map[string]any{})
 			return
 		}
-		write(filesUnder(it["path"].(string)))
+		write(append(filesUnder(it["path"].(string)), ghosts...))
 	case p == "/api/v3/filesystem":
 		entries, err := os.ReadDir(q.Get("path"))
 		if err != nil {
@@ -246,42 +340,34 @@ func (a *fakeApp) serve(w http.ResponseWriter, r *http.Request) {
 		write(items)
 	case p == "/api/v3/command" && r.Method == http.MethodPost:
 		var body struct {
-			ImportMode string `json:"importMode"`
-			Files      []struct {
-				Path     string `json:"path"`
-				MovieID  int    `json:"movieId"`
-				SeriesID int    `json:"seriesId"`
-			} `json:"files"`
+			ImportMode string       `json:"importMode"`
+			Files      []fakeImport `json:"files"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		a.mu.Lock()
 		a.modes = append(a.modes, body.ImportMode)
-		for _, f := range body.Files {
-			id := f.MovieID
-			if a.sonarr {
-				id = f.SeriesID
-			}
-			it := a.items[id]
-			if it == nil {
-				a.t.Errorf("import into unknown %s %d", res, id)
-				continue
-			}
-			dst := filepath.Join(it["path"].(string), filepath.Base(f.Path))
-			if body.ImportMode == "move" {
-				if err := os.Rename(f.Path, dst); err != nil {
-					a.t.Errorf("move: %v", err)
-				}
-			} else {
-				data, err := os.ReadFile(f.Path)
-				if err != nil {
-					a.t.Errorf("copy: %v", err)
-					continue
-				}
-				_ = os.WriteFile(dst, data, 0o644)
-			}
+		c := &fakeCommand{id: len(a.commands) + 1, status: "started", mode: body.ImportMode, files: body.Files}
+		a.commands = append(a.commands, c)
+		if !a.hold {
+			a.run(c)
+		}
+		out := c.answer()
+		a.mu.Unlock()
+		write(out)
+	case p == "/api/v3/command":
+		out := []map[string]any{}
+		a.mu.Lock()
+		for _, c := range a.commands {
+			out = append(out, c.answer())
 		}
 		a.mu.Unlock()
-		write(map[string]any{"id": 1, "status": "completed", "result": "successful"})
+		write(out)
+	case strings.HasPrefix(p, "/api/v3/command/"):
+		id, _ := strconv.Atoi(strings.TrimPrefix(p, "/api/v3/command/"))
+		a.mu.Lock()
+		out := a.commands[id-1].answer()
+		a.mu.Unlock()
+		write(out)
 	default:
 		w.WriteHeader(404)
 	}

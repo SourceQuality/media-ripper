@@ -156,6 +156,8 @@ type Job struct {
 	// maxEjectTries times.
 	ejectPending bool
 	ejectTries   int
+	// counted: countDisc has run, before the job went on without its drive.
+	counted bool
 	// copyWaiting: a title is waiting for another job's copy to finish.
 	copyWaiting bool
 	// view is the title being ripped, for the live picture.

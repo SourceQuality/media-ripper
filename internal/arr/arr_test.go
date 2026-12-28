@@ -3,9 +3,12 @@ package arr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -255,5 +258,133 @@ func TestWholeLibrary(t *testing.T) {
 	}
 	if _, err := c.AllSeries(context.Background()); err == nil {
 		t.Error("Radarr has no series")
+	}
+}
+
+// commandApp is a Radarr that answers GET /command/{id} with what status
+// says on each poll: a status, or "http <code>" to fail.
+func commandApp(t *testing.T, status func(poll int) string) (*Client, *atomic.Int32) {
+	t.Helper()
+	var polls, posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v3/manualimport":
+			_, _ = w.Write([]byte(`[{"path":"/in/S/a.mkv","movie":{"id":7},"rejections":[]},{"path":"/in/S/b.mkv","movie":{"id":8},"rejections":[]},{"path":"/in/S/c.mkv","rejections":[{"reason":"Sample"}]}]`))
+		case r.URL.Path == "/api/v3/command" && r.Method == http.MethodPost:
+			var body struct{ Files []struct{ Path string } }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if len(body.Files) != 1 || body.Files[0].Path != "/in/S/a.mkv" {
+				t.Errorf("files sent: %+v", body.Files)
+			}
+			posts.Add(1)
+			_, _ = w.Write([]byte(`{"id":55,"status":"queued"}`))
+		case r.URL.Path == "/api/v3/command":
+			_, _ = w.Write([]byte(`[{"id":3,"name":"RefreshMovie","status":"started","body":{}},
+				{"id":4,"name":"ManualImport","status":"completed","body":{"files":[{"path":"/in/S/done.mkv"}]}},
+				{"id":55,"name":"ManualImport","status":"started","body":{"files":[{"path":"/in/S/a.mkv"},{"path":"/in/S/b.mkv"}]}}]`))
+		case r.URL.Path == "/api/v3/command/55":
+			st := status(int(polls.Add(1)))
+			if code, ok := strings.CutPrefix(st, "http "); ok {
+				n, _ := strconv.Atoi(code)
+				w.WriteHeader(n)
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":55,"status":"` + st + `","message":"why"}`))
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := New(Radarr, config.ArrApp{Enabled: true, URL: srv.URL, APIKey: "k"}, time.Second, nil)
+	c.Poll, c.Patience = time.Millisecond, 100*time.Millisecond
+	return c, &posts
+}
+
+func TestImportWaitsWhileTheAppWorks(t *testing.T) {
+	ours := ImportOptions{Wait: 150 * time.Millisecond, Files: []string{"/local/S/a.mkv"}}
+	for name, tc := range map[string]struct {
+		status func(poll int) string
+		err    string // "" for an import that succeeds
+	}{
+		"queued behind another import": {func(n int) string {
+			if n == 1 {
+				time.Sleep(200 * time.Millisecond) // longer than Wait
+				return "queued"
+			}
+			return []string{"queued", "started", "completed"}[min(n-1, 2)]
+		}, ""},
+		"app restarts and finishes": {func(n int) string { return []string{"started", "http 502", "http 404", "completed"}[min(n-1, 3)] }, ""},
+		"never finishes":            {func(int) string { return "started" }, "radarr: still importing after "},
+		"app stays away":            {func(int) string { return "http 503" }, "http 503"},
+		"app lost it":               {func(int) string { return "http 404" }, "radarr: restarted during the import"},
+		"cut short by a restart":    {func(int) string { return "orphaned" }, "radarr: restarted during the import"},
+		"failed":                    {func(int) string { return "failed" }, "radarr: import failed: why"},
+		"key changed":               {func(int) string { return "http 401" }, "radarr: invalid api key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c, _ := commandApp(t, tc.status)
+			res, err := c.Import(context.Background(), "/in/S", ours)
+			if tc.err == "" {
+				if err != nil || res.Imported != 1 || res.ItemID != 7 || len(res.Rejected) != 0 {
+					t.Fatalf("res = %+v, err = %v", res, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("err = %v, want %q", err, tc.err)
+			}
+			if errors.Is(err, ErrStillRunning) != (name == "never finishes") {
+				t.Fatalf("ErrStillRunning: %v", err)
+			}
+		})
+	}
+}
+
+func TestImportLeavesOtherFilesAlone(t *testing.T) {
+	c, posts := commandApp(t, func(int) string { return "completed" })
+	if _, err := c.Import(context.Background(), "/in/S", ImportOptions{Files: []string{"/local/S/gone.mkv"}}); err == nil || !strings.Contains(err.Error(), "found no video files") {
+		t.Fatalf("err = %v", err)
+	}
+	if posts.Load() != 0 {
+		t.Fatal("another disc's files were imported")
+	}
+}
+
+func TestFollowImport(t *testing.T) {
+	c, posts := commandApp(t, func(n int) string { return []string{"started", "completed"}[min(n-1, 1)] })
+	ctx := context.Background()
+	c.Cfg.PathMap = map[string]string{"/local": "/in"}
+	if found, err := c.FollowImport(ctx, []string{"/local/S/a.mkv"}, time.Second); !found || err != nil {
+		t.Fatalf("running import: %v, %v", found, err)
+	}
+	for _, f := range [][]string{nil, {"/local/S/done.mkv"}, {"/local/S/a.mkv", "/local/S/new.mkv"}} {
+		if found, err := c.FollowImport(ctx, f, time.Second); found || err != nil {
+			t.Fatalf("%v: %v, %v", f, found, err)
+		}
+	}
+	if posts.Load() != 0 {
+		t.Fatal("following must not start an import")
+	}
+	c, _ = commandApp(t, func(int) string { return "started" })
+	if found, err := c.FollowImport(ctx, []string{"/in/S/a.mkv"}, time.Millisecond); !found || !errors.Is(err, ErrStillRunning) {
+		t.Fatalf("slow import: %v, %v", found, err)
+	}
+	if found, err := c.FollowImport(ctx, []string{"/in/S/a.mkv"}, time.Millisecond); !found || !errors.Is(err, ErrStillRunning) {
+		t.Fatalf("slow import again: %v, %v", found, err)
+	}
+	c, _ = commandApp(t, func(int) string { return "failed" }) // a new import may do better
+	if found, err := c.FollowImport(ctx, []string{"/in/S/a.mkv"}, time.Second); !found || err != nil {
+		t.Fatalf("failed import: %v, %v", found, err)
+	}
+}
+
+func TestShort(t *testing.T) {
+	for d, want := range map[time.Duration]string{10 * time.Minute: "10m", 24 * time.Hour: "24h", 5*time.Hour + 23*time.Minute + 20*time.Second: "5h23m"} {
+		if got := short(d); got != want {
+			t.Errorf("short(%s) = %q, want %q", d, got, want)
+		}
 	}
 }
