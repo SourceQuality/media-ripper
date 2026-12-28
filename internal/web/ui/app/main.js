@@ -94,7 +94,7 @@ const reload = () => refresh(true);
 // After a restart the page is loaded again, but not under a person's hands.
 let started = '';
 const editing = () => settings.dirty() || (page.name === 'discs' && page.id) || sets.unsaved(s)
-  || !!$('dialog[open], [data-busy], main :is(input, textarea, select, video):focus') || $$('[data-pw], [data-token="value"]').some(x => x.value || x.textContent);
+  || !!$('dialog[open], [data-busy], main :is(input, textarea, select, video):focus') || $$('input[data-pw], [data-token="value"]').some(x => x.value || x.textContent);
 const loadList = async fresh => {
   listAt = Date.now();
   s.checklist = await get('/api/checklist' + (fresh === true ? '?fresh=1' : ''));
