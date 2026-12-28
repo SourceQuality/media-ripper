@@ -131,9 +131,12 @@ func absDur(d time.Duration) time.Duration {
 	return d
 }
 
+// labelTick is how often a disc that waits for labels is looked at.
+var labelTick = 2 * time.Second
+
 // waitForLabels holds the scanned disc until a person decides. Taking the
 // disc out counts as ejecting it. It reports false when the job is
-// cancelled or the service stops.
+// cancelled, the service stops or the drive is back under another name.
 func (m *Manager) waitForLabels(ctx context.Context, d drive.Drive, job *Job, disc *makemkv.Disc, sel *selector.Selection) (LabelDecision, bool) {
 	labels := m.guessLabels(job, disc, sel) // reads the job: not under its lock
 	job.set(func(j *Job) { j.Labels = labels })
@@ -157,7 +160,8 @@ func (m *Manager) waitForLabels(ctx context.Context, d drive.Drive, job *Job, di
 	// Whatever is decided, the disc is free of previews afterwards.
 	defer m.stopPreviews()
 	defer stopThumbs()
-	tick := time.NewTicker(2 * time.Second)
+	r, _ := m.runner(job.Drive)
+	tick := time.NewTicker(labelTick)
 	defer tick.Stop()
 	for {
 		select {
@@ -168,7 +172,11 @@ func (m *Manager) waitForLabels(ctx context.Context, d drive.Drive, job *Job, di
 		case <-ctx.Done():
 			return LabelDecision{}, false
 		case <-tick.C:
-			if st, err := d.Status(); err == nil && (st == drive.TrayOpen || st == drive.NoDisc) {
+			if r != nil && !r.present() && m.servedElsewhere(r) {
+				job.set(func(j *Job) { j.moved = true })
+				return LabelDecision{}, false
+			}
+			if st, err := d.Status(); err == nil && (st == drive.TrayOpen || st == drive.NoDisc) && (r == nil || r.settled()) {
 				return LabelDecision{Action: "eject", reason: "disc removed before labeling"}, true
 			}
 		}

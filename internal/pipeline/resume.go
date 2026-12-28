@@ -27,6 +27,9 @@ type resumeState struct {
 	JobID       string    `json:"job_id,omitempty"`
 	Started     time.Time `json:"started,omitempty"`
 	Interrupted bool      `json:"interrupted,omitempty"`
+	// TitleChange is a correction to that attempt's title that was still to
+	// be applied when it ended.
+	TitleChange *ReviewEdit `json:"title_change,omitempty"`
 }
 
 type resumedTitle struct {

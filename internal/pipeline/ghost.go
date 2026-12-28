@@ -57,7 +57,7 @@ func (m *Manager) servedElsewhere(r *runner) bool {
 
 // endingElsewhere reports whether this drive's last job still runs under the
 // name the drive had before. It is about to end, and says then what is to
-// become of the disc. One that waits for a person's labels is not.
+// become of the disc.
 func (m *Manager) endingElsewhere(r *runner) bool {
 	port := r.at()
 	if port == "" {
@@ -73,7 +73,7 @@ func (m *Manager) endingElsewhere(r *runner) bool {
 		o.mu.Lock()
 		job, busy := o.job, o.busy
 		o.mu.Unlock()
-		if busy && job != nil && job.Snapshot().Stage != StageLabelling {
+		if busy && job != nil {
 			return true
 		}
 	}

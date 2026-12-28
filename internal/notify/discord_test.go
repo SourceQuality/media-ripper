@@ -3,12 +3,14 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -304,6 +306,39 @@ func TestLabelMessageBecomesTheLiveOne(t *testing.T) {
 	n.Send(ctx, Event{Type: "done", JobID: "j", Title: "The Thing (1982)"})
 	if strings.Join(reqs, ",") != "POST,PATCH,PATCH,PATCH" {
 		t.Fatalf("requests = %v", reqs)
+	}
+}
+
+// A disc that is already ripping and then needs labels says so in a message
+// of its own, because an edit alerts nobody. It does so once.
+func TestLabelRequestIsPostedOnce(t *testing.T) {
+	var reqs []string
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		reqs = append(reqs, r.Method+strings.TrimPrefix(r.URL.Path, "/channels/c/messages"))
+		_, _ = fmt.Fprintf(w, `{"id":"m%d"}`, calls)
+	}))
+	defer srv.Close()
+	live := &LiveMessages{File: filepath.Join(t.TempDir(), "live.json")}
+	n := &Notifier{Discord: &Discord{BotToken: "tok", ChannelID: "c", apiBase: srv.URL, Live: live}}
+	send := func(typ string, want ...string) {
+		t.Helper()
+		reqs = nil
+		n.Send(context.Background(), Event{Type: typ, JobID: "j", Title: "The Thing (1982)"})
+		if !slices.Equal(reqs, want) {
+			t.Fatalf("%s: %v, want %v", typ, reqs, want)
+		}
+	}
+	send("started", "POST")
+	send("label", "POST")
+	n.Discord.Live = &LiveMessages{File: live.File} // a restart
+	send("label", "PATCH/m2")
+	send("started", "PATCH/m2")
+	send("label", "POST")
+	send("done", "PATCH/m5")
+	if data, _ := os.ReadFile(live.File); string(data) != "{}" {
+		t.Fatalf("still kept: %s", data)
 	}
 }
 

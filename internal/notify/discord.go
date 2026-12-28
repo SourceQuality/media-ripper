@@ -72,6 +72,17 @@ func (d *Discord) send(ctx context.Context, client *http.Client, ev Event) error
 			payload["components"] = c
 		}
 	}
+	// asked is the message that says that a disc needs labels, until it has
+	// them.
+	asked := "label:" + ev.JobID
+	switch ev.Type {
+	case "started", "done", "part", "failed", "skipped":
+		d.live(asked, "", true)
+	case "progress":
+		if ev.Final {
+			d.live(asked, "", true)
+		}
+	}
 	// A disc's "Ripping" message is kept up to date in place.
 	if ev.Type == "progress" {
 		id := d.live(ev.JobID, "", ev.Final)
@@ -100,9 +111,10 @@ func (d *Discord) send(ctx context.Context, client *http.Client, ev Event) error
 			return nil
 		}
 	}
-	// A disc carried on after a restart keeps its message.
+	// A disc carried on after a restart keeps its message. That it needs
+	// labels is posted all the same, once: an edit alerts nobody.
 	if (ev.Type == "started" || ev.Type == "label") && ev.JobID != "" {
-		if id := d.live(ev.JobID, "", false); id != "" {
+		if id := d.live(ev.JobID, "", false); id != "" && (ev.Type == "started" || d.live(asked, "", false) == id) {
 			if _, err := d.post(ctx, client, http.MethodPatch, id, payload, attachPanel); err == nil {
 				return nil
 			}
@@ -113,6 +125,9 @@ func (d *Discord) send(ctx context.Context, client *http.Client, ev Event) error
 	// or "label" when it waits to be labelled first.
 	if err == nil && (ev.Type == "started" || ev.Type == "label") && ev.JobID != "" && id != "" {
 		d.live(ev.JobID, id, false)
+		if ev.Type == "label" {
+			d.live(asked, id, false)
+		}
 	}
 	return err
 }

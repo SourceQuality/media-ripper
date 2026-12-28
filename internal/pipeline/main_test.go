@@ -24,7 +24,7 @@ func TestMain(m *testing.M) {
 	driveLostAfter = 50 * time.Millisecond
 	driveSettle = 100 * time.Millisecond
 	scanRetryWait, ripRetryWait = 200*time.Millisecond, 200*time.Millisecond
-	hotplugEvery = 30 * time.Millisecond
+	hotplugEvery, labelTick = 30*time.Millisecond, 50*time.Millisecond
 	// An app that fails an import is retried at once, not after minutes.
 	handoffRetryWaits = []time.Duration{time.Millisecond, time.Millisecond}
 	code := m.Run()

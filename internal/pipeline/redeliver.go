@@ -99,6 +99,9 @@ func (m *Manager) claimRedelivery(id string) (*Job, *resume, Job, error) {
 		job = new(Job)
 		*job = s
 		job.mu = &sync.Mutex{}
+		if st, ok := readResumeState(dir); ok {
+			job.titleChange = st.TitleChange
+		}
 	}
 	job.set(func(j *Job) { j.rt, j.Ejected = rt, true })
 	if m.needsOCR(job) {

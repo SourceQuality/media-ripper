@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -51,7 +52,8 @@ type driveRetry struct {
 	runs int    // in a row
 	// label: the disc was to be labelled first, and was not yet.
 	label bool
-	// gaveUp is the job that failed for good, past the limit.
+	// gaveUp is the job that failed for good, past the limit, or was
+	// cancelled: the disc is left alone while it is in.
 	gaveUp *Job
 }
 
@@ -295,6 +297,14 @@ func (m *Manager) discReady(path string) bool {
 // it did. Past the limit the failure stands, and says so.
 func (m *Manager) pauseForDrive(ctx context.Context, d drive.Drive, job *Job) bool {
 	s := job.Snapshot()
+	if s.moved {
+		m.mu.Lock()
+		rec := m.driveRetryLocked(job)
+		rec.runs, rec.label = max(rec.runs, 1), true
+		m.mu.Unlock()
+		m.waitForDrive(job, s)
+		return true
+	}
 	if s.Stage != StageFailed || s.Ejected || s.Fingerprint == "" || s.Contribute {
 		return false
 	}
@@ -315,16 +325,8 @@ func (m *Manager) pauseForDrive(ctx context.Context, d drive.Drive, job *Job) bo
 	if !lost() {
 		return false
 	}
-	key := job.driveKey()
 	m.mu.Lock()
-	if m.driveRetries == nil {
-		m.driveRetries = map[string]*driveRetry{}
-	}
-	rec := m.driveRetries[key]
-	if rec == nil || rec.disc != s.Fingerprint {
-		rec = &driveRetry{disc: s.Fingerprint}
-		m.driveRetries[key] = rec
-	}
+	rec := m.driveRetryLocked(job)
 	rec.runs++
 	rec.label = s.Manual && len(s.Labels) == 0
 	n := rec.runs
@@ -338,18 +340,49 @@ func (m *Manager) pauseForDrive(ctx context.Context, d drive.Drive, job *Job) bo
 		job.set(func(j *Job) { j.Error = msg })
 		return false
 	}
-	m.savePaused(job, s)
 	m.log.Warn("drive disconnected; the job runs again when the disc is back", "drive", job.Drive, "job", job.ID, "attempt", n, "of", maxDriveRetries+1, "err", s.Error)
 	job.logf("attempt %d of %d failed; retrying when the drive is back", n, maxDriveRetries+1)
-	job.set(func(j *Job) {
-		j.Stage, j.Message, j.Error, j.FinishedAt, j.Elapsed = StageRipping, "waiting for drive", "", time.Time{}, ""
-		j.retryDisc = true
-	})
-	m.forget(job) // the next attempt carries on under the same id
+	m.waitForDrive(job, s)
 	ev := m.event(job, "interrupted")
 	ev.Summary = fmt.Sprintf("⏸ Drive disconnected. Resumes when it reconnects (attempt %d of %d).", n+1, maxDriveRetries+1)
 	job.rt.notifier.Send(context.WithoutCancel(ctx), ev)
 	_ = d.Lock(false)
+	return true
+}
+
+// waitForDrive keeps a job for the next run on its disc, which carries it on
+// (begin).
+func (m *Manager) waitForDrive(job *Job, s Job) {
+	m.savePaused(job, s)
+	job.set(func(j *Job) {
+		j.Stage, j.Message, j.Error, j.FinishedAt, j.Elapsed = StageRipping, "waiting for drive", "", time.Time{}, ""
+		j.retryDisc = true
+	})
+}
+
+// endWaiting cancels a job that waits for its drive, and reports whether it
+// was one. With leave the disc is left alone when the drive is back.
+func (m *Manager) endWaiting(job *Job, leave bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	waits := false
+	if slices.Contains(m.recent, job) { // else it has just been carried on
+		job.set(func(j *Job) { waits, j.retryDisc = j.retryDisc, false })
+	}
+	if !waits {
+		return false
+	}
+	if leave {
+		m.driveRetryLocked(job).gaveUp = job
+	} else {
+		delete(m.driveRetries, job.driveKey())
+	}
+	job.setStage(StageCancelled, "cancelled")
+	m.running.Add(1)
+	go func() {
+		defer m.running.Done()
+		m.finish(context.Background(), ejectedDrive{path: job.Drive}, job)
+	}()
 	return true
 }
 
@@ -411,6 +444,29 @@ func (m *Manager) driveRetryOf(key, disc string) driveRetry {
 		return driveRetry{}
 	}
 	return *rec
+}
+
+// driveRetryLocked returns the record of a job's disc, a new one if there is
+// none. The caller holds m.mu.
+func (m *Manager) driveRetryLocked(job *Job) *driveRetry {
+	if m.driveRetries == nil {
+		m.driveRetries = map[string]*driveRetry{}
+	}
+	key := job.driveKey()
+	rec := m.driveRetries[key]
+	if rec == nil || rec.disc != job.Fingerprint {
+		rec = &driveRetry{disc: job.Fingerprint}
+		m.driveRetries[key] = rec
+	}
+	return rec
+}
+
+// leaveAlone keeps a cancelled disc that is still in from being taken for a
+// new one when its drive disconnects and comes back.
+func (m *Manager) leaveAlone(job *Job) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.driveRetryLocked(job).gaveUp = job
 }
 
 // driveRetryOver forgets the count of a disc whose job ended, unless it
