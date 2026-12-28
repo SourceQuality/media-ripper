@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -29,7 +28,7 @@ type AppFile struct {
 	Size    int64  `json:"size"`
 	Quality string `json:"quality,omitempty"`
 	// CutOff says that the file is not whole, Unread that it could not be
-	// checked for that, as this machine does not see it.
+	// checked for that: this machine does not see it, or the share hangs.
 	CutOff bool `json:"cut_off,omitempty"`
 	Unread bool `json:"unread,omitempty"`
 	// OnDisk is a cut-off file's size on the disk. The app's record may
@@ -96,19 +95,28 @@ func libraryFiles(list []arr.File) []AppFile {
 // lookedAt are libraryFiles that are still in the library. An import that was
 // interrupted while the app copied can leave the first part of a file there.
 // The app lists that by the quality in its name, as if it was whole. It only
-// shows where this machine sees the library.
-func lookedAt(client *arr.Client, list []arr.File) []AppFile {
-	out := libraryFiles(list)
+// shows where this machine sees the library. err is errLibraryAway when the
+// library did not answer in time; nothing is said of its files then.
+func (m *Manager) lookedAt(client *arr.Client, list []arr.File) (out []AppFile, err error) {
+	out = libraryFiles(list)
 	for i, f := range out {
-		at := client.LocalPath(f.Path)
-		cut, err := mkv.CutOff(at)
-		out[i].CutOff, out[i].Unread = cut, err != nil
-		if info, err := os.Stat(at); cut && err == nil {
-			out[i].OnDisk = info.Size()
+		var cut bool
+		var size int64
+		var unread error
+		if err == nil && !m.lookWithin(libraryCheckWait, func() { cut, size, unread = mkv.CutOff(client.LocalPath(f.Path)) }) {
+			err = errLibraryAway
+		}
+		switch {
+		case err != nil || unread != nil:
+			out[i].Unread = true
+		case cut:
+			out[i].CutOff, out[i].OnDisk = true, size
 		}
 	}
-	return out
+	return out, err
 }
+
+var errLibraryAway = errors.New("library folder is not responding")
 
 func cutOffFile(f AppFile) bool { return f.CutOff }
 
@@ -307,7 +315,8 @@ func (m *Manager) whyNotGiveUp(ctx context.Context, lib *appFiles, client *arr.C
 		o.Library, o.Lacks, o.Quality, o.Replace, o.Import = nil, nil, "", false, "not imported: "+why
 		return why, nil
 	case !o.shown(files):
-		o.hold(client.Kind, lookedAt(client, files), lacks)
+		library, _ := m.lookedAt(client, files)
+		o.hold(client.Kind, library, lacks)
 		return app + " has another file now", nil
 	}
 	for _, f := range files {
@@ -320,7 +329,10 @@ func (m *Manager) whyNotGiveUp(ctx context.Context, lib *appFiles, client *arr.C
 			return fmt.Sprintf("%s uses the staged file of %s", app, filepath.Base(o.Path)), nil
 		}
 	}
-	now := lookedAt(client, files)
+	now, err := m.lookedAt(client, files)
+	if err != nil {
+		return "", fmt.Errorf("%w, nothing deleted", err)
+	}
 	if !slices.Equal(lacks, o.Lacks) || !slices.ContainsFunc(o.Library, cutOffFile) && slices.ContainsFunc(now, cutOffFile) {
 		o.hold(client.Kind, now, lacks)
 	}

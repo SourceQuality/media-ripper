@@ -223,10 +223,10 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 	}
 	hits := map[string]hit{}
 	lost := map[string]arr.Kind{} // the app is no longer at work on them
-	cut := cutOffFiles{}
+	cut := &cutOffFiles{m: m, rips: map[string]map[string]cutOffRip{}}
 	defer func() {
 		m.importsLost(ctx, lost)
-		m.importsCutOff(ctx, cut)
+		m.importsCutOff(ctx, cut.rips)
 	}()
 	for _, s := range recs {
 		if ctx.Err() != nil {
@@ -251,6 +251,7 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 		}
 		h.item = t.item
 		left := 0
+		var away error
 		for _, o := range mainOutputs(s.Outputs) {
 			if o.settled() {
 				continue
@@ -275,14 +276,18 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 					lost[s.ID] = client.Kind
 				}
 				for _, o := range mainOutputs(s.Outputs) {
-					if _, ok := h.found[o.Path]; !ok && !o.settled() {
-						cut.look(ctx, client, t, s, o)
+					if _, ok := h.found[o.Path]; !ok && !o.settled() && away == nil {
+						_, away = cut.look(ctx, client, t, s, o)
 					}
 				}
 			}
 		}
-		if len(h.found) == 0 {
+		if away != nil {
+			unknown(away)
+		} else if left > 0 {
 			res.Missing++
+		}
+		if len(h.found) == 0 {
 			continue
 		}
 		release, err := m.claim(s.ID)
@@ -290,9 +295,7 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 			continue // work on it has just begun
 		}
 		defer release()
-		if left > 0 {
-			res.Missing++
-		} else {
+		if left == 0 {
 			res.Imported++
 		}
 		hits[s.ID] = h
@@ -313,7 +316,12 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 			if err != nil {
 				continue
 			}
-			if _, ok, err := lib.find(ctx, c.client, t, c.job, c.out); err == nil && !ok && cut.look(ctx, c.client, t, c.job, c.out) {
+			if _, ok, err := lib.find(ctx, c.client, t, c.job, c.out); err != nil || ok {
+				continue
+			}
+			if ok, err := cut.look(ctx, c.client, t, c.job, c.out); err != nil {
+				unknown(err)
+			} else if ok {
 				res.Missing++
 			}
 		}
@@ -351,8 +359,12 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 }
 
 // cutOffFiles are discs' files that the library has only the first part of, by
-// disc and path.
-type cutOffFiles map[string]map[string]cutOffRip
+// disc and path. Once the library does not answer it is not asked again.
+type cutOffFiles struct {
+	m    *Manager
+	rips map[string]map[string]cutOffRip
+	away error
+}
 
 type cutOffRip struct {
 	was  string // its Import before
@@ -360,14 +372,17 @@ type cutOffRip struct {
 }
 
 // look adds a file if the app has a cut-off one in its place.
-func (c cutOffFiles) look(ctx context.Context, client *arr.Client, t *heldTitle, s Job, o Output) bool {
+func (c *cutOffFiles) look(ctx context.Context, client *arr.Client, t *heldTitle, s Job, o Output) (bool, error) {
 	if len(t.files) == 0 || o.Replace || !o.keepable() || t.loadEpisodes(ctx, client) != nil {
-		return false
+		return false, nil
 	}
 	files, lacks := t.inPlaceOf(s, o)
-	library := lookedAt(client, files)
-	if !slices.ContainsFunc(library, cutOffFile) {
-		return false
+	if len(files) == 0 || c.away != nil {
+		return false, c.away
+	}
+	var library []AppFile
+	if library, c.away = c.m.lookedAt(client, files); !slices.ContainsFunc(library, cutOffFile) {
+		return false, c.away
 	}
 	if s.DiscType == "" && hasBlurayTitles(s) {
 		s.DiscType = "Blu-ray disc"
@@ -375,15 +390,15 @@ func (c cutOffFiles) look(ctx context.Context, client *arr.Client, t *heldTitle,
 	rip := cutOffRip{was: o.Import, held: o}
 	rip.held.hold(client.Kind, library, lacks)
 	rip.held.Quality = importQuality(client.Kind, s, o)
-	if c[s.ID] == nil {
-		c[s.ID] = map[string]cutOffRip{}
+	if c.rips[s.ID] == nil {
+		c.rips[s.ID] = map[string]cutOffRip{}
 	}
-	c[s.ID][o.Path] = rip
-	return true
+	c.rips[s.ID][o.Path] = rip
+	return true, nil
 }
 
 // importsCutOff records them.
-func (m *Manager) importsCutOff(ctx context.Context, cut cutOffFiles) {
+func (m *Manager) importsCutOff(ctx context.Context, cut map[string]map[string]cutOffRip) {
 	for id, rips := range cut {
 		if ctx.Err() != nil {
 			return

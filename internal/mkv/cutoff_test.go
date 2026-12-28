@@ -29,11 +29,11 @@ func TestCutOff(t *testing.T) {
 		if err := os.WriteFile(p, tc.data, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := CutOff(p); got != tc.want || err != nil {
-			t.Errorf("%s: %v %v", name, got, err)
+		if got, size, err := CutOff(p); got != tc.want || size != int64(len(tc.data)) || err != nil {
+			t.Errorf("%s: %v %d %v", name, got, size, err)
 		}
 	}
-	if cut, err := CutOff(filepath.Join(t.TempDir(), "none.mkv")); cut || err == nil {
+	if cut, _, err := CutOff(filepath.Join(t.TempDir(), "none.mkv")); cut || err == nil {
 		t.Errorf("no file: %v %v", cut, err)
 	}
 }

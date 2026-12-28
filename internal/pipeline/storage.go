@@ -52,13 +52,22 @@ func (s *storageMonitor) get() StorageStatus {
 	return s.status
 }
 
-// libraryWait is how long a web page waits for a look at the library.
-var libraryWait = 2 * time.Second
+// libraryWait is how long a web page waits for a look at the library, and
+// libraryCheckWait how long an import or a check does: disks may have to spin
+// up first.
+var (
+	libraryWait      = 2 * time.Second
+	libraryCheckWait = 30 * time.Second
+)
 
 // lookAtLibrary runs a look at files in the library for the web UI and
 // reports whether it ended. On a network share that is down it would only end
 // when the share is back; the page does without what it found then.
-func (m *Manager) lookAtLibrary(look func()) bool {
+func (m *Manager) lookAtLibrary(look func()) bool { return m.lookWithin(libraryWait, look) }
+
+// lookWithin is lookAtLibrary with another limit. What look sets must not be
+// used when it did not end, as it may still do so.
+func (m *Manager) lookWithin(limit time.Duration, look func()) bool {
 	if m.storage.get().State == "unreachable" {
 		return false
 	}
@@ -70,7 +79,7 @@ func (m *Manager) lookAtLibrary(look func()) bool {
 	select {
 	case <-done:
 		return true
-	case <-time.After(libraryWait):
+	case <-time.After(limit):
 		return false
 	}
 }

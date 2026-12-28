@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -278,6 +279,111 @@ func TestStagedFileKeptForCutOffOne(t *testing.T) {
 	}
 	if r, err = e.m.ReplaceLibrary(ctx, "film"); err != nil || r.Outputs[0].Import != "imported" || exists(lib) {
 		t.Fatalf("replaced: %v %+v", err, r.Outputs)
+	}
+}
+
+// hang puts the library on a share that does not answer: opening a file there
+// does not end. The app itself still sees its files.
+func (e *env) hang(t *testing.T, app *fakeApp, lib string) (back func()) {
+	t.Helper()
+	was := libraryCheckWait
+	libraryCheckWait = 50 * time.Millisecond
+	away := t.TempDir()
+	at := filepath.Join(away, strings.TrimPrefix(lib, app.root))
+	if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(at, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.Arr.Radarr.PathMap = map[string]string{away: app.root}
+	e.set(t)
+	answer := func() {
+		// Everyone who waits for the file gets an empty one.
+		if f, err := os.OpenFile(at, os.O_RDWR, 0); err == nil {
+			time.Sleep(20 * time.Millisecond)
+			f.Close()
+		}
+	}
+	t.Cleanup(func() { answer(); libraryCheckWait = was })
+	return func() {
+		answer()
+		e.cfg.Arr.Radarr.PathMap = nil
+		e.set(t)
+	}
+}
+
+// Nothing is said of library files that can't be read as the share hangs, and
+// nothing is deleted for them. The web UI stays up meanwhile.
+func TestLibraryFileOnAHangingShare(t *testing.T) {
+	e, app := twoFilms(t)
+	ctx := context.Background()
+	lib := app.hasFile(t, app.add(1, true), "Wrong Movie Remux-1080p.mkv", "Remux-1080p", 1)
+	cutMKV(t, lib, 1000, 400)
+	why := "not imported: rejected by radarr, see its log"
+	e.bluray(t, e.failed(t, "film", film("Wrong Movie", 2000, 1), why, "Wrong Movie (2000)/a.mkv", 1000))
+	e.bluray(t, e.failed(t, "in", film("Wrong Movie", 2000, 1), "imported", "Wrong Movie (2000)/b.mkv", 1000))
+	record := func(id string) Job {
+		t.Helper()
+		j, ok := e.m.Record(id)
+		if !ok {
+			t.Fatal("no record")
+		}
+		return j
+	}
+	film, in := record("film"), record("in")
+	unchanged := func(what string) {
+		t.Helper()
+		for _, was := range []Job{film, in} {
+			if now := record(was.ID); !reflect.DeepEqual(now.Outputs, was.Outputs) || !reflect.DeepEqual(now.Warnings, was.Warnings) || !exists(was.Outputs[0].Path) {
+				t.Fatalf("%s: %+v %q", what, now.Outputs, now.Warnings)
+			}
+		}
+	}
+
+	back := e.hang(t, app, lib)
+	libraryCheckWait = 500 * time.Millisecond
+	checked := make(chan ImportCheck, 1)
+	go func() {
+		res, err := e.m.CheckImports(ctx)
+		if err != nil {
+			t.Error(err)
+		}
+		checked <- res
+	}()
+	webAnswers(t, e.m)
+	if res := <-checked; res.Imported != 0 || res.Missing != 0 || res.Unknown == 0 || res.Error != "library folder is not responding" {
+		t.Fatalf("checked: %+v", res)
+	}
+	libraryCheckWait = 50 * time.Millisecond
+	unchanged("checked")
+
+	// An import that Radarr refuses for the file waits for a person, who sees
+	// that it could not be read.
+	r, err := e.m.RetryImport(ctx, "film")
+	if err != nil || !onlyHeld(r) || r.Outputs[0].Library[0].CutOff || !r.Outputs[0].Library[0].Unread || !exists(lib) {
+		t.Fatalf("held: %v %+v", err, r.Outputs)
+	}
+	film = record("film")
+	if _, err := e.m.KeepLibrary(ctx, "film"); err == nil || err.Error() != "library folder is not responding, nothing deleted" {
+		t.Fatalf("kept: %v", err)
+	}
+	unchanged("kept")
+	e.m.setStorage(StorageStatus{State: "unreachable"})
+	if _, err := e.m.KeepLibrary(ctx, "film"); err == nil {
+		t.Fatal("kept while the library is known to be away")
+	}
+	unchanged("kept while the library is known to be away")
+
+	back()
+	e.m.setStorage(StorageStatus{State: "ok"})
+	if _, err := e.m.CheckImports(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"film", "in"} {
+		if o := record(id).Outputs[0]; !o.held() || !o.Library[0].CutOff || o.Library[0].Unread || !exists(o.Path) {
+			t.Fatalf("%s, share is back: %+v", id, o)
+		}
 	}
 }
 

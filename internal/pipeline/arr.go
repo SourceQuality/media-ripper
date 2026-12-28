@@ -180,7 +180,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 		// still be at work on them, or not answer when asked how it went.
 		library := map[string][]AppFile{}
 		for name, have := range res.Held {
-			library[name] = lookedAt(client, have.Files)
+			library[name], _ = m.lookedAt(client, have.Files)
 		}
 		for name, gone := range res.Replaced {
 			library[name] = libraryFiles(gone)
@@ -320,14 +320,18 @@ func (m *Manager) foundInPlace(ctx context.Context, job *Job, client *arr.Client
 	if err := t.loadEpisodes(ctx, client); err != nil {
 		return nil, err
 	}
-	markImports(job, func(o *Output) {
-		if !refused(*o) {
-			return
+	now := map[string]Output{}
+	for _, o := range mainOutputs(s.Outputs) {
+		if files, lacks := t.inPlaceOf(s, o); refused(o) && len(files) > 0 && !(o.Replace && o.shown(files)) {
+			library, _ := m.lookedAt(client, files)
+			o.hold(client.Kind, library, lacks)
+			o.Quality = importQuality(client.Kind, s, o)
+			now[o.Path], found[filepath.Base(o.Path)] = o, true
 		}
-		if files, lacks := t.inPlaceOf(s, *o); len(files) > 0 && !(o.Replace && o.shown(files)) {
-			o.hold(client.Kind, lookedAt(client, files), lacks)
-			o.Quality = importQuality(client.Kind, s, *o)
-			found[filepath.Base(o.Path)] = true
+	}
+	markImports(job, func(o *Output) {
+		if held, ok := now[o.Path]; ok {
+			*o = held
 		}
 	})
 	return found, nil
