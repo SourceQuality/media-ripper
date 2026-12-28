@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -50,34 +51,35 @@ func stillImporting(s Job) bool {
 type appFiles struct {
 	titles  map[string]*heldTitle
 	folders map[string]map[arr.File]bool
+	// working are the files each app is importing.
+	working map[arr.Kind]map[string]bool
 	// down is why an app is not asked again.
 	down map[arr.Kind]error
 }
 
-type heldTitle struct {
-	item  arr.Item
-	files []arr.File
-}
-
 func newAppFiles() *appFiles {
-	return &appFiles{titles: map[string]*heldTitle{}, folders: map[string]map[arr.File]bool{}, down: map[arr.Kind]error{}}
+	return &appFiles{titles: map[string]*heldTitle{}, folders: map[string]map[arr.File]bool{}, working: map[arr.Kind]map[string]bool{}, down: map[arr.Kind]error{}}
 }
 
-// title returns a movie or series with the files the app lists for it. One
-// that is not in the library has none.
-func (l *appFiles) title(ctx context.Context, client *arr.Client, id *metadata.Identity) (*heldTitle, error) {
+// title returns a job's movie or series with the files the app lists for it.
+// One that is not in the library has none.
+func (l *appFiles) title(ctx context.Context, client *arr.Client, s Job) (*heldTitle, error) {
+	id := s.Identity
 	key := fmt.Sprintf("%s|%d|%d|%s|%d", client.Kind, id.TMDBID, id.TVDBID, id.Title, id.Year)
-	if t, ok := l.titles[key]; ok {
-		return t, nil
-	}
 	if err := l.down[client.Kind]; err != nil {
 		return nil, err
 	}
-	t := &heldTitle{}
-	item, ok, err := inLibrary(ctx, client, id)
-	if err == nil && ok {
-		t.item = item
-		t.files, err = client.Files(ctx, item.ID)
+	t := l.titles[key]
+	var err error
+	if t == nil {
+		var ok bool
+		t = &heldTitle{}
+		if t.item, ok, err = inLibrary(ctx, client, id); err == nil && ok {
+			t.files, err = client.Files(ctx, t.item.ID)
+		}
+	}
+	if err == nil {
+		err = t.readEpisodes(ctx, client, s)
 	}
 	if err != nil {
 		l.gone(client.Kind, err)
@@ -85,6 +87,24 @@ func (l *appFiles) title(ctx context.Context, client *arr.Client, id *metadata.I
 	}
 	l.titles[key] = t
 	return t, nil
+}
+
+// importing reports whether the app is importing any of a job's files.
+func (l *appFiles) importing(ctx context.Context, client *arr.Client, s Job) (bool, error) {
+	if err := l.down[client.Kind]; err != nil {
+		return false, err
+	}
+	if l.working[client.Kind] == nil {
+		files, err := client.Importing(ctx)
+		if err != nil {
+			l.gone(client.Kind, err)
+			return false, err
+		}
+		l.working[client.Kind] = files
+	}
+	return slices.ContainsFunc(mainOutputs(s.Outputs), func(o Output) bool {
+		return l.working[client.Kind][client.RemotePath(filepath.ToSlash(o.Path))]
+	}), nil
 }
 
 // gone stops asking an app that does not answer: with a hundred discs to
@@ -95,13 +115,10 @@ func (l *appFiles) gone(kind arr.Kind, err error) {
 	}
 }
 
-// find returns the title's file of this size, if it is really on the app's
-// disk: its list can be older than a deleted file.
-func (l *appFiles) find(ctx context.Context, client *arr.Client, t *heldTitle, size int64) (arr.File, bool, error) {
-	for _, f := range t.files {
-		if f.Size != size || size == 0 {
-			continue
-		}
+// find returns the title's file that is this output of the job, if it is
+// really on the app's disk: its list can be older than a deleted file.
+func (l *appFiles) find(ctx context.Context, client *arr.Client, t *heldTitle, s Job, o Output) (arr.File, bool, error) {
+	for _, f := range t.of(s, o) {
 		dir := f.Path[:max(strings.LastIndexAny(f.Path, `/\`), 0)]
 		key := string(client.Kind) + "|" + dir
 		if l.folders[key] == nil {
@@ -190,12 +207,17 @@ func (m *Manager) checkImports(ctx context.Context, which func(Job) bool) (Impor
 		found  map[string]int64 // the outputs the app has: path and size
 	}
 	hits := map[string]hit{}
+	lost := map[string]arr.Kind{} // the app is no longer at work on them
+	defer func() { m.importsLost(ctx, lost) }()
 	for _, s := range recs {
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
-		if !importFailed(s) || !which(s) {
-			continue
+		if !importFailed(s) || !which(s) || m.beingWorkedOn(s.ID) {
+			continue // one that is being imported now will tell by itself
+		}
+		if !slices.ContainsFunc(mainOutputs(s.Outputs), func(o Output) bool { return o.Import != "imported" }) {
+			continue // only its extras are not in place
 		}
 		client := rt.arrFor(s.Identity)
 		if client == nil {
@@ -203,7 +225,7 @@ func (m *Manager) checkImports(ctx context.Context, which func(Job) bool) (Impor
 			continue
 		}
 		h := hit{client: client, found: map[string]int64{}}
-		t, err := lib.title(ctx, client, s.Identity)
+		t, err := lib.title(ctx, client, s)
 		if err != nil {
 			unknown(err)
 			continue
@@ -215,7 +237,7 @@ func (m *Manager) checkImports(ctx context.Context, which func(Job) bool) (Impor
 				continue
 			}
 			var ok bool
-			if _, ok, err = lib.find(ctx, client, t, o.Size); err != nil {
+			if _, ok, err = lib.find(ctx, client, t, s, o); err != nil {
 				break
 			}
 			if ok {
@@ -230,11 +252,16 @@ func (m *Manager) checkImports(ctx context.Context, which func(Job) bool) (Impor
 		}
 		if len(h.found) == 0 {
 			res.Missing++
+			if stillImporting(s) {
+				if busy, err := lib.importing(ctx, client, s); err == nil && !busy {
+					lost[s.ID] = client.Kind
+				}
+			}
 			continue
 		}
 		release, err := m.claim(s.ID)
 		if err != nil {
-			continue // it is being imported right now, which will tell
+			continue // work on it has just begun
 		}
 		defer release()
 		if left > 0 {
@@ -274,6 +301,37 @@ func (m *Manager) checkImports(ctx context.Context, which func(Job) bool) (Impor
 		}
 	}
 	return res, nil
+}
+
+// importsLost records that an app gave up imports which it was said to be
+// working on. They are then tried again in the background.
+func (m *Manager) importsLost(ctx context.Context, lost map[string]arr.Kind) {
+	for id, kind := range lost {
+		if ctx.Err() != nil {
+			return
+		}
+		release, err := m.claim(id)
+		if err != nil {
+			continue
+		}
+		s, ok := m.Record(id)
+		if ok && stillImporting(s) {
+			why := fmt.Sprintf("%s: restarted during the import", kind)
+			outs := slices.Clone(s.Outputs)
+			for i, o := range outs {
+				if strings.HasPrefix(o.Import, "not imported") {
+					outs[i].Import = "not imported: " + why
+				}
+			}
+			s.Outputs, s.Warnings = outs, append(withoutApp(s.Warnings, kind), fmt.Sprintf("%s import failed: %s", kind, why))
+			if err := m.deps.Store.AppendHistory(historyRecord(s)); err != nil {
+				m.log.Warn("write history", "err", err)
+			}
+			m.refreshRecent(s)
+			m.log.Info("import was given up by the app", "job", id, "app", kind)
+		}
+		release()
+	}
 }
 
 // markFound marks the outputs an app turned out to have, in a history record
@@ -554,11 +612,11 @@ func (m *Manager) deleteStaged(ctx context.Context, lib *appFiles, c stagedCopy)
 	}
 	defer release()
 	defer m.holdFiles(c.job.ID)()
-	t, err := lib.title(ctx, c.client, c.job.Identity)
+	t, err := lib.title(ctx, c.client, c.job)
 	if err != nil {
 		return err
 	}
-	f, ok, err := lib.find(ctx, c.client, t, c.out.Size)
+	f, ok, err := lib.find(ctx, c.client, t, c.job, c.out)
 	if err != nil {
 		return err
 	}
@@ -574,8 +632,8 @@ func (m *Manager) deleteStaged(ctx context.Context, lib *appFiles, c stagedCopy)
 	if samePath(c.client, f.Path, c.out.Path) || strings.HasPrefix(f.Path, remote+"/") || strings.HasPrefix(f.Path, remote+`\`) {
 		return fmt.Errorf("%s uses the staged file of %s", app, filepath.Base(c.out.Path))
 	}
-	if err := os.Remove(c.out.Path); err != nil {
-		return err
+	if err := removeStaged(c.out); err != nil {
+		return fmt.Errorf("%s: %w", filepath.Base(c.out.Path), err)
 	}
 	removeEmptyUpTo(filepath.Dir(c.out.Path), m.stagingRoot())
 	return nil

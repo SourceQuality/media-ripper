@@ -12,7 +12,9 @@ import (
 
 	"github.com/sourcequality/media-ripper/internal/config"
 	"github.com/sourcequality/media-ripper/internal/drive"
+	"github.com/sourcequality/media-ripper/internal/makemkv"
 	"github.com/sourcequality/media-ripper/internal/metadata"
+	"github.com/sourcequality/media-ripper/internal/selector"
 	"github.com/sourcequality/media-ripper/internal/store"
 )
 
@@ -166,15 +168,10 @@ func TestStopDuringImport(t *testing.T) {
 	}
 }
 
-// After a crash during an import there is no record, only the workspace.
-func TestCrashDuringImport(t *testing.T) {
-	e, app := twoFilms(t)
-	app.hold = true
-	e.run(t)
-	e.insert(t, "fp-a", "WRONG_MOVIE")
-	app.waitStarted(t, 1)
-
-	// The state and workspace as a crash would leave them.
+// crash returns the program started again on the state and workspace as they
+// are now, with no disc in the drive.
+func (e *env) crash(t *testing.T) *env {
+	t.Helper()
 	cfg := *e.cfg
 	cfg.Workspace = filepath.Join(t.TempDir(), "work")
 	if out, err := exec.Command("cp", "-a", e.cfg.Workspace, cfg.Workspace).CombinedOutput(); err != nil {
@@ -184,18 +181,322 @@ func TestCrashDuringImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := e.m.Snapshot().Finishing[0].ID
 	deps := e.m.deps
+	drv := &fakeDrive{path: "/dev/fake0", status: drive.NoDisc}
 	deps.Config, deps.Store = &cfg, st
-	deps.OpenDrive = func(string) (drive.Drive, error) { return &fakeDrive{path: "/dev/fake0", status: drive.NoDisc}, nil }
-	after := &env{cfg: &cfg, st: st, m: New(deps), out: e.out}
+	deps.OpenDrive = func(string) (drive.Drive, error) { return drv, nil }
+	after := &env{cfg: &cfg, st: st, m: New(deps), out: e.out, info: e.info, drv: drv}
 	after.set(t)
+	return after
+}
+
+// After a crash during an import there is no record, only the workspace.
+func TestCrashDuringImport(t *testing.T) {
+	e, app := twoFilms(t)
+	app.hold = true
+	e.run(t)
+	e.insert(t, "fp-a", "WRONG_MOVIE")
+	app.waitStarted(t, 1)
+
+	id := e.m.Snapshot().Finishing[0].ID
+	after := e.crash(t).crash(t) // twice in a row
 	go func() { time.Sleep(300 * time.Millisecond); app.letGo() }()
 	after.run(t)
 	j := after.waitHistory(t, titleIs("Wrong Movie"))
 	if j.ID != id || importFailed(j) || app.started() != 1 {
 		t.Fatalf("job %s (want %s): %+v, %d imports", j.ID, id, j.Outputs, app.started())
 	}
+}
+
+// By the time of the import, the files can have other names than they were
+// delivered under: the title was corrected while the disc was ripped, or the
+// disc completed a film on two.
+func TestCrashDuringImportOfRenamedFiles(t *testing.T) {
+	t.Run("corrected", func(t *testing.T) {
+		e, app := twoFilms(t)
+		app.hold = true
+		// Corrected as soon as the job is there.
+		e.run(t)
+		e.insert(t, "fp-a", "WRONG_MOVIE")
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			if j := e.m.Snapshot().Drives; len(j) > 0 && j[0].Job != nil && j[0].Job.Selection != nil {
+				if _, _, err := e.m.CorrectTitle(context.Background(), j[0].Job.ID, ReviewEdit{Kind: metadata.KindMovie, Title: "Right Movie", Year: 2001, TMDBID: 2}); err != nil {
+					t.Skipf("too late to correct it: %v", err)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("no job")
+			}
+		}
+		app.waitStarted(t, 1)
+		resumesImport(t, e, app, "Right Movie")
+	})
+	t.Run("joined", func(t *testing.T) {
+		d1, d2 := halfInfo("LONG_FILM_DISC_1", "1:40:00"), halfInfo("LONG_FILM_DISC_2", "1:47:00")
+		e, app := filmEnv(t, d1, longFilm())
+		e.set(t)
+		app.hold = true
+		e.run(t)
+		e.rip(t, "fp-1", d1, "LONG_FILM_DISC_1")
+		if err := os.WriteFile(e.info, []byte(d2), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		e.drv.insert("fp-2", "LONG_FILM_DISC_2")
+		app.waitStarted(t, 1)
+		j := resumesImport(t, e, app, "Long Film")
+		if j.Part == nil || j.Part.State != partJoined || j.Outputs[0].Size != 200000 {
+			t.Fatalf("part = %+v, outputs = %+v", j.Part, j.Outputs)
+		}
+	})
+}
+
+// resumesImport has e crash while app imports, and checks that the next start
+// waits for that import.
+func resumesImport(t *testing.T, e *env, app *fakeApp, title string) Job {
+	t.Helper()
+	after := e.crash(t)
+	go func() { time.Sleep(300 * time.Millisecond); app.letGo() }()
+	after.run(t)
+	j := after.waitHistory(t, func(j Job) bool {
+		return j.Part == nil && j.Stage.Terminal() || j.Part != nil && j.Part.State == partJoined && len(j.Outputs) > 0
+	})
+	if !titleIs(title)(j) || importFailed(j) || len(j.Outputs) != 1 || app.started() != 1 {
+		t.Fatalf("%s %q: %+v, %d imports", j.Stage, j.Error, j.Outputs, app.started())
+	}
+	return j
+}
+
+// The app has taken the files, but the crash came before that was recorded.
+func TestCrashAfterImport(t *testing.T) {
+	e, app := twoFilms(t)
+	app.hold = true
+	e.run(t)
+	e.insert(t, "fp-a", "WRONG_MOVIE")
+	app.waitStarted(t, 1)
+	after := e.crash(t)
+	staged := e.m.Snapshot().Finishing[0].Outputs[0].Path
+	app.letGo()
+	e.waitHistory(t, titleIs("Wrong Movie"))
+	if _, err := os.Stat(staged); !os.IsNotExist(err) {
+		t.Fatal("still staged")
+	}
+	after.run(t)
+	if j := after.waitHistory(t, func(j Job) bool { return true }); !titleIs("Wrong Movie")(j) || importFailed(j) || app.started() != 1 {
+		t.Fatalf("%s %q: %+v, %d imports", j.Stage, j.Error, j.Outputs, app.started())
+	}
+}
+
+// Finishing an earlier disc after a restart does not take a season back to
+// where that disc left it.
+func TestResumedDiscKeepsSeason(t *testing.T) {
+	e := setup(t, movieInfo, nil)
+	id := friendsTV()
+	id.Season = 1
+	job := func(next int) *Job {
+		j := newJob("/dev/fake0", e.m.rt.Load())
+		j.Identity, j.Selection = id, &selector.Selection{Kind: metadata.KindTV, NextEpisode: next}
+		return j
+	}
+	next := func() int { return e.st.NextEpisode(seriesKey(id), 1) }
+	e.m.countDisc(job(5))
+	early := job(3)
+	e.m.setFinishing(early, true)
+	if e.m.countDisc(early); next() != 5 {
+		t.Fatalf("next = %d", next())
+	}
+	later := job(7)
+	e.m.setFinishing(later, true)
+	e.m.countDisc(later)
+	e.m.countDisc(later)
+	if next() != 7 {
+		t.Fatalf("next = %d", next())
+	}
+	if e.m.countDisc(job(3)); next() != 3 { // from the drive: the season is ripped again
+		t.Fatalf("next = %d", next())
+	}
+}
+
+// An update asks all the time whether anything is going on, also at the
+// moment a job goes on without its drive.
+func TestBusyWhileDriveIsLetGo(t *testing.T) {
+	e, _ := twoFilms(t)
+	r := &runner{m: e.m, path: "/dev/fake0", job: newJob("/dev/fake0", e.m.rt.Load())}
+	e.m.runners = append(e.m.runners, r)
+	r.setBusy(true)
+	r.release(r.job)
+	if why := e.m.Busy(); why != "rip in progress" {
+		t.Fatalf("busy = %q", why)
+	}
+}
+
+// With output.overwrite, another disc of a film replaces its file, but not
+// the one that Radarr is still copying.
+func TestOverwriteSparesFileBeingImported(t *testing.T) {
+	e, app := twoFilms(t)
+	e.cfg.Output.Overwrite = true
+	e.set(t)
+	app.hold = true
+	e.run(t)
+	e.insert(t, "fp-a", "WRONG_MOVIE")
+	app.waitStarted(t, 1)
+	first := e.m.Snapshot().Finishing[0].Outputs[0].Path
+	e.insert(t, "fp-b", "WRONG_MOVIE")
+	app.waitStarted(t, 2)
+	second := e.m.Snapshot().Finishing[1].Outputs[0].Path
+	if first == second {
+		t.Fatalf("both discs' file is %s", first)
+	}
+	for _, p := range []string{first, second} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app.letGo()
+
+	// Whatever is there by now under the name of an imported file stays.
+	p := filepath.Join(t.TempDir(), "film.mkv")
+	write(t, p, 20)
+	if err := removeStaged(Output{Path: p, Size: 10}); err == nil {
+		t.Fatal("removed another file")
+	}
+	if err := removeStaged(Output{Path: p, Size: 20}); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeStaged(Output{Path: p, Size: 20}); err != nil {
+		t.Fatalf("already gone: %v", err)
+	}
+}
+
+// Disc 2 of a set can hold a long documentary. It is no part of a film that
+// disc 1 holds whole, also while disc 1 is still being imported.
+func TestBonusDiscDuringImport(t *testing.T) {
+	e, _ := twoFilms(t)
+	id := film("Wrong Movie", 2000, 1)
+	job := newJob("/dev/fake0", e.m.rt.Load())
+	job.Identity, job.Stage = id, StageHandoff
+	job.Outputs = []Output{{Path: "/x.mkv", Duration: 130 * time.Minute}}
+	if e.m.hasWholeFilm(id) {
+		t.Fatal("nothing ripped yet")
+	}
+	e.m.setFinishing(job, true)
+	if !e.m.hasWholeFilm(id) || e.m.hasWholeFilm(film("Right Movie", 2001, 2)) {
+		t.Fatal("the film is there")
+	}
+	job.set(func(j *Job) { j.Part = &DiscPart{Number: 1, Total: 2} })
+	if e.m.hasWholeFilm(id) {
+		t.Fatal("only a part of it")
+	}
+}
+
+// Importing a disc again needs no drive, not even the one it was in last.
+func TestRetryLeavesDriveFree(t *testing.T) {
+	e, app := twoFilms(t)
+	app.set(func() { app.down = true })
+	e.cfg.Eject.OnSuccess = false
+	e.set(t)
+	waits := handoffRetryWaits
+	handoffRetryWaits = nil
+	t.Cleanup(func() { handoffRetryWaits = waits })
+	e.run(t)
+	e.insert(t, "fp-a", "WRONG_MOVIE")
+	j := e.waitHistory(t, importFailed)
+	app.set(func() { app.down, app.hold = false, true })
+	ended := make(chan error, 1)
+	for deadline := time.Now().Add(5 * time.Second); e.m.Busy() != "disc in drive" && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	go func() { _, err := e.m.RetryImport(context.Background(), j.ID); ended <- err }()
+	app.waitStarted(t, 1)
+	s := e.m.Snapshot()
+	if len(s.Finishing) != 1 || !s.Finishing[0].Ejected || s.Drives[0].Job != nil {
+		t.Fatalf("finishing = %+v, in the drive: %+v", s.Finishing, s.Drives[0].Job)
+	}
+	if err := e.m.Eject("/dev/fake0"); err != nil {
+		t.Fatal(err)
+	}
+	app.letGo()
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	if s := e.m.Snapshot(); len(s.Finishing) != 0 || s.Drives[0].Job == nil || s.Drives[0].Job.ID != j.ID || s.Drives[0].Job.Ejected {
+		t.Fatalf("afterwards: %+v", s.Drives[0].Job)
+	}
+}
+
+// What a stop cut short is carried on for both apps at once.
+func TestResumeImportsOfBothApps(t *testing.T) {
+	e, radarr, sonarr := titleEnv(t, movieInfo, nil)
+	e.set(t)
+	radarr.hold, sonarr.hold = true, true
+	id := friendsTV()
+	id.Season = 1
+	e.failed(t, "film", film("Wrong Movie", 2000, 1), "not imported: interrupted", "Wrong Movie (2000)/a.mkv", 1000)
+	e.failed(t, "show", id, "not imported: interrupted", "Friends (1994)/Season 01/e1.mkv", 2000)
+	for _, id := range []string{"film", "show", "forgotten"} {
+		if err := e.st.SetImportPending(id, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan struct{})
+	go func() { e.m.resumeImports(context.Background()); close(done) }()
+	radarr.waitStarted(t, 1)
+	sonarr.waitStarted(t, 1)
+	radarr.letGo()
+	sonarr.letGo()
+	<-done
+	for _, id := range []string{"film", "show"} {
+		if j, _ := e.m.Record(id); importFailed(j) {
+			t.Fatalf("%s: %+v", id, j.Outputs)
+		}
+	}
+	if p := e.st.PendingImports(); len(p) != 0 {
+		t.Fatalf("pending = %v", p)
+	}
+}
+
+// Sonarr took episode 1 before its import was cut short. Then a person says
+// that the disc holds episodes 5 and 6: the file it has is not episode 5.
+func TestRenumberedEpisodesAreSentAgain(t *testing.T) {
+	e, _, sonarr := titleEnv(t, movieInfo, nil)
+	e.set(t)
+	id := friendsTV()
+	id.Season = 1
+	j := e.failed(t, "disc", id, "not imported: interrupted", "Friends (1994)/Season 01/Friends (1994) - S01E01.mkv", 1000, "Friends (1994)/Season 01/Friends (1994) - S01E02.mkv", 2000)
+	pick := func(title, ep int) selector.Pick {
+		return selector.Pick{Title: &makemkv.Title{ID: title}, Season: 1, Episode: ep}
+	}
+	j.Selection = &selector.Selection{Kind: metadata.KindTV, Picks: []selector.Pick{pick(0, 1), pick(1, 2)}}
+	if err := e.st.AppendHistory(historyRecord(j)); err != nil {
+		t.Fatal(err)
+	}
+	season := filepath.Join(sonarr.add(79168, true)["path"].(string))
+	write(t, filepath.Join(season, "Friends (1994) - S01E01.mkv"), 1000)
+
+	edit := toTV
+	edit.Episodes = map[int]int{0: 5, 1: 6}
+	got, _, err := e.m.CorrectTitle(context.Background(), "disc", edit)
+	if err != nil || importFailed(got) || !got.Renumbered {
+		t.Fatalf("%v: %+v", err, got.Outputs)
+	}
+	for _, name := range []string{"S01E01", "S01E05", "S01E06"} {
+		if m, _ := filepath.Glob(filepath.Join(season, "*"+name+"*")); len(m) != 1 {
+			t.Errorf("%s in the library: %v", name, m)
+		}
+	}
+	if left := filesUnder(filepath.Join(e.out, "_incoming")); len(left) != 0 {
+		t.Errorf("left in staging: %v", left)
+	}
+
+	// The check of failed imports goes by the episode too.
+	k := e.failed(t, "next", id, "not imported: interrupted", "Friends (1994)/Season 01/Friends (1994) - S01E07.mkv", 1000)
+	k.Selection, k.Renumbered = &selector.Selection{Kind: metadata.KindTV, Picks: []selector.Pick{pick(0, 7)}}, true
+	if err := e.st.AppendHistory(historyRecord(k)); err != nil {
+		t.Fatal(err)
+	}
+	e.check(t, ImportCheck{Missing: 1})
+	write(t, filepath.Join(season, "Friends (1994) - S01E07.mkv"), 1000)
+	e.check(t, ImportCheck{Imported: 1})
 }
 
 // Radarr may still be at it when the time is up. That is told from a real
@@ -294,26 +595,32 @@ func TestApproveDuringAnotherImport(t *testing.T) {
 	}
 }
 
-// Discord takes no answer after 15 minutes, so a long import is announced
-// first; its own message says how it ended.
+// A Discord message says how an import ended, however long it takes.
 func TestDiscordLongImport(t *testing.T) {
-	was := discordWait
-	discordWait = 50 * time.Millisecond
-	t.Cleanup(func() { discordWait = was })
 	e, app := twoFilms(t)
 	e.cfg.Arr.ImportPolicy = PolicyVerified
 	e.set(t)
 	app.hold = true
-	e.run(t)
+	stop := e.run(t)
 	e.insert(t, "fp-a", "WRONG_MOVIE")
 	e.waitReviews(t, 1)
 	id := e.m.Reviews()[0].ID
-	if got := e.m.DiscordAction(context.Background(), "mr:approve:"+id); got != "📥 Importing" {
+	answer := make(chan string, 1)
+	go func() { answer <- e.m.DiscordAction(context.Background(), "mr:approve:"+id) }()
+	app.waitStarted(t, 1)
+	select {
+	case got := <-answer:
+		t.Fatalf("answered %q during the import", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+	app.letGo()
+	if got := <-answer; got != "✅ Imported 1 title(s)" {
 		t.Fatalf("answer = %q", got)
 	}
-	app.waitStarted(t, 1)
-	app.letGo()
-	e.waitHistory(t, func(j Job) bool { return j.ID == id && j.Stage == StageDone && !importFailed(j) })
+	stop()
+	if got := e.m.DiscordAction(context.Background(), "mr:retry:"+id); got != "Failed: Media Ripper is stopping" {
+		t.Fatalf("answer = %q", got)
+	}
 }
 
 func (e *env) waitReviews(t *testing.T, n int) {
@@ -342,10 +649,10 @@ func TestBackground(t *testing.T) {
 			t.Fatal("not running")
 		}
 	}
-	if !e.m.Background(5*time.Second, func(context.Context) {}) {
+	if done, err := e.m.Background(5*time.Second, func(context.Context) {}); !done || err != nil {
 		t.Fatal("a quick one is waited for")
 	}
-	if e.m.Background(10*time.Millisecond, slow) {
+	if done, err := e.m.Background(10*time.Millisecond, slow); done || err != nil {
 		t.Fatal("a slow one is not")
 	}
 	stop() // Run waits for it
@@ -354,7 +661,7 @@ func TestBackground(t *testing.T) {
 	default:
 		t.Fatal("Run returned before the import had ended")
 	}
-	if e.m.Background(time.Second, func(context.Context) { t.Error("started while stopping") }) {
+	if done, err := e.m.Background(time.Second, func(context.Context) { t.Error("started while stopping") }); done || err == nil {
 		t.Fatal("nothing starts while stopping")
 	}
 }

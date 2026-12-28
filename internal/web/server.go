@@ -42,6 +42,9 @@ type Server struct {
 	// CanStart says why the app would not start with the saved settings.
 	CanStart func() error
 
+	// What a person started and may ask for again.
+	importCheck, stagedDelete task
+
 	mu              sync.Mutex
 	restartRequired []string
 	restarting      restartState
@@ -67,7 +70,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/jobs/{id}/cancel", s.cancel)
 	mux.HandleFunc("POST /api/jobs/{id}/retry-import", s.retryImport)
 	mux.HandleFunc("POST /api/imports/check", s.checkImports)
+	mux.HandleFunc("GET /api/imports/check", s.importCheck.answer)
 	mux.HandleFunc("DELETE /api/imports/staged", s.deleteStaged)
+	mux.HandleFunc("GET /api/imports/staged", s.stagedDelete.answer)
 	mux.HandleFunc("POST /api/jobs/{id}/retry-delivery", s.retryDelivery)
 	mux.HandleFunc("POST /api/jobs/{id}/title", s.correctTitle)
 	mux.HandleFunc("POST /api/drives/{drive}/eject", s.eject)
@@ -583,19 +588,24 @@ var answerWait = 10 * time.Second
 
 // importing answers with what fn, an import, returns; or, when that takes too
 // long, with 202 and later's answer.
-func (s *Server) importing(w http.ResponseWriter, wait time.Duration, fn func(ctx context.Context) (any, error), later func() any) {
+func (s *Server) importing(w http.ResponseWriter, fn func(ctx context.Context) (any, error), later func() any) {
 	type result struct {
 		v   any
 		err error
 	}
 	answer := make(chan result, 1)
-	if !s.Manager.Background(wait, func(ctx context.Context) {
+	done, err := s.Manager.Background(answerWait, func(ctx context.Context) {
 		v, err := fn(ctx)
 		answer <- result{v, err}
 		if err != nil && s.Logger != nil {
 			s.Logger.Warn("import", "err", err) // nobody may be waiting for it
 		}
-	}) {
+	})
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	if !done {
 		writeJSON(w, http.StatusAccepted, later())
 		return
 	}
@@ -607,10 +617,75 @@ func (s *Server) importing(w http.ResponseWriter, wait time.Duration, fn func(ct
 	writeJSON(w, http.StatusOK, r.v)
 }
 
-// running is a disc as it is while its import goes on.
-func (s *Server) running(id string) pipeline.Job {
+// runningJob is a disc as it is while its import goes on.
+type runningJob struct {
+	pipeline.Job
+	Running bool `json:"running"`
+}
+
+func (s *Server) running(id string) runningJob {
 	j, _ := s.Manager.Record(id)
-	return j
+	return runningJob{j, true}
+}
+
+// task is something that can take longer than a request may. One runs at a
+// time, and its outcome is kept for whoever asks.
+type task struct {
+	mu   sync.Mutex
+	done chan struct{} // closed when it is over; nil before the first
+	v    any
+	err  error
+}
+
+// start runs fn, unless it is still running.
+func (t *task) start(m *pipeline.Manager, fn func(ctx context.Context) (any, error)) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.done != nil {
+		select {
+		case <-t.done:
+		default:
+			return nil
+		}
+	}
+	done := make(chan struct{})
+	if _, err := m.Background(0, func(ctx context.Context) {
+		v, err := fn(ctx)
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.v, t.err = v, err
+		close(done)
+	}); err != nil {
+		return err
+	}
+	t.done = done
+	return nil
+}
+
+// answer gives the outcome, or 202 while it is still running.
+func (t *task) answer(w http.ResponseWriter, r *http.Request) {
+	t.mu.Lock()
+	done := t.done
+	t.mu.Unlock()
+	if done == nil {
+		writeErr(w, http.StatusNotFound, errors.New("not started"))
+		return
+	}
+	select {
+	case <-done:
+	case <-r.Context().Done():
+		return
+	case <-time.After(answerWait):
+		writeJSON(w, http.StatusAccepted, map[string]bool{"running": true})
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.err != nil {
+		writeErr(w, http.StatusBadRequest, t.err)
+		return
+	}
+	writeJSON(w, http.StatusOK, t.v)
 }
 
 // approveReview imports a held disc, with the person's correction when the
@@ -627,7 +702,7 @@ func (s *Server) approveReview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	id := r.PathValue("id")
-	s.importing(w, answerWait, func(ctx context.Context) (any, error) { return s.Manager.ApproveReview(ctx, id, edit) },
+	s.importing(w, func(ctx context.Context) (any, error) { return s.Manager.ApproveReview(ctx, id, edit) },
 		func() any { return s.running(id) })
 }
 
@@ -640,7 +715,7 @@ func (s *Server) correctTitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	s.importing(w, answerWait, func(ctx context.Context) (any, error) {
+	s.importing(w, func(ctx context.Context) (any, error) {
 		j, msg, err := s.Manager.CorrectTitle(ctx, id, e)
 		return map[string]any{"job": j, "message": msg}, err
 	}, func() any { return map[string]any{"job": s.running(id), "message": "Import in progress"} })
@@ -650,21 +725,27 @@ func (s *Server) correctTitle(w http.ResponseWriter, r *http.Request) {
 // going if the browser leaves; a restart picks it up again.
 func (s *Server) retryImport(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	s.importing(w, answerWait, func(ctx context.Context) (any, error) { return s.Manager.RetryImport(ctx, id) },
+	s.importing(w, func(ctx context.Context) (any, error) { return s.Manager.RetryImport(ctx, id) },
 		func() any { return s.running(id) })
 }
 
 // checkImports compares the failed imports with Radarr and Sonarr and marks
 // the ones that made it.
 func (s *Server) checkImports(w http.ResponseWriter, r *http.Request) {
-	s.importing(w, 6*answerWait, func(ctx context.Context) (any, error) { return s.Manager.CheckImports(ctx) },
-		func() any { return map[string]bool{"running": true} })
+	s.runTask(w, r, &s.importCheck, func(ctx context.Context) (any, error) { return s.Manager.CheckImports(ctx) })
 }
 
 // deleteStaged deletes the staged copies of files Radarr and Sonarr have.
 func (s *Server) deleteStaged(w http.ResponseWriter, r *http.Request) {
-	s.importing(w, 6*answerWait, func(ctx context.Context) (any, error) { return s.Manager.DeleteStaged(ctx) },
-		func() any { return map[string]bool{"running": true} })
+	s.runTask(w, r, &s.stagedDelete, func(ctx context.Context) (any, error) { return s.Manager.DeleteStaged(ctx) })
+}
+
+func (s *Server) runTask(w http.ResponseWriter, r *http.Request, t *task, fn func(ctx context.Context) (any, error)) {
+	if err := t.start(s.Manager, fn); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	t.answer(w, r)
 }
 
 // markRetryDelivery flags a failed job that can be delivered without its

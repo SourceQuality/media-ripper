@@ -266,6 +266,7 @@ func TestWholeLibrary(t *testing.T) {
 func commandApp(t *testing.T, status func(poll int) string) (*Client, *atomic.Int32) {
 	t.Helper()
 	var polls, posts atomic.Int32
+	var off atomic.Bool // taken off the queue: "queued by id only"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -280,7 +281,11 @@ func commandApp(t *testing.T, status func(poll int) string) (*Client, *atomic.In
 			posts.Add(1)
 			_, _ = w.Write([]byte(`{"id":55,"status":"queued"}`))
 		case r.URL.Path == "/api/v3/command":
-			_, _ = w.Write([]byte(`[{"id":3,"name":"RefreshMovie","status":"started","body":{}},
+			if off.Load() {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[{"id":3,"name":"RenameFiles","status":"queued","body":{"files":[4,5]}},
 				{"id":4,"name":"ManualImport","status":"completed","body":{"files":[{"path":"/in/S/done.mkv"}]}},
 				{"id":55,"name":"ManualImport","status":"started","body":{"files":[{"path":"/in/S/a.mkv"},{"path":"/in/S/b.mkv"}]}}]`))
 		case r.URL.Path == "/api/v3/command/55":
@@ -289,6 +294,13 @@ func commandApp(t *testing.T, status func(poll int) string) (*Client, *atomic.In
 				n, _ := strconv.Atoi(code)
 				w.WriteHeader(n)
 				return
+			}
+			if st == "" {
+				return // an empty answer
+			}
+			if st == "queued by id only" {
+				off.Store(true)
+				st = "queued"
 			}
 			_, _ = w.Write([]byte(`{"id":55,"status":"` + st + `","message":"why"}`))
 		default:
@@ -317,11 +329,18 @@ func TestImportWaitsWhileTheAppWorks(t *testing.T) {
 		}, ""},
 		"app restarts and finishes": {func(n int) string { return []string{"started", "http 502", "http 404", "completed"}[min(n-1, 3)] }, ""},
 		"never finishes":            {func(int) string { return "started" }, "radarr: still importing after "},
-		"app stays away":            {func(int) string { return "http 503" }, "http 503"},
-		"app lost it":               {func(int) string { return "http 404" }, "radarr: restarted during the import"},
-		"cut short by a restart":    {func(int) string { return "orphaned" }, "radarr: restarted during the import"},
-		"failed":                    {func(int) string { return "failed" }, "radarr: import failed: why"},
-		"key changed":               {func(int) string { return "http 401" }, "radarr: invalid api key"},
+		"an empty answer":           {func(n int) string { return []string{"started", "", "completed"}[min(n-1, 2)] }, ""},
+		"cancelled in the queue": {func(n int) string {
+			if n < 30 {
+				return "queued"
+			}
+			return "queued by id only"
+		}, "radarr: import was cancelled"},
+		"app stays away":         {func(int) string { return "http 503" }, "http 503"},
+		"app lost it":            {func(int) string { return "http 404" }, "radarr: restarted during the import"},
+		"cut short by a restart": {func(int) string { return "orphaned" }, "radarr: restarted during the import"},
+		"failed":                 {func(int) string { return "failed" }, "radarr: import failed: why"},
+		"key changed":            {func(int) string { return "http 401" }, "radarr: invalid api key"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -360,7 +379,13 @@ func TestFollowImport(t *testing.T) {
 	if found, err := c.FollowImport(ctx, []string{"/local/S/a.mkv"}, time.Second); !found || err != nil {
 		t.Fatalf("running import: %v, %v", found, err)
 	}
-	for _, f := range [][]string{nil, {"/local/S/done.mkv"}, {"/local/S/a.mkv", "/local/S/new.mkv"}} {
+	if found, err := c.FollowImport(ctx, []string{"/local/S/new.mkv", "/local/S/a.mkv"}, time.Second); !found || err != nil {
+		t.Fatalf("one of the files is being imported: %v, %v", found, err)
+	}
+	if files, err := c.Importing(ctx); err != nil || len(files) != 2 || !files["/in/S/b.mkv"] {
+		t.Fatalf("importing %v, %v", files, err)
+	}
+	for _, f := range [][]string{nil, {"/local/S/done.mkv"}, {"/local/S/new.mkv"}} {
 		if found, err := c.FollowImport(ctx, f, time.Second); found || err != nil {
 			t.Fatalf("%v: %v, %v", f, found, err)
 		}
@@ -386,5 +411,14 @@ func TestShort(t *testing.T) {
 		if got := short(d); got != want {
 			t.Errorf("short(%s) = %q, want %q", d, got, want)
 		}
+	}
+}
+
+func TestFollowImportAppAway(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }))
+	defer srv.Close()
+	c := New(Radarr, config.ArrApp{Enabled: true, URL: srv.URL, APIKey: "k"}, time.Second, nil)
+	if found, err := c.FollowImport(context.Background(), []string{"/in/a.mkv"}, time.Second); found || err == nil {
+		t.Fatalf("whether it is importing is not known: %v, %v", found, err)
 	}
 }

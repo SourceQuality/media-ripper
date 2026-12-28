@@ -92,7 +92,8 @@ func (m *Manager) Busy() string {
 // doing is Busy for one drive.
 func (r *runner) doing() string {
 	if !r.idle() {
-		if job := r.current().Snapshot(); job.Stage == StageLabelling {
+		// Its job may just have gone on without the drive (importApart).
+		if job := r.current(); job != nil && job.Snapshot().Stage == StageLabelling {
 			return "labels needed"
 		}
 		return "rip in progress"

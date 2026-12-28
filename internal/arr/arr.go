@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -163,6 +164,7 @@ type Season struct {
 type Episode struct {
 	Season  int
 	Number  int
+	FileID  int // of its File, 0 without one
 	Title   string
 	Runtime time.Duration
 	// Picture is the address of its official picture. Only Season has it.
@@ -377,6 +379,7 @@ func (c *Client) episodes(ctx context.Context, q url.Values) ([]Episode, error) 
 	var raw []struct {
 		SeasonNumber  int    `json:"seasonNumber"`
 		EpisodeNumber int    `json:"episodeNumber"`
+		EpisodeFileID int    `json:"episodeFileId"`
 		Title         string `json:"title"`
 		Runtime       int    `json:"runtime"`
 		Images        []struct {
@@ -390,7 +393,7 @@ func (c *Client) episodes(ctx context.Context, q url.Values) ([]Episode, error) 
 	}
 	out := make([]Episode, 0, len(raw))
 	for _, e := range raw {
-		ep := Episode{Season: e.SeasonNumber, Number: e.EpisodeNumber, Title: e.Title, Runtime: time.Duration(e.Runtime) * time.Minute}
+		ep := Episode{Season: e.SeasonNumber, Number: e.EpisodeNumber, FileID: e.EpisodeFileID, Title: e.Title, Runtime: time.Duration(e.Runtime) * time.Minute}
 		for _, img := range e.Images {
 			if strings.EqualFold(img.CoverType, "screenshot") {
 				ep.Picture = img.RemoteURL
@@ -751,8 +754,8 @@ func (c *Client) follow(ctx context.Context, cmd command, wait time.Duration) (c
 		patience = 5 * time.Minute
 	}
 	posted := time.Now()
-	started, answered := posted, posted
-	queued := true
+	started, answered, looked := posted, posted, time.Time{}
+	queued, listed, gone := true, false, 0
 	for {
 		switch strings.ToLower(cmd.Status) {
 		case "completed":
@@ -763,7 +766,19 @@ func (c *Client) follow(ctx context.Context, cmd command, wait time.Duration) (c
 			return cmd, fmt.Errorf("%s: restarted during the import", c.Kind)
 		case "queued":
 			if time.Since(posted) > queueWait {
-				return cmd, fmt.Errorf("%s: import did not start within %s", c.Kind, short(queueWait))
+				return cmd, fmt.Errorf("%s: %w after %s", c.Kind, ErrStillRunning, short(queueWait))
+			}
+			// One that a person takes off the app's queue is still called
+			// queued when asked for by its id. Only the list tells.
+			if time.Since(looked) >= 20*poll {
+				looked = time.Now()
+				if list, err := c.commands(ctx); err == nil {
+					if slices.ContainsFunc(list, func(q appCommand) bool { return q.ID == cmd.ID }) {
+						listed, gone = true, 0
+					} else if gone++; listed && gone > 1 {
+						return cmd, fmt.Errorf("%s: import was cancelled", c.Kind)
+					}
+				}
 			}
 		default:
 			if queued {
@@ -781,7 +796,7 @@ func (c *Client) follow(ctx context.Context, cmd command, wait time.Duration) (c
 		var now command
 		err := c.do(ctx, http.MethodGet, "/command/"+strconv.Itoa(cmd.ID), nil, nil, &now)
 		switch status := statusOf(err); {
-		case err == nil:
+		case err == nil && now.ID == cmd.ID:
 			cmd, answered = now, time.Now()
 		case ctx.Err() != nil:
 			return cmd, ctx.Err()
@@ -790,44 +805,82 @@ func (c *Client) follow(ctx context.Context, cmd command, wait time.Duration) (c
 		case time.Since(answered) <= patience: // restarting, or a proxy in front of it says so
 		case status == http.StatusNotFound: // it lost the command
 			return cmd, fmt.Errorf("%s: restarted during the import", c.Kind)
+		case err == nil: // an empty answer, as from a proxy with nothing behind it
+			return cmd, fmt.Errorf("%s: GET /command: no answer (timeout)", c.Kind)
 		default:
 			return cmd, err
 		}
 	}
 }
 
-// FollowImport waits for an import of these files that the app is already
-// working on, as after a restart of this program, and reports whether there
-// was one. How it ended shows in what the app holds then.
+// appCommand is a command in the app's list.
+type appCommand struct {
+	command
+	Name string          `json:"name"`
+	Body json.RawMessage `json:"body"` // differs from command to command
+}
+
+// importing returns the files, as the app sees them, that it is importing by
+// this command or has queued.
+func (q appCommand) importing() map[string]bool {
+	var body struct {
+		Files []struct {
+			Path string `json:"path"`
+		} `json:"files"`
+	}
+	if st := strings.ToLower(q.Status); q.Name != "ManualImport" || st != "queued" && st != "started" || json.Unmarshal(q.Body, &body) != nil {
+		return nil
+	}
+	files := map[string]bool{}
+	for _, f := range body.Files {
+		files[f.Path] = true
+	}
+	return files
+}
+
+// commands lists what the app is working on, has queued or did lately.
+func (c *Client) commands(ctx context.Context) ([]appCommand, error) {
+	var list []appCommand
+	err := c.do(ctx, http.MethodGet, "/command", nil, nil, &list)
+	return list, err
+}
+
+// Importing returns the files that the app is importing or has queued, as it
+// sees them (RemotePath).
+func (c *Client) Importing(ctx context.Context) (map[string]bool, error) {
+	list, err := c.commands(ctx)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]bool{}
+	for _, q := range list {
+		for f := range q.importing() {
+			files[f] = true
+		}
+	}
+	return files, nil
+}
+
+// FollowImport waits for an import of any of these files that the app is
+// already working on, as after a restart of this program, and reports whether
+// there was one. How it ended shows in what the app holds then.
 func (c *Client) FollowImport(ctx context.Context, files []string, wait time.Duration) (bool, error) {
-	var list []struct {
-		command
-		Name string `json:"name"`
-		Body struct {
-			Files []struct {
-				Path string `json:"path"`
-			} `json:"files"`
-		} `json:"body"`
+	if len(files) == 0 {
+		return false, nil
 	}
-	if len(files) == 0 || c.do(ctx, http.MethodGet, "/command", nil, nil, &list) != nil {
-		return false, ctx.Err()
+	list, err := c.commands(ctx)
+	if statusOf(err) == http.StatusNotFound {
+		return false, nil // whatever answers has no such list
 	}
-	for _, cmd := range list {
-		if st := strings.ToLower(cmd.Status); cmd.Name != "ManualImport" || st != "queued" && st != "started" {
+	if err != nil {
+		return false, err
+	}
+	for _, q := range list {
+		has := q.importing()
+		if !slices.ContainsFunc(files, func(f string) bool { return has[c.RemotePath(filepath.ToSlash(f))] }) {
 			continue
 		}
-		has := map[string]bool{}
-		for _, f := range cmd.Body.Files {
-			has[f.Path] = true
-		}
-		all := true
-		for _, f := range files {
-			all = all && has[c.RemotePath(filepath.ToSlash(f))]
-		}
-		if !all {
-			continue
-		}
-		_, err := c.follow(ctx, cmd.command, wait)
+		_, err := c.follow(ctx, q.command, wait)
 		if errors.Is(err, ErrStillRunning) || ctx.Err() != nil {
 			return true, err
 		}

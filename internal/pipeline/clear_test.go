@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sourcequality/media-ripper/internal/arr"
 	"github.com/sourcequality/media-ripper/internal/store"
 )
 
@@ -115,7 +116,7 @@ func TestClearFailedImport(t *testing.T) {
 		t.Fatalf("staged file gone: %v", err)
 	}
 	tried := map[string]int{}
-	e.m.retryFailedImports(ctx, tried, time.Now().Add(24*time.Hour))
+	e.m.retryFailedImports(ctx, arr.Radarr, tried, time.Now().Add(24*time.Hour))
 	if len(tried) != 0 {
 		t.Fatalf("a cleared import was retried: %v", tried)
 	}

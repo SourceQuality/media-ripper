@@ -297,7 +297,7 @@ func (m *Manager) Run(ctx context.Context) error {
 
 	var wg sync.WaitGroup
 	m.resumeFilmSets()
-	wg.Add(9)
+	wg.Add(10)
 	go func() {
 		defer wg.Done()
 		<-ctx.Done()
@@ -305,7 +305,11 @@ func (m *Manager) Run(ctx context.Context) error {
 	}()
 	go func() {
 		defer wg.Done()
-		m.watchFailedImports(ctx)
+		m.watchFailedImports(ctx, arr.Radarr)
+	}()
+	go func() {
+		defer wg.Done()
+		m.watchFailedImports(ctx, arr.Sonarr)
 	}()
 	go func() {
 		defer wg.Done()
@@ -1150,11 +1154,7 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		ev.Items, ev.Summary, ev.Elapsed = nil, "Saved for TheDiscDB, not ripped", snap.Elapsed
 		job.rt.notifier.Send(context.WithoutCancel(ctx), ev)
 	case snap.Stage == StageDone || snap.Stage == StageReview:
-		var counted bool
-		job.set(func(j *Job) { counted = j.counted })
-		if !counted {
-			m.countDisc(job)
-		}
+		m.countDisc(job)
 		_ = os.RemoveAll(workDir)
 		m.reripDone(job)
 		m.markBoxSet(snap)
@@ -1227,8 +1227,13 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 	return eject
 }
 
-// countDisc remembers a disc as ripped, and where its season goes on.
+// countDisc remembers a disc as ripped, and where its season goes on, once.
 func (m *Manager) countDisc(job *Job) {
+	var counted bool
+	job.set(func(j *Job) { counted, j.counted = j.counted, true })
+	if counted {
+		return
+	}
 	s := job.Snapshot()
 	var outs []string
 	for _, o := range s.Outputs {
@@ -1238,6 +1243,10 @@ func (m *Manager) countDisc(job *Job) {
 		m.log.Warn("record disc", "job", s.ID, "err", err)
 	}
 	if s.Selection != nil && s.Selection.Kind == metadata.KindTV && s.Selection.NextEpisode > 0 && s.Identity != nil {
+		// Without its drive: later discs of the season may be done already.
+		if m.finishingJob(job) && s.Selection.NextEpisode <= m.deps.Store.NextEpisode(seriesKey(s.Identity), s.Identity.Season) {
+			return
+		}
 		if err := m.deps.Store.SetNextEpisode(seriesKey(s.Identity), s.Identity.Season, s.Selection.NextEpisode, s.Identity.Disc); err != nil {
 			m.log.Warn("record series progress", "job", s.ID, "err", err)
 		}
@@ -1273,13 +1282,14 @@ type historyEntry struct {
 	HashOK       bool                `json:"hash_matched,omitempty"`
 	Verification string              `json:"verification,omitempty"`
 	Warnings     []string            `json:"warnings,omitempty"`
+	Renumbered   bool                `json:"renumbered,omitempty"`
 }
 
 func historyRecord(s Job) historyEntry {
 	h := historyEntry{ID: s.ID, Drive: s.Drive, Label: s.Label, Fingerprint: s.Fingerprint, DiscType: s.DiscType, Contribute: s.Contribute, Labels: s.Labels, Part: s.Part, Backup: s.Backup, CatalogDisc: s.CatalogDisc, Title: displayTitleSnap(s), Stage: s.Stage, Error: s.Error, Outputs: s.Outputs,
 		StartedAt: s.StartedAt, FinishedAt: s.FinishedAt, Elapsed: s.Elapsed, Identity: s.Identity, Selection: s.Selection, Titles: s.Titles,
 		Catalog: s.Catalog, Matched: s.CatalogMatched, Compared: s.CatalogCompared, Hash: s.ContentHash, HashOK: s.HashMatched,
-		Verification: s.Verification, Warnings: s.Warnings}
+		Verification: s.Verification, Warnings: s.Warnings, Renumbered: s.Renumbered}
 	if s.Identity != nil {
 		h.Kind = string(s.Identity.Kind)
 	}
@@ -1666,7 +1676,7 @@ func (m *Manager) deliver(ctx context.Context, job *Job, disc *makemkv.Disc, pic
 	if err != nil {
 		return Output{}, err
 	}
-	if !cfg.Output.Overwrite {
+	if !cfg.Output.Overwrite || m.beingImported(dest) {
 		dest = uniquePath(dest)
 	}
 	if err := mkdirAll(filepath.Dir(dest), os.FileMode(cfg.Output.DirMode)); err != nil {

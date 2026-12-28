@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -125,31 +126,33 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 	if dir == "" {
 		return errors.New("no files")
 	}
-	var paths []string
-	for _, o := range outs {
-		paths = append(paths, o.Path)
-	}
-	// The app may still be at work on an earlier import of these files; a
-	// second one would copy them twice.
-	wait := importWait(job.rt, outs)
-	if found, err := client.FollowImport(ctx, paths, wait); err != nil {
-		return err
-	} else if found {
-		job.logf("%s was already importing", client.Kind)
-	}
 	// Files the app already holds (an earlier import that was reported
 	// as failed, or one done by hand) need no new import.
-	already := map[int64]bool{}
-	if item.ID != 0 {
-		if sizes, err := client.Holds(ctx, item.ID); err == nil {
-			already = sizes
+	missing := func() (paths []string) {
+		var already map[string]bool
+		if item.ID != 0 {
+			already, _ = holds(ctx, client, item.ID, s)
 		}
+		for _, o := range outs {
+			if !already[o.Path] {
+				paths = append(paths, o.Path)
+			}
+		}
+		return paths
 	}
-	var send []string
-	for _, o := range outs {
-		if !already[o.Size] {
-			send = append(send, o.Path)
+	// The app may still be at work on an earlier import of the others; a
+	// second one would copy them twice.
+	wait, send := importWait(job.rt, outs), missing()
+	for range 5 {
+		found, err := client.FollowImport(ctx, send, wait)
+		if err != nil {
+			return err
 		}
+		if !found {
+			break
+		}
+		job.logf("%s was already importing", client.Kind)
+		send = missing()
 	}
 	res := arr.ImportResult{Rejected: map[string][]string{}, ItemID: item.ID}
 	if len(send) == 0 {
@@ -176,7 +179,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 			expect = append(expect, o)
 		}
 	}
-	held, err := confirmHeld(ctx, client, itemID, expect)
+	held, err := confirmHeld(ctx, client, itemID, s, expect)
 	if err != nil {
 		return err
 	}
@@ -193,14 +196,14 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 			}
 		}
 	}
-	var missing []string
+	var refused []string
 	for _, o := range expect {
 		if !held[o.Path] {
-			missing = append(missing, filepath.Base(o.Path))
+			refused = append(refused, filepath.Base(o.Path))
 		} else if move && !inPlace[o.Path] {
 			// The app copied it; finish the move here, as the owner of
 			// the staged file.
-			if err := os.Remove(o.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := removeStaged(o); err != nil {
 				job.logf("remove %s from staging: %v", o.Path, err)
 			}
 		}
@@ -219,8 +222,8 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 		// import leaves the files in place by design.
 		removeEmptyUpTo(dir, filepath.Join(cfg.Output.Path, cfg.Arr.StagingSubdir))
 	}
-	if len(missing) > 0 {
-		return fmt.Errorf("imported %d of %d files, rejected: %s", len(s.Outputs)-len(res.Rejected)-len(missing), len(s.Outputs), strings.Join(missing, ", "))
+	if len(refused) > 0 {
+		return fmt.Errorf("imported %d of %d files, rejected: %s", len(s.Outputs)-len(res.Rejected)-len(refused), len(s.Outputs), strings.Join(refused, ", "))
 	}
 	m.placeExtras(job, client, item)
 	return nil
@@ -498,23 +501,21 @@ var (
 
 // confirmHeld reports, by path, which outputs the app now holds: a file of
 // the same size among the series' or movie's files.
-func confirmHeld(ctx context.Context, client *arr.Client, itemID int, outs []Output) (map[string]bool, error) {
-	held := map[string]bool{}
+func confirmHeld(ctx context.Context, client *arr.Client, itemID int, s Job, outs []Output) (map[string]bool, error) {
 	if len(outs) == 0 {
-		return held, nil
+		return map[string]bool{}, nil
 	}
 	if itemID == 0 {
 		return nil, fmt.Errorf("%s returned no matching title", client.Kind)
 	}
 	deadline := time.Now().Add(heldWait)
 	for {
-		sizes, err := client.Holds(ctx, itemID)
+		held, err := holds(ctx, client, itemID, s)
 		if err != nil {
 			return nil, err
 		}
 		all := true
 		for _, o := range outs {
-			held[o.Path] = sizes[o.Size]
 			all = all && held[o.Path]
 		}
 		if all || time.Now().After(deadline) {
@@ -526,4 +527,104 @@ func confirmHeld(ctx context.Context, client *arr.Client, itemID int, outs []Out
 		case <-time.After(heldPoll):
 		}
 	}
+}
+
+// heldTitle is what an app lists for a movie or series.
+type heldTitle struct {
+	item  arr.Item
+	files []arr.File
+	// episodes are those of a series, by the id of their file. They are only
+	// read for a job whose episodes were renumbered.
+	episodes map[int][]arr.Episode
+}
+
+// readEpisodes gets t ready for of.
+func (t *heldTitle) readEpisodes(ctx context.Context, client *arr.Client, s Job) error {
+	if !s.Renumbered || client.Kind != arr.Sonarr || t.episodes != nil || t.item.ID == 0 {
+		return nil
+	}
+	eps, err := client.Episodes(ctx, t.item.ID)
+	if err != nil {
+		return err
+	}
+	t.episodes = map[int][]arr.Episode{}
+	for _, e := range eps {
+		t.episodes[e.FileID] = append(t.episodes[e.FileID], e)
+	}
+	return nil
+}
+
+// of returns the files that can be this output of the job: the same size to
+// the byte and, when its episodes were renumbered, the same episode.
+func (t *heldTitle) of(s Job, o Output) (out []arr.File) {
+	season, number := episodeOf(s, o)
+	for _, f := range t.files {
+		if f.Size != o.Size || o.Size == 0 {
+			continue
+		}
+		if t.episodes != nil && s.Renumbered && !slices.ContainsFunc(t.episodes[f.ID], func(e arr.Episode) bool { return e.Season == season && e.Number == number }) {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// holds reports which of a job's files, by path, an app lists for a movie or
+// series.
+func holds(ctx context.Context, client *arr.Client, itemID int, s Job) (map[string]bool, error) {
+	files, err := client.Files(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	t := heldTitle{item: arr.Item{ID: itemID}, files: files}
+	if err := t.readEpisodes(ctx, client, s); err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, o := range mainOutputs(s.Outputs) {
+		out[o.Path] = len(t.of(s, o)) > 0
+	}
+	return out, nil
+}
+
+// episodeOf is the episode in a job's file, 0 for none.
+func episodeOf(s Job, o Output) (season, number int) {
+	if s.Selection == nil || s.Identity == nil || s.Identity.Kind != metadata.KindTV {
+		return 0, 0
+	}
+	for _, p := range s.Selection.Picks {
+		if p.Title.ID == o.TitleID && p.Extra == "" {
+			if p.Season == 0 {
+				p.Season = s.Identity.Season
+			}
+			return p.Season, p.Episode
+		}
+	}
+	return 0, 0
+}
+
+// renumbered reports whether an episode of a disc got another number.
+func renumbered(was, now Job) bool {
+	return slices.ContainsFunc(mainOutputs(now.Outputs), func(o Output) bool {
+		s, n := episodeOf(was, o)
+		s2, n2 := episodeOf(now, o)
+		return n > 0 && n2 > 0 && (s != s2 || n != n2)
+	})
+}
+
+// removeStaged deletes a staged file that the app has. One that has changed
+// since is another rip under the same name, and stays.
+func removeStaged(o Output) error {
+	info, err := os.Lstat(o.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() != o.Size {
+		return errors.New("another file by now")
+	}
+	return os.Remove(o.Path)
 }

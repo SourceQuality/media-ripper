@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/sourcequality/media-ripper/internal/arr"
@@ -65,13 +66,33 @@ func (m *Manager) claim(id string) (release func(), err error) {
 	}, nil
 }
 
+// beingWorkedOn reports whether a finished disc is claimed, or on its way
+// into Radarr or Sonarr.
+func (m *Manager) beingWorkedOn(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.claimed[id] || slices.ContainsFunc(m.finishing, func(j *Job) bool { return j.currentID() == id })
+}
+
 // importing shows a finished disc as being imported until done is called.
-// Its titles are final meanwhile: a correction has to wait.
+// Its titles are final meanwhile: a correction has to wait. It needs no
+// drive, not even the one that still shows it as its last disc.
 func (m *Manager) importing(job *Job) (done func()) {
-	job.set(func(j *Job) { j.titleFixed = true })
+	r := m.runnerOf(job)
+	if r != nil && !r.letGo(job) {
+		r = nil
+	}
+	var ejected bool
+	job.set(func(j *Job) { j.titleFixed, ejected, j.Ejected = true, j.Ejected, true })
 	job.setStage(StageHandoff, "importing")
 	m.setFinishing(job, true)
-	return func() { m.setFinishing(job, false) }
+	return func() {
+		job.set(func(j *Job) { j.Ejected = ejected })
+		m.setFinishing(job, false)
+		if r != nil {
+			r.keepLast(job)
+		}
+	}
 }
 
 // liveJob is the job with this id that is being worked on, or else the one
@@ -89,24 +110,29 @@ func (m *Manager) liveJob(id string) *Job {
 }
 
 // Background runs an import that a person asked for and waits up to wait for
-// it. It reports whether fn is done; if not, fn goes on, and the outcome
-// shows on the disc. fn's context lasts as long as the service runs.
-func (m *Manager) Background(wait time.Duration, fn func(ctx context.Context)) bool {
+// it, or to the end when wait is negative. It reports whether fn is done; if
+// not, fn goes on, and the outcome shows on the disc. fn's context lasts as
+// long as the service runs. The error says that fn did not start.
+func (m *Manager) Background(wait time.Duration, fn func(ctx context.Context)) (bool, error) {
 	done := make(chan struct{})
 	ctx, end, err := m.startImport()
 	if err != nil {
-		return false
+		return false, err
 	}
 	go func() {
 		defer end()
 		defer close(done)
 		fn(ctx)
 	}()
+	var late <-chan time.Time
+	if wait >= 0 {
+		late = time.After(wait)
+	}
 	select {
 	case <-done:
-		return true
-	case <-time.After(wait):
-		return false
+		return true, nil
+	case <-late:
+		return false, nil
 	}
 }
 
@@ -149,13 +175,7 @@ func (m *Manager) importApart(job *Job) bool {
 	}
 	// The next disc counts on what this one leaves behind.
 	m.countDisc(job)
-	job.set(func(j *Job) { j.counted = true })
-	// After a crash the import is carried on from the workspace.
-	if dir := workDir(job.rt.cfg, job); job.rt.cfg.Output.Resume {
-		if err := markInterrupted(dir, job.Snapshot()); err != nil {
-			m.log.Warn("save job for a restart", "job", job.ID, "err", err)
-		}
-	}
+	m.keepImport(job)
 	ctx, cancel := context.WithCancel(ctx)
 	job.set(func(j *Job) { j.cancel = cancel })
 	m.setFinishing(job, true)
@@ -196,6 +216,17 @@ func (r *runner) release(job *Job) {
 		r.job, r.handled = nil, ""
 		r.lastState, r.lastLabel = drive.TrayOpen, ""
 	}
+}
+
+// letGo stops showing a finished job as the drive's last one.
+func (r *runner) letGo(job *Job) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.job != job || r.busy {
+		return false
+	}
+	r.job = nil
+	return true
 }
 
 // keepLast shows a job that ended apart as the drive's last one, unless

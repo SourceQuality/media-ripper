@@ -127,9 +127,9 @@ an hour and six hours later; only a success is announced. A refusal, such as
 Radarr and Sonarr copy a large film for as long as the disks take, one
 import at a time. media-ripper waits while the app says that it is at work
 or that the import is queued: `arr.import_timeout` (default 10m) plus the
-time the files take at 5 MB/s, about 4 hours for 80 GB, and queued time does
-not count. The drive takes the next disc meanwhile. If the time does run
-out, or an import failed for another reason and the app finished it anyway,
+time the files take at 5 MB/s, about 4 hours for 80 GB. Time in the queue
+does not count, up to 24 hours. The drive takes the next disc meanwhile. If
+the time does run out, or an import failed for another reason and the app finished it anyway,
 the disc is marked imported once the app has the file, compared by size and
 looked up on its disk. That is checked a minute after the start, every 15
 minutes for imports the app was still working on, and at any time with
@@ -409,8 +409,9 @@ does the same and answers how many went and how many were kept.
 
 `POST /api/imports/check` compares the failed imports with Radarr and Sonarr
 and marks the ones that made it, and `DELETE /api/imports/staged` deletes the
-staged copies of files that are imported. An import that takes longer than
-10 seconds is answered with 202 and goes on.
+staged copies of files that are imported. Whatever takes longer than 10
+seconds is answered with 202 and `"running": true`, and goes on; `GET` on the
+same two addresses gives the outcome.
 `GET /api/status`, `/api/history`, `/api/series`, `/api/film-sets` and
 `/api/config` give the same as JSON (`PUT /api/config` saves);
 `POST /api/series/next` with `{"series":"tmdb:1668","season":1,"next":5}` sets

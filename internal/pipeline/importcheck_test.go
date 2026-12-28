@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sourcequality/media-ripper/internal/arr"
 	"github.com/sourcequality/media-ripper/internal/metadata"
 	"github.com/sourcequality/media-ripper/internal/notify"
 )
@@ -203,12 +204,21 @@ func TestCheckImportsLeavesRecordsInUse(t *testing.T) {
 	e, app := twoFilms(t)
 	e.failed(t, "busy", film("Wrong Movie", 2000, 1), timedOut, "Wrong Movie (2000)/a.mkv", 1000)
 	write(t, filepath.Join(app.add(1, true)["path"].(string), "a.mkv"), 1000)
+	e.failed(t, "sent", film("Right Movie", 2001, 2), timedOut, "Right Movie (2001)/b.mkv", 2000)
 	release, err := e.m.claim("busy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release2, err := e.m.claim("sent") // not found, but on its way
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.check(t, ImportCheck{})
 	release()
+	release2()
+	if n, _, err := e.m.ClearRecords([]string{"sent"}); n != 1 || err != nil {
+		t.Fatalf("cleared %d, %v", n, err)
+	}
 	clearing := e.m.claimRecords([]string{"busy"})
 	e.check(t, ImportCheck{})
 	e.m.releaseRecords(clearing)
@@ -282,6 +292,9 @@ func TestWatchImportChecks(t *testing.T) {
 	e.failed(t, "new", film("Right Movie", 2001, 2), "not imported: radarr: still importing after 5h", "Right Movie (2001)/b.mkv", 2000)
 	write(t, filepath.Join(app.add(1, true)["path"].(string), "a.mkv"), 1000)
 	it := app.add(2, true)
+	app.set(func() {
+		app.commands = []*fakeCommand{{id: 1, status: "started", files: []fakeImport{{Path: filepath.Join(e.out, "_incoming", "Right Movie (2001)/b.mkv")}}}}
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { e.m.watchImportChecks(ctx); close(done) }()
@@ -300,5 +313,48 @@ func TestWatchImportChecks(t *testing.T) {
 	<-done
 	if _, told := hook.seen(); len(told) != 1 || told[0].Type != "done" || told[0].ImportFailed || !strings.Contains(told[0].Title, "Right Movie") {
 		t.Fatalf("told = %+v", told)
+	}
+}
+
+// Only extras that could not be placed are missing: the film is there.
+func TestCheckImportsIgnoresExtras(t *testing.T) {
+	e, _ := twoFilms(t)
+	j := e.failed(t, "film", film("Wrong Movie", 2000, 1), "imported", "Wrong Movie (2000)/a.mkv", 1000, "_extras/film/Making Of.mkv", 50)
+	j.Outputs[1].Extra, j.Outputs[1].Import = "Featurettes", "not placed: no write permission"
+	if err := e.st.AppendHistory(historyRecord(j)); err != nil {
+		t.Fatal(err)
+	}
+	if !importFailed(j) {
+		t.Fatal("it is a failed import")
+	}
+	e.check(t, ImportCheck{})
+}
+
+// An import that Radarr was at work on when it was given up, and then lost,
+// is not waited for: it is tried again.
+func TestCheckImportsRadarrLostIt(t *testing.T) {
+	e, app := twoFilms(t)
+	still := "not imported: radarr: still importing after 5h"
+	j := e.failed(t, "film", film("Wrong Movie", 2000, 1), still, "Wrong Movie (2000)/Wrong Movie (2000).mkv", 1000)
+	app.set(func() {
+		app.commands = []*fakeCommand{{id: 1, status: "started", files: []fakeImport{{Path: j.Outputs[0].Path}}}}
+	})
+	e.check(t, ImportCheck{Missing: 1})
+	if got, _ := e.m.Record("film"); got.Outputs[0].Import != still {
+		t.Fatalf("Radarr is still at it: %q", got.Outputs[0].Import)
+	}
+	app.set(func() { app.commands[0].status = "orphaned" })
+	e.check(t, ImportCheck{Missing: 1})
+	got, _ := e.m.Record("film")
+	if got.Outputs[0].Import != "not imported: radarr: restarted during the import" || !transientFailure(got) || len(got.Warnings) != 1 {
+		t.Fatalf("%q %v", got.Outputs[0].Import, got.Warnings)
+	}
+	e.m.retryFailedImports(context.Background(), arr.Sonarr, map[string]int{}, time.Now().Add(24*time.Hour))
+	if app.started() != 1 {
+		t.Fatal("not Sonarr's")
+	}
+	e.m.retryFailedImports(context.Background(), arr.Radarr, map[string]int{}, time.Now().Add(24*time.Hour))
+	if got, _ := e.m.Record("film"); importFailed(got) || app.started() != 2 {
+		t.Fatalf("%+v, %d imports", got.Outputs, app.started())
 	}
 }

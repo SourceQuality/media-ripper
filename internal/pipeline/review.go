@@ -491,18 +491,14 @@ func (m *Manager) Lookup(ctx context.Context, kind metadata.Kind, q string) ([]L
 // DiscordAction carries out a button pressed on a Discord message
 // ("mr:<action>:<argument>"), or an option picked in a menu (values), and
 // says what happened, for the message. An import can take hours; the message
-// is updated again when it ends.
+// says until then that it is being processed.
 func (m *Manager) DiscordAction(_ context.Context, customID string, values ...string) string {
 	out := ""
-	if !m.Background(discordWait, func(ctx context.Context) { out = m.discordAction(ctx, customID, values...) }) {
-		return "📥 Importing"
+	if _, err := m.Background(-1, func(ctx context.Context) { out = m.discordAction(ctx, customID, values...) }); err != nil {
+		return "Failed: " + err.Error()
 	}
 	return out
 }
-
-// discordWait is how long a Discord message waits for an import. Discord
-// takes an answer for 15 minutes.
-var discordWait = time.Minute
 
 func (m *Manager) discordAction(ctx context.Context, customID string, values ...string) string {
 	parts := strings.SplitN(customID, ":", 3)

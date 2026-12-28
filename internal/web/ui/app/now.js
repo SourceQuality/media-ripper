@@ -1,6 +1,6 @@
 // The front page: what to do next, a player for each drive, the picture of
 // what is being ripped, and what just finished.
-import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, importing, verification, verified, filmName, canRetitle, disc, canInstall, updateState } from './lib.js';
+import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, importing, fileState, verification, verified, filmName, canRetitle, disc, canInstall, updateState } from './lib.js';
 import { display, player, ring, seg, clock, mini } from './display.js';
 import { screenHTML } from './pictures.js';
 
@@ -109,8 +109,7 @@ const titleLines = j => {
     const o = outs[p.title.id], live = acts[`copy:${item}`] || acts[`remux:${item}`] || acts[`rip:${item}`];
     let cls = 'dim', state = 'Waiting', bar = '';
     if (o) {
-      const bad = /^not /.test(o.import || '');
-      cls = bad ? 'care' : ''; state = bad ? cap(o.import) : o.import === 'imported' ? 'Imported' : 'Copied';
+      state = fileState(j, o); cls = /^Not /.test(state) ? 'care' : '';
     } else if (live) {
       cls = ''; state = [live.percent >= 0 ? `${verbs[live.kind]} ${Math.floor(live.percent)}%` : verbs[live.kind], live.kind === 'rip' ? '' : fmtSpeed(live.speed)].filter(Boolean).join(', ');
       if (live.percent >= 0) bar = meter(live.percent);

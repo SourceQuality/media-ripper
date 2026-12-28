@@ -57,6 +57,12 @@ export const api = async (method, url, body) => {
 };
 export const get = url => api('GET', url);
 export const post = (url, body) => api('POST', url, body);
+// untilDone starts something that may take minutes and waits for how it ends.
+export const untilDone = async (method, url) => {
+  let r = await api(method, url);
+  while (r.running) r = await get(url);
+  return r;
+};
 export const jobURL = (id, rest = '') => `/api/jobs/${encodeURIComponent(id)}${rest}`;
 
 // ---- keeping the page current ----
@@ -183,6 +189,9 @@ export const picksOf = j => j.selection?.picks || [];
 export const importFailed = j => j.stage === 'done' && (j.outputs || []).some(o => /^not (imported|placed)/.test(o.import || ''));
 // An import that takes long goes on after the server has answered.
 export const importing = j => `Importing to ${isTV(j) ? 'Sonarr' : 'Radarr'}`;
+// What became of a title's file. While it is imported again, the last
+// attempt's outcome no longer counts.
+export const fileState = (j, o) => cap(o.import !== 'imported' && j.stage === 'handoff' ? 'importing' : o.import || 'copied');
 export const needsYou = j => j.stage === 'review' || j.stage === 'labelling' || importFailed(j) || !!j.retry_delivery;
 // What went wrong with a disc: 'rip', 'copy' (the rip is kept) or 'import'.
 export const failure = j => j.retry_delivery ? 'copy' : importFailed(j) ? 'import' : j.stage === 'failed' ? 'rip' : '';

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +24,11 @@ func TestImportEndpoints(t *testing.T) {
 	answerWait = 50 * time.Millisecond
 	t.Cleanup(func() { answerWait = was })
 	lib := t.TempDir()
-	busy := make(chan struct{})
+	busy, slow := make(chan struct{}), make(chan struct{})
+	close(slow)
+	var gate sync.Mutex
+	wait := func() { gate.Lock(); c := slow; gate.Unlock(); <-c }
+	hold := func() chan struct{} { c := make(chan struct{}); gate.Lock(); slow = c; gate.Unlock(); return c }
 	radarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		say := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 		file := map[string]any{"path": filepath.Join(lib, "film.mkv"), "size": 4}
@@ -31,11 +36,12 @@ func TestImportEndpoints(t *testing.T) {
 		case "/api/v3/movie", "/api/v3/movie/lookup":
 			say([]any{map[string]any{"id": 7, "title": "Film", "tmdbId": 5, "path": lib}})
 		case "/api/v3/command":
-			<-busy
 			say([]any{})
 		case "/api/v3/moviefile":
+			<-busy
 			say([]any{file})
 		case "/api/v3/filesystem":
+			wait()
 			say(map[string]any{"files": []any{file}})
 		default:
 			w.WriteHeader(404)
@@ -63,7 +69,7 @@ func TestImportEndpoints(t *testing.T) {
 	record("one", "not imported: radarr: ManualImport did not finish within 10m0s")
 
 	code, body := do("POST", "/api/jobs/one/retry-import", "")
-	if code != 202 || !strings.Contains(body, `"handoff"`) || !strings.Contains(body, `"one"`) {
+	if code != 202 || !strings.Contains(body, `"handoff"`) || !strings.Contains(body, `"one"`) || !strings.Contains(body, `"running": true`) {
 		t.Fatalf("a long import: %d %s", code, body)
 	}
 	if _, body := do("GET", "/api/status?lean=1", ""); !strings.Contains(body, `"finishing"`) || !strings.Contains(body, `"handoff"`) {
@@ -83,7 +89,18 @@ func TestImportEndpoints(t *testing.T) {
 	}
 
 	record("two", "not imported: radarr: ManualImport did not finish within 10m0s")
-	if code, body := do("POST", "/api/imports/check", ""); code != 200 || !strings.Contains(body, `"imported": 1`) || !strings.Contains(body, `"missing": 0`) {
+	if code, _ := do("GET", "/api/imports/check", ""); code != 404 {
+		t.Fatalf("no check yet: %d", code)
+	}
+	// A slow one answers at once and is asked for again; two are one.
+	done := hold()
+	for _, method := range []string{"POST", "POST", "GET"} {
+		if code, body := do(method, "/api/imports/check", ""); code != 202 || !strings.Contains(body, `"running": true`) {
+			t.Fatalf("a slow check: %d %s", code, body)
+		}
+	}
+	close(done)
+	if code, body := do("GET", "/api/imports/check", ""); code != 200 || !strings.Contains(body, `"imported": 1`) || !strings.Contains(body, `"missing": 0`) {
 		t.Fatalf("check: %d %s", code, body)
 	}
 	if _, body := do("GET", "/api/status?lean=1", ""); !strings.Contains(strings.Join(strings.Fields(body), ""), `"staged":{"files":1,"bytes":4}`) {

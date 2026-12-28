@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sourcequality/media-ripper/internal/arr"
 	"github.com/sourcequality/media-ripper/internal/config"
 	"github.com/sourcequality/media-ripper/internal/metadata"
 )
@@ -88,11 +89,11 @@ func TestFailedImportRetriedInBackground(t *testing.T) {
 	}
 	tried := map[string]int{}
 	down.Store(false)
-	e.m.retryFailedImports(ctx, tried, j.FinishedAt.Add(time.Minute)) // not due yet
+	e.m.retryFailedImports(ctx, arr.Radarr, tried, j.FinishedAt.Add(time.Minute)) // not due yet
 	if tried[j.ID] != 0 {
 		t.Fatalf("retried before it was due: %v", tried)
 	}
-	e.m.retryFailedImports(ctx, tried, j.FinishedAt.Add(importRetryAfter[0]+time.Minute))
+	e.m.retryFailedImports(ctx, arr.Radarr, tried, j.FinishedAt.Add(importRetryAfter[0]+time.Minute))
 	r, ok := e.m.Record(j.ID)
 	if !ok || importFailed(r) {
 		t.Fatalf("after background retry: %+v", r.Outputs)
@@ -101,7 +102,7 @@ func TestFailedImportRetriedInBackground(t *testing.T) {
 		t.Fatalf("radarr did not receive the file: %v", err)
 	}
 	// Done: nothing more to retry.
-	e.m.retryFailedImports(ctx, tried, time.Now().Add(24*time.Hour))
+	e.m.retryFailedImports(ctx, arr.Radarr, tried, time.Now().Add(24*time.Hour))
 	if tried[j.ID] != 1 {
 		t.Fatalf("tries = %d", tried[j.ID])
 	}

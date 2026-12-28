@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -693,6 +694,7 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 		return Job{}, "", err
 	}
 	job.logf("title changed to %s manually", editLabel(e))
+	job.set(func(j *Job) { j.Renumbered = j.Renumbered || renumbered(s, *j) })
 	out := job.Snapshot()
 	if out.Selection != nil && out.Identity.Kind == metadata.KindTV && out.Selection.NextEpisode > 0 {
 		if out.Selection.NextEpisode > m.deps.Store.NextEpisode(seriesKey(out.Identity), out.Identity.Season) {
@@ -814,32 +816,60 @@ func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit, pl
 		return Job{}, "", err
 	}
 	job.logf("removed %s from Radarr (file kept) to move it to %s", old.Title, target.Title)
+	// From here on Radarr can end up with neither movie, which the record has
+	// to tell whatever happens: nobody may be waiting for the answer.
+	before := slices.DeleteFunc(slices.Clone(s.Warnings), func(w string) bool { return strings.HasPrefix(w, "radarr: moving to ") })
+	record := func(why string) {
+		job.set(func(j *Job) {
+			j.Stage, j.Message, j.Warnings = s.Stage, s.Message, slices.Clone(before)
+			if why != "" {
+				j.Warnings = append(j.Warnings, "radarr: "+why)
+			}
+		})
+		now := job.Snapshot()
+		if err := m.deps.Store.AppendHistory(historyRecord(now)); err != nil {
+			m.log.Warn("write history", "err", err)
+		}
+		m.refreshRecent(now)
+	}
+	failed := func(format string, args ...any) (Job, string, error) {
+		why := "moving to " + target.Title + " " + fmt.Sprintf(format, args...)
+		job.logf("radarr: %s", why)
+		record(why)
+		rt.notifier.Send(context.WithoutCancel(ctx), m.doneEvent(job))
+		return Job{}, "", errors.New(why)
+	}
+	record(fmt.Sprintf("moving to %s was interrupted. File is in %s", target.Title, old.Path))
 	planned()
 	defer m.importing(job)()
 	_, err = client.ImportInto(ctx, old.Path, target.ID, out.Size, arr.ImportOptions{Wait: importWait(rt, []Output{out}), Quality: importQuality(arr.Radarr, s)})
+	// Radarr may still do it, and would take the file twice if the old movie
+	// was added back now.
+	if ctx.Err() != nil {
+		return failed("was interrupted. File is in %s, check Radarr", old.Path)
+	}
 	if errors.Is(err, arr.ErrStillRunning) {
-		// Adding the old movie back now would have Radarr take the file twice.
-		return Job{}, "", fmt.Errorf("moving to %s in Radarr: %v. Check Radarr", target.Title, err)
+		return failed("is not finished: %v. Check Radarr", err)
 	}
 	if err == nil {
 		var held map[string]bool
-		held, err = confirmHeld(ctx, client, target.ID, []Output{out})
+		held, err = confirmHeld(ctx, client, target.ID, s, []Output{out})
 		if err == nil && !held[out.Path] {
 			err = errors.New("rejected by Radarr, see its log")
 		}
 	}
 	if err != nil {
-		why := fmt.Sprintf("moving to %s in Radarr failed: %v", target.Title, err)
-		if rerr := m.restoreMovie(ctx, client, old); rerr != nil {
-			job.logf("%s; restoring %s failed: %v", why, old.Title, rerr)
-			return Job{}, "", fmt.Errorf("%s. Restoring %s failed (%v). File is in %s, add it in Radarr", why, old.Title, rerr, old.Path)
+		back, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		if rerr := m.restoreMovie(back, client, old); rerr != nil {
+			return failed("failed: %v. Restoring %s failed (%v). File is in %s, add it in Radarr", err, old.Title, rerr, old.Path)
 		}
-		job.logf("%s; %s restored", why, old.Title)
-		return Job{}, "", fmt.Errorf("%s. %s was restored", why, old.Title)
+		return failed("failed: %v. %s was restored", err, old.Title)
 	}
 	if fresh, ok, err := client.InLibrary(ctx, target); err == nil && ok {
 		target = fresh
 	}
+	job.set(func(j *Job) { j.Warnings = slices.Clone(before) })
 	m.moveExtras(job, client, old, target)
 	job.set(func(j *Job) {
 		j.Stage, j.Message = s.Stage, s.Message
@@ -856,7 +886,7 @@ func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit, pl
 	}
 	m.refreshRecent(done)
 	msg := fmt.Sprintf("Moved to %s in Radarr", editLabel(e))
-	if len(done.Warnings) > len(s.Warnings) {
+	if len(done.Warnings) > len(before) {
 		msg += "; " + done.Warnings[len(done.Warnings)-1]
 	}
 	return done, msg, nil
@@ -871,7 +901,7 @@ func (m *Manager) refreshRecent(s Job) {
 	}
 	j.set(func(x *Job) {
 		x.Stage, x.Identity, x.Selection, x.Outputs, x.Warnings, x.Part = s.Stage, s.Identity, s.Selection, s.Outputs, s.Warnings, s.Part
-		x.Catalog, x.CatalogMatched, x.CatalogCompared, x.PendingTitle = s.Catalog, s.CatalogMatched, s.CatalogCompared, ""
+		x.Catalog, x.CatalogMatched, x.CatalogCompared, x.PendingTitle, x.Renumbered = s.Catalog, s.CatalogMatched, s.CatalogCompared, "", s.Renumbered
 	})
 }
 

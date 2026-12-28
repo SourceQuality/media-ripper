@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sourcequality/media-ripper/internal/arr"
 )
 
 // importFailed reports whether a finished job left files that Radarr or
@@ -24,6 +26,8 @@ func importFailed(s Job) bool {
 	}
 	return false
 }
+
+var errNotFailed = errors.New("nothing to import for this disc")
 
 // RetryImport runs the Radarr/Sonarr import of a finished job again, for
 // files that a failed or interrupted import left in staging.
@@ -52,7 +56,7 @@ func (m *Manager) retryImport(ctx context.Context, id string, announce bool) (Jo
 	}
 	s := job.Snapshot()
 	if !importFailed(s) {
-		return Job{}, errors.New("nothing to import for this disc")
+		return Job{}, errNotFailed
 	}
 	client := rt.arrFor(s.Identity)
 	if client == nil {
@@ -103,7 +107,9 @@ var (
 	importRetryEvery = 5 * time.Minute
 )
 
-func (m *Manager) watchFailedImports(ctx context.Context) {
+// watchFailedImports looks after one app's imports. Each app takes one at a
+// time, which can take hours, but the other one need not wait for it.
+func (m *Manager) watchFailedImports(ctx context.Context, kind arr.Kind) {
 	tried := map[string]int{}
 	t := time.NewTicker(importRetryEvery)
 	defer t.Stop()
@@ -113,13 +119,21 @@ func (m *Manager) watchFailedImports(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		m.retryFailedImports(ctx, tried, time.Now())
+		m.retryFailedImports(ctx, kind, tried, time.Now())
 	}
 }
 
-// retryFailedImports retries the imports that are due; tried counts the
+// importer is the app that imports a disc, "" for none.
+func (m *Manager) importer(s Job) arr.Kind {
+	if client := m.rt.Load().arrFor(s.Identity); client != nil {
+		return client.Kind
+	}
+	return ""
+}
+
+// retryFailedImports retries an app's imports that are due; tried counts the
 // attempts per job.
-func (m *Manager) retryFailedImports(ctx context.Context, tried map[string]int, now time.Time) {
+func (m *Manager) retryFailedImports(ctx context.Context, kind arr.Kind, tried map[string]int, now time.Time) {
 	h, err := m.deps.Store.History(0)
 	if err != nil {
 		return
@@ -139,7 +153,7 @@ func (m *Manager) retryFailedImports(ctx context.Context, tried map[string]int, 
 	for _, id := range order {
 		j := latest[id]
 		n := tried[id]
-		if ctx.Err() != nil || !importFailed(j) || !transientFailure(j) || n >= len(importRetryAfter) || now.Sub(j.FinishedAt) < importRetryAfter[n] {
+		if ctx.Err() != nil || !importFailed(j) || m.importer(j) != kind || !transientFailure(j) || n >= len(importRetryAfter) || now.Sub(j.FinishedAt) < importRetryAfter[n] {
 			continue
 		}
 		if live := m.liveJob(id); live != nil && !live.Snapshot().Stage.Terminal() {
@@ -148,7 +162,7 @@ func (m *Manager) retryFailedImports(ctx context.Context, tried map[string]int, 
 		tried[id] = n + 1
 		r, err := m.retryImport(ctx, id, false)
 		switch {
-		case errors.Is(err, errImporting):
+		case errors.Is(err, errImporting), errors.Is(err, errNotFailed): // someone was quicker
 		case err != nil:
 			m.log.Warn("retry import", "job", id, "try", n+1, "err", err)
 		case importFailed(r):
@@ -183,26 +197,40 @@ func hasBlurayTitles(j Job) bool {
 	return false
 }
 
-// resumeImports finishes the imports that a restart cut short.
+// resumeImports finishes the imports that a restart cut short, each app's one
+// after another.
 func (m *Manager) resumeImports(ctx context.Context) {
+	pending := map[arr.Kind][]string{}
 	for _, id := range m.deps.Store.PendingImports() {
-		if ctx.Err() != nil {
-			return
-		}
-		if _, ok := m.Record(id); !ok {
+		s, ok := m.Record(id)
+		if !ok {
 			// Stopped before the job was recorded (a crash mid-import):
 			// nothing to go on; the files stay in staging.
 			_ = m.deps.Store.SetImportPending(id, false)
 			continue
 		}
-		m.log.Info("resuming interrupted import", "job", id)
-		if _, err := m.RetryImport(ctx, id); err != nil {
-			if errors.Is(err, errImporting) {
-				continue // someone was quicker
+		pending[m.importer(s)] = append(pending[m.importer(s)], id)
+	}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for _, ids := range pending {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for _, id := range ids {
+				if ctx.Err() != nil {
+					return
+				}
+				m.log.Info("resuming interrupted import", "job", id)
+				if _, err := m.RetryImport(ctx, id); err != nil {
+					if errors.Is(err, errImporting) {
+						continue // someone was quicker
+					}
+					m.log.Warn("resume import", "job", id, "err", err)
+					_ = m.deps.Store.SetImportPending(id, false)
+				}
 			}
-			m.log.Warn("resume import", "job", id, "err", err)
-			_ = m.deps.Store.SetImportPending(id, false)
-		}
+		}()
 	}
 }
 
