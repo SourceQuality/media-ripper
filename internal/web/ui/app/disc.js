@@ -11,10 +11,12 @@ const reviewForm = (j, pictures) => {
   const tv = !isMovie(j), outs = Object.fromEntries((j.outputs || []).map(o => [o.title_id, o]));
   const film = j.identity?.runtime || 0, main = picksOf(j).filter(p => !p.extra);
   const short = !tv && !j.part && film > 0 && main.length === 1 && main[0].title.duration < film * .8;
+  const numbered = !tv && !j.part && !short && /(^|[ _.-])(disc|disk|dvd|bd|d)[ _.-]*0*[1-9]\d?($|[ _.-])/i.test(j.label || '');
   return `<form class="panel" data-keep data-key="review-${esc(j.id)}" data-form="review">
     <h2>Check the titles</h2>
     <p>Media Ripper is not sure about this disc, so nothing has been imported. Correct what is wrong, then import it. It remembers your answer for this disc.</p>
     ${short ? `<p class="note-box">This title runs ${esc(fmtDur(main[0].title.duration))}, but the movie is listed at ${esc(fmtDur(film))}. If the rest is on another disc, tick “This movie is split over several discs”.</p>` : ''}
+    ${numbered ? `<p class="note-box">The label (${esc(j.label)}) says this is one of several discs. Its length fits the listed movie, but a longer cut can be split into halves that long. If the movie goes on on another disc, tick “This movie is split over several discs”.</p>` : ''}
     ${identityHTML(j, 'rev')}
     <h3>${picksOf(j).length === 1 ? 'The title it ripped' : 'The titles it ripped'}</h3>
     <ul class="keep-list">${picksOf(j).map(p => `<li data-title="${p.title.id}">${shotsHTML(j, p.title.id, p.title.duration, !pictures ? 'No still: ffmpeg is missing' : outs[p.title.id] ? '' : 'No file')}<div class="fields">
