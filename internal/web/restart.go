@@ -168,5 +168,9 @@ func (s *Server) nextURL(r *http.Request) string {
 	if https {
 		return "https://" + net.JoinHostPort(host, next) + "/"
 	}
-	return "http://" + net.JoinHostPort(host, next) + "/"
+	u := "http://" + net.JoinHostPort(host, next) + "/"
+	if next == runs {
+		u += "?http" // earlier versions redirected the plain one to https for good
+	}
+	return u
 }

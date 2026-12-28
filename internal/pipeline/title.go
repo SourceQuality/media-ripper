@@ -125,6 +125,9 @@ func (m *Manager) CorrectTitle(ctx context.Context, id string, e ReviewEdit) (Jo
 // rips the disc again with the corrected match while it is still in.
 func (m *Manager) correctRunning(job *Job, e ReviewEdit) (Job, string, error) {
 	s := job.Snapshot()
+	if s.cut != nil && s.Identity == nil { // scanned once more
+		s.Identity, s.Selection = s.cut.Identity, s.cut.Selection
+	}
 	if err := m.titleProblem(s); err != nil {
 		return Job{}, "", err
 	}
@@ -422,6 +425,7 @@ func (m *Manager) saveMatch(s Job, p *titlePlan, e ReviewEdit, rerip bool) error
 	applyPart(&fixed, e)
 	dm := matchOf(fixed)
 	dm.Rerip = rerip
+	m.endPause(workDir(m.Config(), &s), nil) // it was of the earlier title
 	return m.deps.Store.SetDiscMatch(s.Fingerprint, dm)
 }
 
@@ -471,7 +475,11 @@ func (m *Manager) ripAgain(r *runner, job *Job) {
 	job.mu.Lock()
 	cancel := job.cancel
 	job.restarting = true
+	job.titleChange, job.PendingTitle = nil, "" // an earlier one
 	job.mu.Unlock()
+	if m.endWaiting(job, false) {
+		return // scanned when the drive is back
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -696,6 +704,9 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 	job.logf("title changed to %s manually", editLabel(e))
 	job.set(func(j *Job) { j.Renumbered = j.Renumbered || renumbered(s, *j) })
 	out := job.Snapshot()
+	if out.Fingerprint != "" {
+		m.endPause(workDir(m.Config(), &out), nil)
+	}
 	if out.Selection != nil && out.Identity.Kind == metadata.KindTV && out.Selection.NextEpisode > 0 {
 		if out.Selection.NextEpisode > m.deps.Store.NextEpisode(seriesKey(out.Identity), out.Identity.Season) {
 			_ = m.deps.Store.SetNextEpisode(seriesKey(out.Identity), out.Identity.Season, out.Selection.NextEpisode, out.Identity.Disc)

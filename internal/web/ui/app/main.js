@@ -84,7 +84,7 @@ const refresh = async force => {
     if (++misses > 1) {
       // Saved settings can give the page another address, from the next restart on.
       const url = s.status?.next_url;
-      morph($('#offline'), `<span>${esc(e.message)} Reconnecting…</span> ${url ? `<a href="${esc(url + location.hash)}">Open ${esc(url)}</a>` : '<button class="plain" data-do="reload">Reload</button>'}`);
+      morph($('#offline'), `<span>${esc(e.message)} Reconnecting…</span> ${url ? `<a href="${esc(url + location.hash)}">Open ${esc(url.replace('?http', ''))}</a>` : '<button class="plain" data-do="reload">Reload</button>'}`);
       $('#offline').hidden = false;
       if (url && !editing() && await answers(url)) { location.href = url + location.hash; return; }
     }
@@ -95,6 +95,11 @@ const refresh = async force => {
   if (again) { again = false; refresh(true); return; }
   timer = setTimeout(refresh, document.hidden ? 10000 : 2000);
 };
+// Opened after HTTPS was switched off: the browser may have kept a redirect
+// to https for the plain address. Loading that anew replaces it.
+if (location.protocol === 'http:' && location.search === '?http') {
+  fetch('/', { cache: 'reload' }).then(() => history.replaceState(null, '', '/' + location.hash), () => {});
+}
 const reload = () => refresh(true);
 const answers = url => fetch(url, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(2000) }).then(() => true, () => false);
 // After a restart the page is loaded again, but not under a person's hands.

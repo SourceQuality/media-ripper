@@ -27,6 +27,9 @@ type resumeState struct {
 	JobID       string    `json:"job_id,omitempty"`
 	Started     time.Time `json:"started,omitempty"`
 	Interrupted bool      `json:"interrupted,omitempty"`
+	// TitleChange is a correction to that attempt's title that was still to
+	// be applied when it ended.
+	TitleChange *ReviewEdit `json:"title_change,omitempty"`
 	// Importing: every title was delivered and the import had begun, so it
 	// goes on from the saved job, whose files may have been renamed or joined
 	// since they were delivered.

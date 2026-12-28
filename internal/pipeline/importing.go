@@ -164,9 +164,9 @@ func (m *Manager) waitImports() {
 // importApart imports a job whose disc has left the drive on its own, so
 // that the drive takes the next disc meanwhile. It reports whether it does;
 // the job is then no longer the drive's.
-func (m *Manager) importApart(job *Job) bool {
+func (m *Manager) importApart(jobCtx context.Context, job *Job) bool {
 	s := job.Snapshot()
-	if !s.Ejected || len(s.Outputs) == 0 || job.rt.arrFor(s.Identity) == nil {
+	if len(s.Outputs) == 0 || job.rt.arrFor(s.Identity) == nil || !m.awaitEject(jobCtx, job) {
 		return false
 	}
 	ctx, end, err := m.startImport()

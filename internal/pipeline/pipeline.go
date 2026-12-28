@@ -350,6 +350,7 @@ func (m *Manager) Run(ctx context.Context) error {
 		m.mu.Lock()
 		m.runners = append(m.runners, r)
 		m.mu.Unlock()
+		m.handOver()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -378,8 +379,9 @@ func (m *Manager) Run(ctx context.Context) error {
 							startRunner(p)
 						}
 					}
+					m.handOver()
 					for _, r := range m.ghostRunners() {
-						m.log.Info("drive came back under another name; no longer watching the old one", "old", r.path, "port", r.port)
+						m.log.Info("drive came back under another name; no longer watching the old one", "old", r.path, "port", r.at())
 						r.stop()
 						m.dropRunner(r)
 						delete(seen, r.path)
@@ -482,6 +484,10 @@ func (m *Manager) Snapshot() Snapshot {
 func (m *Manager) remember(j *Job) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.rememberLocked(j)
+}
+
+func (m *Manager) rememberLocked(j *Job) {
 	m.recent = append(m.recent, j)
 	if len(m.recent) > 50 {
 		m.recent = m.recent[len(m.recent)-50:]
@@ -529,8 +535,12 @@ func (m *Manager) Rescan(path string) error {
 	return nil
 }
 
-// Cancel aborts a running job; the disc is ejected per configuration.
+// Cancel aborts a running job, or one that waits for its drive. The disc
+// stays in, and is left alone.
 func (m *Manager) Cancel(jobID string) error {
+	if j := m.recentJob(jobID); j != nil && m.endWaiting(j, true) {
+		return nil
+	}
 	m.mu.Lock()
 	jobs := append([]*Job(nil), m.finishing...)
 	runners := append([]*runner(nil), m.runners...)
@@ -544,6 +554,7 @@ func (m *Manager) Cancel(jobID string) error {
 		if j.currentID() == jobID {
 			j.mu.Lock()
 			c := j.cancel
+			j.cancelled = c != nil
 			j.mu.Unlock()
 			if c != nil {
 				c()
@@ -579,14 +590,16 @@ type runner struct {
 	ignored   bool
 	// next is how the next disc is handled instead of the configured mode:
 	// "contribute" (TheDiscDB only: scanned and kept, not ripped) or
-	// "label" (held for a person to label its titles first).
-	next string
+	// "label" (held for a person to label its titles first). It was chosen at
+	// nextAt.
+	next   string
+	nextAt time.Time
 	// drv is read live while a job runs: the loop does not poll then, and
 	// the job ejects part-way through.
 	drv   drive.Drive
 	model string
-	// port is where the drive is attached (drive.Port); stop ends this
-	// runner when its drive has come back under another name.
+	// port is where the drive is attached (drive.Port), once it is there;
+	// stop ends this runner when its drive has come back under another name.
 	port string
 	stop context.CancelFunc
 	// backAt is when the drive was last seen to come back, or first seen;
@@ -594,6 +607,12 @@ type runner struct {
 	backAt, lostAt time.Time
 	// busy: the loop is running a job.
 	busy bool
+}
+
+func (r *runner) at() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.port
 }
 
 func (r *runner) current() *Job {
@@ -646,6 +665,7 @@ func (r *runner) loop(ctx context.Context) {
 		}
 		if d, err = r.m.deps.OpenDrive(r.path); err == nil {
 			r.log.Info("drive is there now")
+			r.plugged()
 		}
 	}
 	r.mu.Lock()
@@ -682,6 +702,9 @@ func (r *runner) loop(ctx context.Context) {
 			}
 			r.mu.Unlock()
 			continue
+		}
+		if errCount > 0 {
+			r.plugged() // the watcher may not have got there yet
 		}
 		errCount = 0
 		r.mu.Lock()
@@ -720,8 +743,8 @@ func (r *runner) loop(ctx context.Context) {
 		if fp == handled && !forced {
 			continue
 		}
-		rec, ripped := r.m.deps.Store.Disc(fp)
-		ripped = ripped && !forced && !contribute && !cfg.Eject.ReripSameDisc && !r.m.reripWanted(fp)
+		rec, known := r.m.deps.Store.Disc(fp)
+		ripped := known && !forced && !contribute && !cfg.Eject.ReripSameDisc && !r.m.reripWanted(fp)
 		finishing := r.m.finishingDisc(fp)
 		if finishing && !ripped {
 			continue // its paused job is still being finished
@@ -734,17 +757,25 @@ func (r *runner) loop(ctx context.Context) {
 		}
 		retried := r.m.driveRetryOf(r.key(), fp)
 		if retried.gaveUp != nil {
-			r.log.Info("given up on this disc; not started again", "label", label)
+			r.log.Info("given up on or cancelled; disc not started again", "label", label)
 			r.keepGivenUp(retried.gaveUp, fp)
 			continue
+		}
+		var cut *Job
+		if !contribute {
+			cut = pausedJob(cfg, fp)
+		}
+		if finishing && (retried.runs > 0 || cut != nil) {
+			continue // carried on once an earlier rip of the disc is imported
 		}
 		r.mu.Lock()
 		r.handled = fp
 		r.forced = false
 		r.ignored = false
 		r.mu.Unlock()
-
-		cut := pausedJob(cfg, fp)
+		if cut != nil && next == "label" {
+			cut.Labelled = false // asked for once more
+		}
 		// A run that is tried again or carried on got past this the first time.
 		if finishing || ripped && retried.runs == 0 && cut == nil {
 			r.log.Info("disc already ripped; ejecting", "label", label, "ripped_at", rec.RippedAt.Format(time.RFC3339))
@@ -766,15 +797,16 @@ func (r *runner) loop(ctx context.Context) {
 		job := newJob(r.path, rt)
 		job.Fingerprint = fp
 		job.Label = label
-		job.port = r.port
+		job.port = r.at()
 		job.Contribute = contribute
 		job.Manual = !contribute && (next == "label" || cfg.Mode == "manual" || retried.label || cut != nil && cut.Manual)
-		job.cut = cut
-		r.mu.Lock()
-		r.job = job
-		r.next = "" // once, for this disc
-		r.mu.Unlock()
-		r.m.remember(job)
+		job.cut, job.again = cut, known
+		if !r.m.begin(r, job) {
+			r.mu.Lock()
+			r.handled = "" // look again
+			r.mu.Unlock()
+			continue
+		}
 		r.setBusy(true)
 		ejected := r.m.runJob(ctx, d, job)
 		r.setBusy(false)
@@ -788,6 +820,7 @@ func (r *runner) loop(ctx context.Context) {
 			r.handled = ""
 			r.mu.Unlock()
 		}
+		r.m.deliverKept(job)
 	}
 }
 
@@ -846,11 +879,29 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 			return
 		}
 		dec, ok := labelsBefore(job.cut, disc)
-		if !ok {
-			dec, ok = m.waitForLabels(ctx, d, job, disc, sel)
+		if ok { // with the names of its episodes
+			job.set(func(j *Job) { j.Identity = j.cut.Identity })
+		} else {
+			var shown *ReviewEdit
+			job.set(func(j *Job) {
+				if shown = j.titleChange; shown != nil {
+					j.Identity = correctedIdentity(*j, *shown)
+				}
+			})
+			if dec, ok = m.waitForLabels(ctx, d, job, disc, sel); ok {
+				// The title is confirmed, or changed again, with the labels.
+				// One corrected since then is still to be applied.
+				job.set(func(j *Job) {
+					if j.titleChange == shown {
+						j.titleChange, j.PendingTitle = nil, ""
+					}
+				})
+			}
 		}
 		if !ok {
-			job.setStage(StageCancelled, "cancelled")
+			if !job.Snapshot().moved {
+				job.setStage(StageCancelled, "cancelled")
+			}
 			return
 		}
 		switch dec.Action {
@@ -859,11 +910,14 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 			m.contributeOnly(ctx, d, job, nil)
 			return
 		case "eject":
-			why := dec.reason
-			if why == "" {
-				why = "ejected without ripping"
+			why := "ejected without ripping"
+			if dec.removed {
+				why = discRemoved
 			}
-			job.set(func(j *Job) { j.Labels = dec.Labels })
+			job.set(func(j *Job) {
+				j.Labels, j.removed = dec.Labels, dec.removed
+				j.Ejected = j.Ejected || dec.replaced // the disc in the drive is not this one
+			})
 			job.setStage(StageSkipped, why)
 			return
 		}
@@ -892,9 +946,12 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 	}
 	rs := openResume(workDir, job, cfg.Output.Resume)
 	if id, started, ok := rs.restarted(); ok {
-		// Carried on under the same id: one history record and one
-		// Discord message per disc, however often the service restarts.
-		job.set(func(j *Job) { j.ID, j.StartedAt = id, started })
+		// Carried on under the same id, however often the service restarts.
+		job.set(func(j *Job) {
+			if j.cut == nil { // not known to be at the start
+				j.ID, j.StartedAt = id, started
+			}
+		})
 		job.logf("resumed after restart")
 	}
 	if rs.resumable() {
@@ -903,6 +960,7 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 	if err := rs.begin(job.ID, job.StartedAt); err != nil {
 		log.Warn("resume state", "err", err)
 	}
+	job.set(func(j *Job) { j.cut, j.carriedOn = nil, j.cut != nil }) // taken over
 	backupOnly := cfg.Output.Backup == "only"
 	var backupBytes int64
 	if cfg.Output.Backup != "off" {
@@ -1108,7 +1166,7 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 		job.setStage(StageDone, "done")
 		return false
 	}
-	if apart = m.importApart(job); apart {
+	if apart = m.importApart(ctx, job); apart {
 		return true
 	}
 	m.settle(ctx, job)
@@ -1143,11 +1201,27 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		return false
 	}
 	m.driveRetryOver(job, false)
+	if snap.Stage == StageCancelled && snap.Fingerprint != "" && !snap.Ejected && !snap.restarting {
+		m.leaveAlone(job)
+	}
+	switch {
+	case snap.onlyRead():
+	case snap.Stage == StageFailed && snap.asked() && cfg.Output.Resume:
+		m.savePaused(job, snap)
+	default:
+		title := snap.titleChange
+		if st, ok := readResumeState(workDir); ok && st.JobID != "" && st.JobID != snap.ID {
+			title = st.TitleChange // of the job whose copy is still to be made
+		}
+		m.endPause(workDir, title)
+	}
 	snap = job.Snapshot() // giving up rewrites the error
 
 	switch {
 	case snap.Contribute && snap.Stage == StageDone:
-		_ = os.RemoveAll(workDir)
+		if !snap.onlyRead() {
+			dropWork(workDir, snap)
+		}
 		m.saveInventory(job)
 		log.Info("saved for TheDiscDB, not ripped", "title", displayTitle(job))
 		ev := m.event(job, "done")
@@ -1191,7 +1265,7 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		}
 		job.rt.notifier.Send(context.WithoutCancel(ctx), ev)
 	case snap.Stage == StageSkipped:
-		_ = os.RemoveAll(workDir)
+		dropWork(workDir, snap)
 		log.Info("skipped", "label", snap.Label)
 		ev := m.event(job, "skipped")
 		ev.Error = snap.Message
@@ -1218,6 +1292,9 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		if err := d.Eject(); err != nil {
 			log.Warn("eject", "err", err)
 			job.set(func(j *Job) { j.ejectPending = true }) // for when the drive is back
+			if snap.Fingerprint != "" {
+				m.leaveAlone(job)
+			}
 			return false
 		}
 		log.Info("ejected", "stage", snap.Stage)
@@ -1227,10 +1304,21 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 	return eject
 }
 
+// dropWork deletes the workspace of a disc that is not ripped after all. What
+// an earlier job ripped stays, and so does what this one did before its disc
+// was taken out.
+func dropWork(dir string, s Job) {
+	st, ok := readResumeState(dir)
+	if ok && len(st.Titles) > 0 && (st.JobID != s.ID || s.removed) {
+		return
+	}
+	_ = os.RemoveAll(dir)
+}
+
 // countDisc remembers a disc as ripped, and where its season goes on, once.
 func (m *Manager) countDisc(job *Job) {
-	var counted bool
-	job.set(func(j *Job) { counted, j.counted = j.counted, true })
+	var counted, carriedOn bool
+	job.set(func(j *Job) { counted, j.counted, carriedOn = j.counted, true, j.carriedOn })
 	if counted {
 		return
 	}
@@ -1242,14 +1330,23 @@ func (m *Manager) countDisc(job *Job) {
 	if err := m.deps.Store.MarkDisc(store.DiscRecord{Fingerprint: s.Fingerprint, Label: s.Label, Title: displayTitleSnap(s), Outputs: outs}); err != nil {
 		m.log.Warn("record disc", "job", s.ID, "err", err)
 	}
-	if s.Selection != nil && s.Selection.Kind == metadata.KindTV && s.Selection.NextEpisode > 0 && s.Identity != nil {
-		// Without its drive: later discs of the season may be done already.
-		if m.finishingJob(job) && s.Selection.NextEpisode <= m.deps.Store.NextEpisode(seriesKey(s.Identity), s.Identity.Season) {
-			return
-		}
-		if err := m.deps.Store.SetNextEpisode(seriesKey(s.Identity), s.Identity.Season, s.Selection.NextEpisode, s.Identity.Disc); err != nil {
-			m.log.Warn("record series progress", "job", s.ID, "err", err)
-		}
+	// Without its drive or carried on, later discs of the season may be done
+	// already.
+	m.countEpisodes(s, carriedOn || m.finishingJob(job))
+}
+
+// countEpisodes remembers where a disc's season goes on; with onlyLater, not
+// if that is behind what is known.
+func (m *Manager) countEpisodes(s Job, onlyLater bool) {
+	if s.Selection == nil || s.Selection.Kind != metadata.KindTV || s.Selection.NextEpisode <= 0 || s.Identity == nil {
+		return
+	}
+	series, season, next := seriesKey(s.Identity), s.Identity.Season, s.Selection.NextEpisode
+	if onlyLater && next <= m.deps.Store.NextEpisode(series, season) {
+		return
+	}
+	if err := m.deps.Store.SetNextEpisode(series, season, next, s.Identity.Disc); err != nil {
+		m.log.Warn("record series progress", "job", s.ID, "err", err)
 	}
 }
 
@@ -1381,6 +1478,12 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 	job.logf("label %q → query %q year=%d season=%d disc=%d", label, hint.Query, hint.Year, hint.Season, hint.Disc)
 	var id *metadata.Identity
 	confirmed, isConfirmed := m.deps.Store.DiscMatch(job.Fingerprint)
+	if !isConfirmed {
+		if sel := job.identifiedBefore(disc); sel != nil {
+			job.logf("identified before: %s, %d title(s)", displayTitle(job), len(sel.Picks))
+			return disc, sel, nil
+		}
+	}
 	if isConfirmed {
 		id = confirmedIdentity(confirmed, hint)
 		job.logf("title confirmed manually on %s", confirmed.ConfirmedAt.Format("2 Jan 2006"))
