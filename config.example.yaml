@@ -208,6 +208,14 @@ arr:
   import_policy: confident
   import_timeout: 10m
 
+# Your own list of discs in a Google Sheet, shown on the Checklist page next to
+# what is ripped. It is only ever read. In the sheet: File > Share > Publish to
+# web, choose the tab with the list and Microsoft Excel (.xlsx), and copy the
+# link. Whoever has the link can read that tab.
+sheet:
+  url: ""                   # or MR_SHEET_URL
+  tab: Ripping Checklist    # columns: tick box, X or ?; title; year; kind of disc
+
 eject:
   on_success: true
   # Open the tray as soon as the last title is ripped, before remuxing,

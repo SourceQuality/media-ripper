@@ -42,6 +42,7 @@ func (m *Manager) SetupCheck(ctx context.Context) []SetupItem {
 		},
 		func() SetupItem { return checkApp(ctx, "Radarr", rt.radarr) },
 		func() SetupItem { return checkApp(ctx, "Sonarr", rt.sonarr) },
+		func() SetupItem { return m.checkSheet(ctx, cfg) },
 		func() SetupItem {
 			if cfg.Metadata.Provider != "none" && (cfg.Metadata.TMDBAPIKey != "" || rt.radarr != nil || rt.sonarr != nil) {
 				return SetupItem{"Identifying discs", "ok", "a title source is set up"}

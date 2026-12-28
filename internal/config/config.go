@@ -86,6 +86,7 @@ type Config struct {
 	Selection   Selection   `yaml:"selection" json:"selection"`
 	PostProcess PostProcess `yaml:"postprocess" json:"postprocess"`
 	Arr         Arr         `yaml:"arr" json:"arr"`
+	Sheet       Sheet       `yaml:"sheet" json:"sheet"`
 	Eject       Eject       `yaml:"eject" json:"eject"`
 	Web         Web         `yaml:"web" json:"web"`
 	Notify      Notify      `yaml:"notify" json:"notify"`
@@ -233,6 +234,16 @@ type ArrApp struct {
 // Configured reports whether the app can be talked to.
 func (a ArrApp) Configured() bool { return a.Enabled && a.URL != "" && a.APIKey != "" }
 
+// Sheet is a person's own list of discs in a Google Sheet, to compare with
+// what is ripped. It is only ever read.
+type Sheet struct {
+	// URL is the link made with File > Share > Publish to web. Whoever has
+	// it can read the list, so it is treated as a secret.
+	URL string `yaml:"url" json:"url"`
+	// Tab names the tab with the list.
+	Tab string `yaml:"tab" json:"tab"`
+}
+
 // Selection tunes how titles are matched to the movie or episodes.
 type Selection struct {
 	Languages             []string `yaml:"languages" json:"languages"`
@@ -364,6 +375,7 @@ func Default() Config {
 			ImportPolicy:  "confident",
 			ImportTimeout: Duration(10 * time.Minute),
 		},
+		Sheet: Sheet{Tab: "Ripping Checklist"},
 		Selection: Selection{
 			MovieRuntimeTolerance: Duration(8 * time.Minute),
 			TVEpisodeTolerance:    0.35,
@@ -500,6 +512,8 @@ func (c *Config) KeepEnvOverrides(prev *Config) {
 			c.Arr.Radarr.APIKey = prev.Arr.Radarr.APIKey
 		case "arr.sonarr.api_key":
 			c.Arr.Sonarr.APIKey = prev.Arr.Sonarr.APIKey
+		case "sheet.url":
+			c.Sheet.URL = prev.Sheet.URL
 		}
 	}
 }
@@ -561,6 +575,7 @@ func applyEnv(cfg *Config) {
 	set("MR_GITHUB_TOKEN", "updates.token", &cfg.Updates.Token)
 	set("MR_RADARR_API_KEY", "arr.radarr.api_key", &cfg.Arr.Radarr.APIKey)
 	set("MR_SONARR_API_KEY", "arr.sonarr.api_key", &cfg.Arr.Sonarr.APIKey)
+	set("MR_SHEET_URL", "sheet.url", &cfg.Sheet.URL)
 	if v := os.Getenv("MR_DRIVES"); v != "" {
 		cfg.EnvOverrides = append(cfg.EnvOverrides, "drives")
 		cfg.Drives = nil
@@ -686,7 +701,7 @@ func (c *Config) RipDir() string { return filepath.Join(c.Workspace, "rips") }
 func (c *Config) StateDir() string { return filepath.Join(c.Workspace, "state") }
 
 // SecretKeys are the dotted keys whose values never leave the server.
-var SecretKeys = []string{"makemkv.key", "metadata.tmdb_api_key", "notify.ntfy_token", "notify.discord.bot_token", "notify.discord.webhook_url", "notify.discord.owner_webhook_url", "updates.token", "auth.password_hash", "auth.api_token_hash", "arr.radarr.api_key", "arr.sonarr.api_key"}
+var SecretKeys = []string{"makemkv.key", "metadata.tmdb_api_key", "notify.ntfy_token", "notify.discord.bot_token", "notify.discord.webhook_url", "notify.discord.owner_webhook_url", "updates.token", "auth.password_hash", "auth.api_token_hash", "arr.radarr.api_key", "arr.sonarr.api_key", "sheet.url"}
 
 func (c *Config) secret(key string) *string {
 	switch key {
@@ -712,6 +727,8 @@ func (c *Config) secret(key string) *string {
 		return &c.Arr.Radarr.APIKey
 	case "arr.sonarr.api_key":
 		return &c.Arr.Sonarr.APIKey
+	case "sheet.url":
+		return &c.Sheet.URL
 	}
 	return nil
 }

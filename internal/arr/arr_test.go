@@ -222,3 +222,38 @@ func TestWritesGetLongerTimeout(t *testing.T) {
 		t.Fatalf("a slow write should wait: %v", err)
 	}
 }
+
+// A library larger than an ordinary answer is read whole, and one that is cut
+// short is an error, not a smaller library.
+func TestWholeLibrary(t *testing.T) {
+	const films = 2000
+	cut := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v3/movie" {
+			t.Errorf("sent %s %s", r.Method, r.URL)
+		}
+		_, _ = w.Write([]byte("["))
+		for i := range films {
+			if i > 0 {
+				_, _ = w.Write([]byte(","))
+			}
+			_, _ = w.Write([]byte(`{"tmdbId":1,"title":"A","hasFile":true,"movieFile":{"quality":{"quality":{"name":"Remux-2160p","resolution":2160}}},"overview":"` + strings.Repeat("x", 6000) + `"}`))
+		}
+		if !cut {
+			_, _ = w.Write([]byte("]"))
+		}
+	}))
+	defer srv.Close()
+	c := New(Radarr, config.ArrApp{Enabled: true, URL: srv.URL, APIKey: "k"}, time.Minute, nil)
+	list, err := c.Movies(context.Background())
+	if err != nil || len(list) != films || list[0].File.Quality.Quality.Resolution != 2160 {
+		t.Fatalf("%d films, %v", len(list), err)
+	}
+	cut = true
+	if list, err := c.Movies(context.Background()); err == nil {
+		t.Fatalf("a list cut short gave %d films and no error", len(list))
+	}
+	if _, err := c.AllSeries(context.Background()); err == nil {
+		t.Error("Radarr has no series")
+	}
+}

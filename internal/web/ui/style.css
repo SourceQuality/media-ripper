@@ -142,6 +142,16 @@ label.check { display: inline-flex; gap: .55rem; align-items: center; min-height
 .filters { display: flex; flex-wrap: wrap; gap: .75rem 1rem; align-items: center; }
 .filters input { flex: 1 1 16rem; }
 
+.rows.own li { display: flex; gap: .5rem 1rem; align-items: center; padding: .65rem 1.2rem; }
+.rows.own .grow { min-width: 0; overflow-wrap: anywhere; }
+.rows.own a { display: inline; padding: 0; color: var(--case); text-decoration: underline; }
+.rows.own a:hover { background: none; }
+.rows.own .line { display: block; }
+.rows.own .found.line { display: flex; margin-top: .4rem; }
+.rows.own .where { white-space: nowrap; }
+.tag { display: inline-block; margin-right: .3rem; padding: 0 .45rem; border: 1px solid var(--blank-edge); border-radius: .3rem; color: var(--soft); font-size: .8rem; font-weight: 550; }
+.steps-list { padding-left: 1.3rem; }
+
 /* one disc */
 .dischead { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: 1.5rem; align-items: center; }
 .dischead .disc { --size: 6rem; }
@@ -263,6 +273,10 @@ dialog video { width: 100%; max-height: 70dvh; background: #000; border-radius: 
   .drive.idle { grid-template-columns: 4rem minmax(0, 1fr); }
   .drive.idle .disc.big { --size: 4rem; }
   .drive .rest { grid-column: 1 / -1; }
+  .rows.own li { flex-wrap: wrap; padding: .65rem 1rem; }
+  .rows.own .grow { flex: 1 1 calc(100% - 4rem); }
+  .rows.own li > button { margin-left: 2.7rem; min-height: 2rem; }
+  .rows.own .where { margin-left: auto; }
   .titles li { grid-template-columns: 5rem minmax(0, 1fr) auto; }
   .titles .num.size { display: none; }
   .titles .state { grid-column: 2 / -1; text-align: left; font-size: .92rem; }

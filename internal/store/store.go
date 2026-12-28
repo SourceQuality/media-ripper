@@ -29,6 +29,7 @@ type Store struct {
 	sets    map[string]BoxSet
 	pending map[string]time.Time // jobs whose import must run again
 	films   map[string]FilmSet   // films spanning several discs, still incomplete
+	picks   map[string]SheetPick // what a person said rows of their list are
 	beta    BetaKeys
 }
 
@@ -99,7 +100,7 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o775); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, series: map[string]SeriesProgress{}, discs: map[string]DiscRecord{}, reviews: map[string]json.RawMessage{}, matches: map[string]DiscMatch{}, sets: map[string]BoxSet{}, pending: map[string]time.Time{}, films: map[string]FilmSet{}}
+	s := &Store{dir: dir, series: map[string]SeriesProgress{}, discs: map[string]DiscRecord{}, reviews: map[string]json.RawMessage{}, matches: map[string]DiscMatch{}, sets: map[string]BoxSet{}, pending: map[string]time.Time{}, films: map[string]FilmSet{}, picks: map[string]SheetPick{}}
 	if err := s.loadJSON("series.json", &s.series); err != nil {
 		return nil, err
 	}
@@ -119,6 +120,9 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	if err := s.loadJSON("filmsets.json", &s.films); err != nil {
+		return nil, err
+	}
+	if err := s.loadJSON("sheet-picks.json", &s.picks); err != nil {
 		return nil, err
 	}
 	if err := s.loadJSON("beta-keys.json", &s.beta); err != nil {
