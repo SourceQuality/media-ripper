@@ -140,6 +140,9 @@ type Manager struct {
 	checklist checklistCache
 	// asked counts what people asked for that is still being done.
 	asked atomic.Int32
+	// used is when that last changed, and previewed when a preview last
+	// began or sent something, in Unix nanoseconds.
+	used, previewed atomic.Int64
 }
 
 // New builds a manager. Drives are opened lazily by Run.
@@ -382,6 +385,9 @@ func (m *Manager) cleanWorkspace() {
 			continue
 		}
 		p := filepath.Join(ripDir, e.Name())
+		if m.deps.Updated && !cfg.Output.Resume && cfg.Output.KeepWorkspaceOnError && !paused(p) {
+			continue // a failed rip, kept until a person restarts the service
+		}
 		if !staleWorkspace(p, cfg.Output.Resume, cfg.Output.ResumeMaxAge.D(), now) {
 			m.log.Info("keeping workspace for resume", "path", p)
 			continue

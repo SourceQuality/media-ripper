@@ -392,6 +392,100 @@ func TestCannotSwitch(t *testing.T) {
 	w.stays(t, "the update could not be put in place")
 }
 
+// A release of a repository that the settings no longer name is not installed.
+func TestRepositoryChanged(t *testing.T) {
+	quickly(t)
+	checkEvery, retryAfter = time.Hour, time.Hour
+	for _, repo := range []string{"", "o/gone"} {
+		w := watch(t, github(t, "v1.1.0"), testDir(t), "v1.0.0")
+		w.setBusy("disc in drive")
+		w.start(t)
+		w.waitStatus(t, "waiting", func(s *Status) bool { return s != nil && s.State == Waiting })
+		w.set.Store(&Settings{Check: true, Auto: true, Repo: repo})
+		if s := w.Status(); s != nil {
+			t.Fatalf("repository %q: %+v", repo, s)
+		}
+		w.setBusy("")
+		w.stays(t, "it is from the repository before")
+		if err := w.Check(context.Background()); err == nil {
+			t.Fatalf("repository %q: checked", repo)
+		}
+	}
+}
+
+// The same version published again is downloaded again.
+func TestReleasePublishedAgain(t *testing.T) {
+	quickly(t)
+	g, d := github(t, "v1.1.0"), testDir(t)
+	w := watch(t, g, d, "v1.0.0")
+	w.setBusy("disc in drive")
+	w.start(t)
+	w.waitStatus(t, "waiting", func(s *Status) bool { return s != nil && s.State == Waiting })
+	g.mu.Lock()
+	g.set(program("v1.1.0") + "# better\n")
+	want := sum(g.file)
+	g.mu.Unlock()
+	for end := time.Now().Add(5 * time.Second); g.downloads.Load() < 2; time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("not downloaded again")
+		}
+	}
+	w.setBusy("")
+	w.waitRestart(t)
+	if b, err := d.pick("v1.0.0", true); err != nil || b.SHA256 != want {
+		t.Fatalf("%+v, %v", b, err)
+	}
+}
+
+// The quiet time counts from when a person last did something, unless they
+// ask for the update.
+func TestNotWhileSomebodyUsesTheApp(t *testing.T) {
+	quickly(t)
+	w := watch(t, github(t, "v1.1.0"), testDir(t), "v1.0.0")
+	var using atomic.Bool
+	using.Store(true)
+	left := time.Now()
+	w.Used = func() time.Time {
+		if using.Load() {
+			return time.Now()
+		}
+		return left
+	}
+	w.start(t)
+	w.waitStatus(t, "waiting", func(s *Status) bool { return s != nil && s.State == Waiting && s.Busy == "" })
+	w.stays(t, "somebody uses it")
+	using.Store(false)
+	w.waitRestart(t)
+
+	w = watch(t, github(t, "v1.1.0"), testDir(t), "v1.0.0")
+	w.Used = time.Now
+	w.start(t)
+	w.waitStatus(t, "waiting", func(s *Status) bool { return s != nil && s.State == Waiting })
+	if err := w.Install(); err != nil {
+		t.Fatal(err)
+	}
+	w.waitRestart(t)
+}
+
+func TestErrorsLeaveOutTheSignedAddress(t *testing.T) {
+	g := github(t, "v1.1.0")
+	to := httptest.NewServer(http.RedirectHandler("http://127.0.0.1:1/file?sig=SECRET", http.StatusFound))
+	defer to.Close()
+	w := watch(t, g, testDir(t), "v1.0.0")
+	r, err := w.Latest(context.Background(), w.Settings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.APIBase = to.URL
+	_, err1 := w.fetch(context.Background(), r)
+	_, err2 := w.Latest(context.Background(), w.Settings())
+	for _, err := range []error{err1, err2} {
+		if err == nil || strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), "refused") {
+			t.Fatalf("got %v", err)
+		}
+	}
+}
+
 func ExampleStatus() {
 	j, _ := json.Marshal(&Status{Release: Release{Tag: "v1.1.0", URL: "https://github.com/o/r"}, State: Waiting, Auto: true, CanInstall: true, Busy: "disc in drive"})
 	fmt.Println(string(j))

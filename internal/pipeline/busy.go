@@ -13,19 +13,44 @@ import (
 // An update restarts the service. A rip would survive that, but starts its
 // title over, so an update waits until a restart goes unnoticed.
 
+// previewPaused is how long a preview that sends nothing still counts: it may
+// be one that was paused in a forgotten tab.
+var previewPaused = 10 * time.Minute
+
 // Begin marks something a person asked for as being done, until done is
 // called.
 func (m *Manager) Begin() (done func()) {
 	m.asked.Add(1)
-	return func() { m.asked.Add(-1) }
+	m.used.Store(time.Now().UnixNano())
+	return func() {
+		m.used.Store(time.Now().UnixNano())
+		m.asked.Add(-1)
+	}
+}
+
+// Used is when a person last asked for something.
+func (m *Manager) Used() time.Time { return time.Unix(0, m.used.Load()) }
+
+// Finish waits until what a person asked for just before a restart is done.
+func (m *Manager) Finish() {
+	for {
+		if m.asked.Load() == 0 && reviewMu.TryLock() {
+			reviewMu.Unlock()
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // Busy says what a restart would interrupt or forget, "" for nothing.
 func (m *Manager) Busy() string {
+	// First: a request that ends now has left its traces for what follows.
+	asked := m.asked.Load() > 0
 	m.mu.Lock()
 	runners := append([]*runner(nil), m.runners...)
 	finishing, joining := len(m.finishing) > 0, len(m.joining) > 0
-	reading := len(m.fileReads) > 0 || len(m.previews) > 0 || len(m.folderReading) > 0
+	reading := len(m.folderReading) > 0 ||
+		len(m.fileReads)+len(m.previews) > 0 && time.Since(time.Unix(0, m.previewed.Load())) < previewPaused
 	for _, r := range m.folderWanted {
 		reading = reading || time.Since(r.at) <= time.Hour
 	}
@@ -47,7 +72,7 @@ func (m *Manager) Busy() string {
 	switch {
 	case reading:
 		return "loading previews"
-	case m.asked.Load() > 0:
+	case asked:
 		return "task running"
 	}
 	return ""
@@ -67,8 +92,8 @@ func (r *runner) busy() string {
 	case !opened:
 		return "" // it was not there at the start; the next one tries again
 	case lost:
-		// A drive that is set by name is only looked for at the start.
-		if r.m.servedElsewhere(r) {
+		// Only a drive that is set by name has to be there at the start.
+		if len(r.m.Config().Drives) == 0 || r.m.servedElsewhere(r) {
 			return ""
 		}
 		return "drive not responding"

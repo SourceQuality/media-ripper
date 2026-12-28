@@ -25,7 +25,7 @@ type restartTest struct {
 	m         *pipeline.Manager
 	srv       *httptest.Server
 	server    *Server
-	restarted chan struct{}
+	restarted chan bool
 	refuse    atomic.Pointer[error]
 }
 
@@ -36,8 +36,8 @@ func newRestartTest(t *testing.T) *restartTest {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt := &restartTest{T: t, m: pipeline.New(pipeline.Deps{Config: &cfg, Store: st}), restarted: make(chan struct{}, 9)}
-	rt.server = &Server{Manager: rt.m, Store: st, Version: "test", Restart: func() { rt.restarted <- struct{}{} },
+	rt := &restartTest{T: t, m: pipeline.New(pipeline.Deps{Config: &cfg, Store: st}), restarted: make(chan bool, 9)}
+	rt.server = &Server{Manager: rt.m, Store: st, Version: "test", Restart: func(now bool) { rt.restarted <- now },
 		CanStart: func() error {
 			if e := rt.refuse.Load(); e != nil {
 				return *e
@@ -70,9 +70,12 @@ func (rt *restartTest) restarts(want bool) {
 		limit = 50 * time.Millisecond
 	}
 	select {
-	case <-rt.restarted:
+	case now := <-rt.restarted:
 		if !want {
 			rt.Fatal("restarted")
+		}
+		if busy := rt.m.Busy() != ""; now != busy {
+			rt.Fatalf("told now %v while busy %v", now, busy)
 		}
 	case <-time.After(limit):
 		if want {
@@ -86,7 +89,7 @@ func TestRestartWhenIdle(t *testing.T) {
 	if _, st := rt.do("GET", "/api/status?lean=1", ""); st["restart"] != nil {
 		t.Fatalf("status: %v", st["restart"])
 	}
-	if code, r := rt.do("POST", "/api/restart", ""); code != 202 || r["state"] != "restarting" || r["url"] != nil {
+	if code, r := rt.do("POST", "/api/restart", ""); code != 202 || r["state"] != "restarting" || r["url"] != "https://127.0.0.1:8080/" {
 		t.Fatalf("%d %v", code, r)
 	}
 	rt.restarts(true)

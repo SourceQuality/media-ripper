@@ -275,18 +275,20 @@ const invite = () => {
 const load = async () => { state = await get('/api/config'); cleared = new Set(); };
 const rebuild = async parent => { const at = root?.parentNode || parent; const old = root; build(); if (at) old ? old.replaceWith(root) : at.append(root); tell(); };
 
-// What the server said last.
+// What the server said last. The page is told every two seconds, and text
+// that is written again loses its selection.
 let status = {};
+const put = (e, text) => { if (e.textContent !== text) e.textContent = text; };
 export const show = s => { status = s; if (root) { showUpdate(); showRestart(); } };
 
 // showRestart offers the restart that some of the saved settings need.
 const showRestart = () => {
   const box = $('[data-restart]', root), r = status.restart, waiting = r?.state === 'waiting', [cancel, go] = $$('button', box);
   box.hidden = !(r || state.restart_required.length) || changes() > 0;
-  $('[role=status]', box).textContent = !r ? 'Restart required' : waiting ? `Restart waiting: ${r.busy}` : r.state === 'failed' ? `Restart failed: ${r.error}` : 'Restarting…';
+  put($('[role=status]', box), !r ? 'Restart required' : waiting ? `Restart waiting: ${r.busy}` : r.state === 'failed' ? `Restart failed: ${r.error}` : 'Restarting…');
   cancel.hidden = !waiting;
   go.hidden = r?.state === 'restarting';
-  if (!('busy' in go.dataset)) go.textContent = waiting ? 'Restart now' : 'Restart';
+  if (!('busy' in go.dataset)) put(go, waiting ? 'Restart now' : 'Restart');
 };
 const after = { 'rip in progress': 'It resumes after the restart. The current title starts over.', 'disc in drive': 'The disc is read again after the restart.' };
 const whenBusy = busy => new Promise(done => {
@@ -310,9 +312,9 @@ const restart = async () => {
 const showUpdate = none => {
   const row = $('[data-update]', root), u = status.update;
   const [version, state] = $$('span', row), install = $$('button', row)[1];
-  version.textContent = status.version || '';
+  put(version, status.version || '');
   install.hidden = !canInstall(u);
-  if (u || none || state.dataset.tag) state.textContent = u ? [`${u.tag} available`, updateState(u)].filter(Boolean).join('. ') : none || '';
+  if (u || none || state.dataset.tag) put(state, u ? [`${u.tag} available`, updateState(u)].filter(Boolean).join('. ') : none || '');
   state.className = u?.error ? 'small bad' : 'small'; state.dataset.tag = u?.tag || '';
 };
 
@@ -365,12 +367,12 @@ const wire = () => {
     b.disabled = false;
   };
   const [look, install] = $$('[data-update] button', root);
-  look.onclick = () => during(look, 'Checking…', async () => { status.update = await post('/api/update/check'); showUpdate('Up to date'); });
-  install.onclick = () => during(install, '', async () => { status.update = await post('/api/update/install'); showUpdate(); });
+  look.onclick = () => during(look, 'Checking…', async () => { const u = await post('/api/update/check'); status.update = u; showUpdate('Up to date'); });
+  install.onclick = () => during(install, '', async () => { const u = await post('/api/update/install'); status.update = u; showUpdate(); });
   showUpdate();
   const [cancel, go] = $$('[data-restart] button', root);
   go.onclick = async () => { await during(go, '', restart); showRestart(); };
-  cancel.onclick = async () => { await during(cancel, '', async () => { status.restart = await api('DELETE', '/api/restart'); }); showRestart(); };
+  cancel.onclick = async () => { await during(cancel, '', async () => { const r = await api('DELETE', '/api/restart'); status.restart = r; }); showRestart(); };
   showRestart();
   const pw = n => $(`[data-pw="${n}"]`, root);
   pw('save').onclick = () => during(pw('save'), 'Changing…', async () => {

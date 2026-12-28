@@ -93,7 +93,8 @@ const refresh = async force => {
 const reload = () => refresh(true);
 // After a restart the page is loaded again, but not under a person's hands.
 let started = '';
-const editing = () => settings.dirty() || (page.name === 'discs' && page.id) || !!$('dialog[open], main :is(input, textarea, select, video):focus');
+const editing = () => settings.dirty() || (page.name === 'discs' && page.id) || sets.unsaved(s)
+  || !!$('dialog[open], [data-busy], main :is(input, textarea, select, video):focus') || $$('[data-pw], [data-token="value"]').some(x => x.value || x.textContent);
 const loadList = async fresh => {
   listAt = Date.now();
   s.checklist = await get('/api/checklist' + (fresh === true ? '?fresh=1' : ''));
@@ -154,7 +155,7 @@ const actions = {
     if (!await ask('Allow re-rip?', 'The disc will be ripped the next time it is inserted. Existing files are kept.', 'Allow re-rip')) return;
     during(b, '', async () => { await post('/api/discs/forget', { fingerprint: b.dataset.fp }); toast('Re-rip allowed'); });
   },
-  install: b => during(b, '', async () => { s.status.update = await post('/api/update/install'); draw(); }),
+  install: b => during(b, '', async () => { const u = await post('/api/update/install'); s.status.update = u; draw(); }),
   filter: b => { discs.view.filter = b.dataset.filter; discs.view.shown = 60; draw(); },
   'season-pick': b => { const f = b.closest('form'); $('input', f).value = b.dataset.ep; sets.view.next[sets.keyOf(f.dataset.series, f.dataset.n)] = +b.dataset.ep; draw(); },
   more: () => { discs.view.shown += 60; draw(); },

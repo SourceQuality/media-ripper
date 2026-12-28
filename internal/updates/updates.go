@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,8 +22,12 @@ type Release struct {
 	Tag string `json:"tag"`
 	URL string `json:"url"`
 
+	repo  string // where it was found
 	asset *asset // this machine's program, nil when there is none
 }
+
+// id is what tells a release from every other one.
+func (r *Release) id() string { return r.repo + "@" + r.Tag }
 
 // Settings are read on every round, so changes in the web UI apply
 // without a restart.
@@ -59,8 +64,8 @@ var (
 	// download then waits twice as long every time, up to checkEvery.
 	retryAfter = time.Hour
 	busyEvery  = 10 * time.Second
-	// quietFor is how long nothing must have been going on before an update
-	// that nobody asked for restarts the app.
+	// quietFor is how long nothing must have been going on, and nobody must
+	// have used the app, before an update that nobody asked for restarts it.
 	quietFor = 5 * time.Minute
 	// healthyAfter is how long a new version must stay up to be kept.
 	healthyAfter = time.Minute
@@ -79,6 +84,8 @@ type Watcher struct {
 	Dir Dir
 	// Busy says what a restart would interrupt, "" for nothing.
 	Busy func() string
+	// Used is when a person last did something. Optional.
+	Used func() time.Time
 	// Ready says why the app would not start again, nil when it would.
 	Ready func() error
 	// Restart ends this process and starts the installed version. Nil means
@@ -90,7 +97,7 @@ type Watcher struct {
 	mu     sync.Mutex
 	latest *Release
 	warned bool
-	wanted string // the version a person asked for
+	wanted string // the id of the release a person asked for
 	state  string
 	busy   string
 	err    error
@@ -105,14 +112,15 @@ func (w *Watcher) log() *slog.Logger {
 }
 
 // Available returns the newer release, or nil when this build is current
-// or nothing could be checked.
+// or nothing could be checked. A release of a repository that is no longer
+// the one in the settings does not count.
 func (w *Watcher) Available() *Release {
 	if w == nil {
 		return nil
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.latest == nil || !Newer(w.Current, w.latest.Tag) {
+	if w.latest == nil || w.latest.repo != w.Settings().Repo || !Newer(w.Current, w.latest.Tag) {
 		return nil
 	}
 	r := *w.latest
@@ -161,7 +169,7 @@ func (w *Watcher) Install() error {
 		return err
 	}
 	w.mu.Lock()
-	w.wanted, w.err = r.Tag, nil
+	w.wanted, w.err = r.id(), nil
 	if w.state == "" {
 		w.state = Downloading
 	}
@@ -210,7 +218,7 @@ func (w *Watcher) Run(ctx context.Context) {
 			w.set("", "", nil)
 			quiet = time.Time{}
 			pause = min(pause, busyEvery) // the settings may change
-		} else if ready.Version != r.Tag {
+		} else if ready != r.build() {
 			if !now.Before(nextTry) {
 				w.set(Downloading, "", nil)
 				b, err := w.fetch(ctx, r)
@@ -234,7 +242,7 @@ func (w *Watcher) Run(ctx context.Context) {
 			if quiet.IsZero() {
 				quiet = now
 			}
-			if w.asked(r) || now.Sub(quiet) >= quietFor {
+			if w.asked(r) || now.Sub(quiet) >= quietFor && w.unused(now) >= quietFor {
 				if w.install(r, ready) {
 					return
 				}
@@ -292,7 +300,15 @@ func (w *Watcher) due() *Release {
 func (w *Watcher) asked(r *Release) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.wanted == r.Tag
+	return w.wanted == r.id()
+}
+
+// unused is for how long nobody has used the app.
+func (w *Watcher) unused(now time.Time) time.Duration {
+	if w.Used == nil {
+		return quietFor
+	}
+	return now.Sub(w.Used())
 }
 
 func (w *Watcher) set(state, busy string, err error) {
@@ -330,8 +346,11 @@ var errNotVisible = errors.New("repository not found, private or without release
 
 // Check looks for a newer release now.
 func (w *Watcher) Check(ctx context.Context) error {
-	if !w.Settings().Check {
+	switch s := w.Settings(); {
+	case !s.Check:
 		return errors.New("update check is off")
+	case s.Repo == "":
+		return errors.New("no GitHub repository set")
 	}
 	if _, ok := parse(w.Current); !ok {
 		return fmt.Errorf("build %q has no version number", w.Current)
@@ -348,7 +367,7 @@ func (w *Watcher) check(ctx context.Context) error {
 	w.mu.Lock()
 	first := !w.warned
 	w.warned = err != nil
-	news := err == nil && (w.latest == nil || w.latest.Tag != rel.Tag)
+	news := err == nil && (w.latest == nil || w.latest.id() != rel.id())
 	if err == nil {
 		w.latest = rel
 	}
@@ -383,6 +402,16 @@ func (w *Watcher) request(ctx context.Context, s Settings, path, accept string) 
 	return req, nil
 }
 
+// plain leaves the address out of a failed request's error. The one that
+// GitHub serves files from is very long, and signed.
+func plain(err error) error {
+	var u *url.Error
+	if errors.As(err, &u) {
+		return fmt.Errorf("github: %w", u.Err)
+	}
+	return err
+}
+
 // Latest asks GitHub for the newest published release.
 func (w *Watcher) Latest(ctx context.Context, s Settings) (*Release, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -397,7 +426,7 @@ func (w *Watcher) Latest(ctx context.Context, s Settings) (*Release, error) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, plain(err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -415,7 +444,7 @@ func (w *Watcher) Latest(ctx context.Context, s Settings) (*Release, error) {
 	if err := json.Unmarshal(body, &r); err != nil || r.Tag == "" {
 		return nil, fmt.Errorf("github: unexpected release data")
 	}
-	rel := &Release{Tag: r.Tag, URL: r.URL}
+	rel := &Release{Tag: r.Tag, URL: r.URL, repo: s.Repo}
 	for _, a := range r.Assets {
 		if a.Name == assetName() {
 			rel.asset = &a

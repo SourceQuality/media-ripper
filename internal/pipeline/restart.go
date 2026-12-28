@@ -89,6 +89,12 @@ func markInterrupted(dir string, snap Job) error {
 	return atomicWriteFile(filepath.Join(dir, jobFile), data)
 }
 
+// paused reports whether a workspace is that of a paused job.
+func paused(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, jobFile))
+	return err == nil
+}
+
 func atomicWriteFile(path string, data []byte) error {
 	// Its own temp name: a job in progress may be saving the same file.
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")

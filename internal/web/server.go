@@ -36,8 +36,9 @@ type Server struct {
 	Updates *updates.Watcher
 	// TLS describes the HTTPS certificate in use (nil when off).
 	TLS *TLSInfo
-	// Restart starts the app again. Nil: that is not possible.
-	Restart func()
+	// Restart starts the app again; now does not wait for what is going on.
+	// Nil: that is not possible.
+	Restart func(now bool)
 	// CanStart says why the app would not start with the saved settings.
 	CanStart func() error
 
@@ -126,7 +127,8 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) count(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		restarts := r.URL.Path == "/api/restart" || strings.HasPrefix(r.URL.Path, "/api/update/")
-		if !restarts && (r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, ".zip")) {
+		// Anyone can keep a request to a public path open.
+		if !restarts && !publicPaths[r.URL.Path] && (r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, ".zip")) {
 			defer s.Manager.Begin()()
 		}
 		h.ServeHTTP(w, r)

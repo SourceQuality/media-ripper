@@ -65,6 +65,7 @@ func TestUpdateEndpoints(t *testing.T) {
 		"GET /api/jobs/x/logs.zip": "task running",
 		"GET /api/status":          "",
 		"POST /api/update/install": "",
+		"POST /api/auth/login":     "",
 	} {
 		method, path, _ := strings.Cut(req, " ")
 		counted.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, path, nil))

@@ -345,3 +345,70 @@ func TestLaunch(t *testing.T) {
 		t.Fatalf("restart became %q", next.path)
 	}
 }
+
+// What was left behind stays behind, however many versions one goes back.
+func TestSkippedVersionsStaySkipped(t *testing.T) {
+	d := testDir(t)
+	use(t, d, put(t, d, "v1.1.0"), "v1.0.0")
+	if err := d.confirm("v1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	use(t, d, put(t, d, "v1.2.0"), "v1.1.0")
+	for range maxStarts + 1 {
+		picked(t, d, "v1.0.0", true)
+	}
+	if n := d.takeNotice(); n == nil || n.Version != "v1.2.0" || !n.Failed {
+		t.Fatalf("told %+v", n)
+	}
+	if _, to, err := d.RollBack("v1.0.0"); err != nil || to != "v1.0.0" {
+		t.Fatalf("%s, %v", to, err)
+	}
+	for version, want := range map[string]bool{"v1.1.0": true, "v1.2.0": true, "v1.2.1": false} {
+		if d.skips(version) != want {
+			t.Errorf("%s skipped: %v", version, !want)
+		}
+	}
+	if (Dir{Path: t.TempDir()}).skips("v1.0.0") {
+		t.Error("skipped without a reason")
+	}
+}
+
+// The installed program was replaced by the version of the update that runs,
+// and the next update does not start.
+func TestInstalledByHandAfterAFailure(t *testing.T) {
+	d := testDir(t)
+	use(t, d, put(t, d, "v1.1.0"), "v1.0.0")
+	if err := d.confirm("v1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	use(t, d, put(t, d, "v1.2.0"), "v1.1.0")
+	for range maxStarts {
+		picked(t, d, "v1.1.0", true)
+	}
+	if got := picked(t, d, "v1.1.0", true); got != "v1.1.0" {
+		t.Fatalf("%s runs", got)
+	}
+	if !d.skips("v1.2.0") {
+		t.Error("it would be installed again")
+	}
+	if n := d.takeNotice(); n == nil || !n.Failed {
+		t.Errorf("told %+v", n)
+	}
+}
+
+func TestNewerRan(t *testing.T) {
+	d := testDir(t)
+	if d.NewerRan("v1.0.0") {
+		t.Fatal("nothing else ran")
+	}
+	use(t, d, put(t, d, "v1.1.0"), "v1.0.0")
+	if !d.NewerRan("v1.0.0") || d.NewerRan("v1.1.0") {
+		t.Fatal("v1.1.0 ran")
+	}
+	if err := os.WriteFile(d.stateFile(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !d.NewerRan("v1.0.0") {
+		t.Fatal("it cannot be known, so the config file must be read leniently")
+	}
+}

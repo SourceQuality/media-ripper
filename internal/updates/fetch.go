@@ -59,13 +59,22 @@ func (r *Release) installable() error {
 	return nil
 }
 
+// build is the release's program once it is downloaded.
+func (r *Release) build() Build {
+	b := Build{Version: r.Tag, File: "media-ripper-" + r.Tag}
+	if r.asset != nil {
+		b.SHA256 = strings.TrimPrefix(r.asset.Digest, "sha256:")
+	}
+	return b
+}
+
 // fetch downloads a release's program next to the current one, checks it and
 // tries it out. Nothing uses it yet.
 func (w *Watcher) fetch(ctx context.Context, r *Release) (Build, error) {
 	if err := r.installable(); err != nil {
 		return Build{}, err
 	}
-	b := Build{Version: r.Tag, File: "media-ripper-" + r.Tag, SHA256: strings.TrimPrefix(r.asset.Digest, "sha256:")}
+	b := r.build()
 	if err := os.MkdirAll(w.Dir.Path, 0o700); err != nil {
 		return Build{}, err
 	}
@@ -102,7 +111,7 @@ func (w *Watcher) download(ctx context.Context, r *Release, b Build) error {
 	client.Timeout = 0 // the context's is long enough for a slow line
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return plain(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

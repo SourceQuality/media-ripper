@@ -32,6 +32,7 @@ func TestCanStart(t *testing.T) {
 		{"all addresses, same port", func(c *config.Config) { c.Web.Listen = ":" + port }, ""},
 		{"free port", func(c *config.Config) { c.Web.Listen = "127.0.0.1:0" }, ""},
 		{"no such address", func(c *config.Config) { c.Web.Listen = "192.0.2.1:1" }, "listen"},
+		{"no such address, same port", func(c *config.Config) { c.Web.Listen = "192.0.2.1:" + port }, "listen"},
 		{"no address", func(c *config.Config) { c.Web.Listen = "8080" }, "port"},
 		{"HTTPS off", func(c *config.Config) { c.Web.TLS = "off" }, ""},
 		{"missing certificate", func(c *config.Config) { c.Web.TLS, c.Web.TLSCert, c.Web.TLSKey = "files", "/none.crt", "/none.key" }, "certificate"},

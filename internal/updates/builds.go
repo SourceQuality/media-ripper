@@ -48,8 +48,8 @@ type state struct {
 	// Confirmed: Current has stayed up. Until then Starts counts its starts.
 	Confirmed bool `json:"confirmed"`
 	Starts    int  `json:"starts"`
-	// Skip is the version that did not start or was rolled back. It is not
-	// installed again unless a person asks for it.
+	// Skip is the newest version that did not start or was rolled back. It
+	// and those before it are not installed unless a person asks for it.
 	Skip string `json:"skip,omitempty"`
 	// Newest is the newest version that ran here. The config file can have
 	// settings that older ones do not know.
@@ -61,6 +61,13 @@ type state struct {
 func (s *state) fallBack() {
 	s.Current, s.Previous = s.Previous, nil
 	s.Confirmed, s.Starts = true, 0
+}
+
+// avoid keeps a version from being installed by itself.
+func (s *state) avoid(version string) {
+	if s.Skip == "" || Newer(s.Skip, version) {
+		s.Skip = version
+	}
 }
 
 func (d Dir) stateFile() string { return filepath.Join(d.Path, "state.json") }
@@ -192,7 +199,7 @@ func (d Dir) pick(installed string, service bool) (*Build, error) {
 		if !Newer(installed, b.Version) {
 			// This version or a newer one was installed by hand.
 			if service {
-				s = state{Confirmed: true, Newest: s.Newest}
+				s = state{Confirmed: true, Skip: s.Skip, Newest: s.Newest, Notice: s.Notice}
 				if err := d.save(s); err != nil {
 					return nil, err
 				}
@@ -218,7 +225,8 @@ func (d Dir) pick(installed string, service bool) (*Build, error) {
 			return &b, nil
 		}
 		if err == nil {
-			s.Skip, s.Notice = b.Version, &Notice{Version: b.Version, Failed: true}
+			s.avoid(b.Version)
+			s.Notice = &Notice{Version: b.Version, Failed: true}
 		}
 		s.fallBack()
 		if err := d.save(s); err != nil {
@@ -294,13 +302,14 @@ func (d Dir) takeNotice() *Notice {
 // skips reports whether version is not to be installed by itself.
 func (d Dir) skips(version string) bool {
 	s, err := d.load()
-	return err == nil && s.Skip == version
+	return err == nil && s.Skip != "" && !Newer(s.Skip, version)
 }
 
-// NewerRan reports whether a newer version than this one has run here.
+// NewerRan reports whether a newer version than this one has run here, or
+// may have: the app must start without knowing.
 func (d Dir) NewerRan(version string) bool {
 	s, err := d.load()
-	return err == nil && Newer(version, s.Newest)
+	return err != nil || Newer(version, s.Newest)
 }
 
 // RollBack makes the version before the last update the one to run, and says
@@ -318,7 +327,8 @@ func (d Dir) RollBack(installed string) (from, to string, err error) {
 	}
 	from, to = s.Current.Version, installed
 	s.fallBack()
-	s.Skip, s.Notice = from, nil
+	s.avoid(from)
+	s.Notice = nil
 	if s.Current != nil {
 		to = s.Current.Version
 	}

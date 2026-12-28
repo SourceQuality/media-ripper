@@ -51,7 +51,7 @@ func (s *Server) restart(w http.ResponseWriter, r *http.Request) {
 	case s.restarting.State == "restarting":
 	case busy == "" || body.Now:
 		s.restarting = restartState{State: "restarting"}
-		go s.Restart()
+		go s.Restart(busy != "")
 	case body.Wait:
 		if s.restarting.State != "waiting" {
 			go s.restartWhenIdle()
@@ -100,7 +100,7 @@ func (s *Server) restartWhenIdle() {
 		}
 		s.restarting = restartState{State: "restarting"}
 		s.mu.Unlock()
-		s.Restart()
+		s.Restart(false)
 		return
 	}
 }

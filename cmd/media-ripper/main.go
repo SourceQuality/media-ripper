@@ -221,9 +221,10 @@ func runDaemon(cfgPath string, self updates.Process) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var restarting atomic.Bool
+	var restarting, interrupt atomic.Bool
 	webDown := make(chan struct{})
-	restart := func() {
+	restart := func(now bool) {
+		interrupt.Store(now)
 		restarting.Store(true)
 		stop()
 		time.AfterFunc(restartLimit, func() {
@@ -234,21 +235,21 @@ func runDaemon(cfgPath string, self updates.Process) error {
 		})
 	}
 	ready := func() error { return canStart(m.Config().Path, cfg) }
-	watcher := &updates.Watcher{Current: version, Logger: log, Dir: updatesDir(), Busy: m.Busy,
+	watcher := &updates.Watcher{Current: version, Logger: log, Dir: updatesDir(), Busy: m.Busy, Used: m.Used,
 		Settings: func() updates.Settings {
 			u := m.Config().Updates
 			return updates.Settings{Check: u.Check, Auto: u.Auto, Repo: u.Repo, Token: u.Token}
 		},
 		Tell:    func(n updates.Notice) { m.TellUpdate(version, n) },
 		Ready:   ready,
-		Restart: restart}
+		Restart: func() { restart(false) }}
 	go watcher.Run(ctx)
 
 	if !cfg.Web.Enabled {
 		close(webDown)
 	} else {
 		srv := &web.Server{Manager: m, Store: st, Version: version, Logger: log, Updates: watcher,
-			Restart:  func() { log.Info("restarting"); restart() },
+			Restart:  func(now bool) { log.Info("restarting"); restart(now) },
 			CanStart: ready}
 		hs := &http.Server{Addr: cfg.Web.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		ln, err := net.Listen("tcp", cfg.Web.Listen)
@@ -309,6 +310,9 @@ func runDaemon(cfgPath string, self updates.Process) error {
 		updatesDir().Stopped(version)
 		if restarting.Load() {
 			<-webDown
+			if !interrupt.Load() {
+				m.Finish()
+			}
 			return errRestart
 		}
 		log.Info("stopped")
@@ -336,15 +340,14 @@ func canStart(path string, running *config.Config) error {
 			return fmt.Errorf("certificate: %w", err)
 		}
 	}
-	// The port in use now is free again by then.
-	_, port, err := net.SplitHostPort(next.Web.Listen)
+	host, port, err := net.SplitHostPort(next.Web.Listen)
 	if err != nil {
 		return err
 	}
 	if _, now, _ := net.SplitHostPort(running.Web.Listen); running.Web.Enabled && now == port {
-		return nil
+		port = "0" // the one in use now is free again by then
 	}
-	ln, err := net.Listen("tcp", next.Web.Listen)
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, port))
 	if err != nil {
 		return err
 	}
@@ -509,7 +512,7 @@ func runPasswd(cfgPath, user string) error {
 	if path == "" {
 		path = config.DefaultPath()
 	}
-	cfg, err := config.Load(path)
+	cfg, _, err := loadConfig(path)
 	if err != nil {
 		return err
 	}

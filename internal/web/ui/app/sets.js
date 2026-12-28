@@ -34,6 +34,7 @@ const film = f => {
 // next holds what a person typed for a season and has not saved yet.
 export const view = { next: {} };
 export const keyOf = (series, season) => `${series}|${season}`;
+export const unsaved = s => (s.series || []).some(p => { const n = view.next[keyOf(p.series, p.season)]; return n > 0 && n !== p.next_episode; });
 const counts = {}; // how many episodes a season has, once somebody said
 
 const season = (p, s, names, redraw) => {
