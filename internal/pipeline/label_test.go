@@ -100,7 +100,7 @@ func TestManualModeLabelThenRip(t *testing.T) {
 	}
 
 	// Stills and previews, read from the disc through libmmbd.
-	img, err := e.m.Thumbnail(ctx, j.ID, 2)
+	img, err := e.m.Thumbnail(ctx, j.ID, 2, 0)
 	if err != nil || string(img) != "JPEGDATA" {
 		t.Fatalf("thumbnail %q %v", img, err)
 	}
@@ -150,7 +150,7 @@ func TestManualModeLabelThenRip(t *testing.T) {
 	if !ok || json.Unmarshal(dm.Labels, &saved) != nil || len(saved) != 3 || saved[1].Name != "Behind the Matrix" {
 		t.Fatalf("remembered labels: %s", dm.Labels)
 	}
-	if _, err := e.m.Thumbnail(ctx, done.ID, 2); err == nil {
+	if _, err := e.m.Thumbnail(ctx, done.ID, 2, 0); err == nil {
 		t.Fatal("previews outlive the labelling")
 	}
 }
@@ -191,7 +191,7 @@ func TestManualModeOtherDecisions(t *testing.T) {
 	j3 := e.waitStage(t, StageLabelling)
 	_ = e.drv.Eject()
 	e.waitFinalized(t, j3.ID)
-	if r, _ := e.m.Record(j3.ID); r.Stage != StageSkipped || !strings.Contains(r.Message+r.Error, "taken out") {
+	if r, _ := e.m.Record(j3.ID); r.Stage != StageSkipped || !strings.Contains(r.Message+r.Error, "removed") {
 		t.Fatalf("taken out: stage=%s message=%q", r.Stage, r.Message)
 	}
 	if _, ripped := e.st.Disc("fp-matrix"); ripped {
@@ -371,7 +371,7 @@ func TestLingeringHelperDoesNotHangReads(t *testing.T) {
 	e.drv.insert("fp-matrix", "THE_MATRIX")
 	j := e.waitStage(t, StageLabelling)
 	start := time.Now()
-	img, err := e.m.Thumbnail(ctx, j.ID, 0)
+	img, err := e.m.Thumbnail(ctx, j.ID, 0, 0)
 	if err != nil || string(img) != "JPEGDATA" || time.Since(start) > 3*time.Second {
 		t.Fatalf("thumbnail %q %v after %s", img, err, time.Since(start))
 	}
@@ -431,7 +431,7 @@ func TestExtraNotPlacedThenRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := e.waitDone(t)
-	if !importFailed(done) || !strings.HasPrefix(done.Outputs[0].Import, "not placed: media-ripper may not write") || len(done.Warnings) != 1 {
+	if !importFailed(done) || !strings.HasPrefix(done.Outputs[0].Import, "not placed: no write permission") || len(done.Warnings) != 1 {
 		t.Fatalf("outputs=%+v warnings=%v", done.Outputs, done.Warnings)
 	}
 	if _, err := os.Stat(done.Outputs[0].Path); err != nil {

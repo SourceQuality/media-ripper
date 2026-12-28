@@ -222,7 +222,7 @@ func TestReviewEndpoints(t *testing.T) {
 	resp, _ = http.Get(srv.URL + "/api/lookup?kind=tv&q=Friends")
 	body, _ = io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "no tv app") {
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "Sonarr is not configured") {
 		t.Fatalf("lookup without sonarr: %d %s", resp.StatusCode, body)
 	}
 	resp, _ = http.Post(srv.URL+"/api/reviews/20261003-230000-001/discard", "application/json", nil)

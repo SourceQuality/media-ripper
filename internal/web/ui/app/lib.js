@@ -5,7 +5,7 @@ export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const pad = n => String(n).padStart(2, '0');
-export const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+export const plural = (n, word, many = word + 's') => `${n} ${n === 1 ? word : many}`;
 export const cap = s => s ? s[0].toUpperCase() + s.slice(1) : '';
 export const listWords = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a.at(-1);
 
@@ -44,7 +44,7 @@ export const api = async (method, url, body) => {
   try {
     r = await fetch(url, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
-    throw Object.assign(new Error('Media Ripper did not answer. Check that it is running.'), { offline: true });
+    throw Object.assign(new Error('Cannot reach Media Ripper.'), { offline: true });
   }
   if (r.status === 401) {
     location.href = '/login.html?next=' + encodeURIComponent('/' + location.hash);
@@ -52,7 +52,7 @@ export const api = async (method, url, body) => {
   }
   let j = null;
   try { j = await r.json(); } catch { /* not JSON */ }
-  if (!r.ok) throw Object.assign(new Error((j && j.error) || `The server answered ${r.status} ${r.statusText}`), { status: r.status });
+  if (!r.ok) throw Object.assign(new Error((j && j.error) || `Error ${r.status} ${r.statusText}`), { status: r.status });
   return j;
 };
 export const get = url => api('GET', url);
@@ -89,10 +89,13 @@ const sync = (a, b) => {
       return;
     }
     if (cur.nodeType !== 1) { if (cur.nodeValue !== n.nodeValue) cur.nodeValue = n.nodeValue; return; }
+    const picked = n.nodeName === 'SELECT' ? n.value : undefined;
     if (cur.hasAttribute('data-keep') || cur.hasAttribute('data-busy')) return;
     for (const at of [...cur.attributes]) if (!n.hasAttribute(at.name) && !(at.name === 'open' && /^(DETAILS|DIALOG)$/.test(cur.nodeName))) cur.removeAttribute(at.name);
     for (const at of n.attributes) if (cur.getAttribute(at.name) !== at.value) cur.setAttribute(at.name, at.value);
     sync(cur, n);
+    // The choice a person made in a list outlives the attribute; follow the server unless they are in it.
+    if (cur.nodeName === 'SELECT' && cur !== document.activeElement && picked !== undefined) cur.value = picked;
   });
   while (a.childNodes.length > want.length) a.lastChild.remove();
 };
@@ -120,9 +123,9 @@ export const dialog = (html, cls = '') => {
   return d;
 };
 
-export const ask = (title, text, yes, danger = false) => new Promise(done => {
+export const ask = (title, text, yes, danger = false, no = 'Cancel') => new Promise(done => {
   const d = dialog(`<h2>${esc(title)}</h2><p>${esc(text)}</p>
-    <div class="actions end"><button data-close>Go back</button><button class="${danger ? 'danger' : 'primary'}" data-yes>${esc(yes)}</button></div>`, 'ask');
+    <div class="actions end"><button data-close>${esc(no)}</button><button class="${danger ? 'danger' : 'primary'}" data-yes>${esc(yes)}</button></div>`, 'ask');
   let ok = false;
   $('[data-yes]', d).onclick = () => { ok = true; d.close(); };
   d.addEventListener('close', () => done(ok));
@@ -176,28 +179,28 @@ export const needsYou = j => j.stage === 'review' || j.stage === 'labelling' || 
 export const canRetitle = j => !j.contribute && (!terminal(j.stage) ? j.stage !== 'labelling' : j.stage === 'done' && (j.outputs || []).some(o => !o.extra));
 
 export const pickCode = (p, movie) => p.extra ? (p.extra.replace(/s$/, ''))
-  : p.episode ? `S${pad(p.season)}E${pad(p.episode)}${p.episode_end > p.episode ? '–' + pad(p.episode_end) : ''}` : movie ? 'Film' : `Title ${p.title.id}`;
+  : p.episode ? `S${pad(p.season)}E${pad(p.episode)}${p.episode_end > p.episode ? '–' + pad(p.episode_end) : ''}` : movie ? 'Movie' : `Title ${p.title.id}`;
 export const pickName = (p, j) => p.extra ? (p.extra_name || `Title ${p.title.id}`)
   : p.episode ? (p.episode_title || '') : isMovie(j) ? heading(j) : (p.title.source_file || '');
 
 // What became of a disc, in a few words.
 export const outcome = j => {
   const total = picksOf(j).length, outs = j.outputs || [], unit = isTV(j) ? 'episode' : 'title';
-  if (j.contribute && j.stage === 'done') return { mark: 'done', text: 'Kept for TheDiscDB, not ripped' };
-  if (waitingPart(j)) return { mark: 'part', text: `Disc ${j.part.number} of ${j.part.total} kept until the rest is ripped` };
-  if (j.part?.state === 'joined' && !outs.some(o => !o.extra)) return { mark: 'done', text: 'Joined with the film’s other discs' };
+  if (j.contribute && j.stage === 'done') return { mark: 'done', text: 'Saved for TheDiscDB, not ripped' };
+  if (waitingPart(j)) return { mark: 'part', text: `Disc ${j.part.number} of ${j.part.total} ripped` };
+  if (j.part?.state === 'joined' && !outs.some(o => !o.extra)) return { mark: 'done', text: 'Joined with other discs' };
   switch (j.stage) {
     case 'done': {
       const bad = outs.filter(o => /^not /.test(o.import || '')).length;
       if (bad) return { mark: 'warn', text: `${bad} of ${plural(outs.length, 'file')} not imported` };
-      if (j.backup && !outs.length) return { mark: 'done', text: 'Full copy of the disc kept' };
-      if (outs.length < total && !(j.part)) return { mark: 'warn', text: `${outs.length} of ${plural(total, unit)} delivered` };
+      if (j.backup && !outs.length) return { mark: 'done', text: 'Disc backup saved' };
+      if (outs.length < total && !(j.part)) return { mark: 'warn', text: `${outs.length} of ${plural(total, unit)} copied` };
       const size = outs.reduce((n, o) => n + (o.size || 0), 0);
-      return { mark: 'done', text: `${isMovie(j) && outs.length === 1 ? 'Film' : plural(outs.length, unit)} in your library${size ? ', ' + fmtBytes(size) : ''}` };
+      return { mark: 'done', text: `${isMovie(j) && outs.length === 1 ? 'Movie' : plural(outs.length, unit)} imported${size ? ', ' + fmtBytes(size) : ''}` };
     }
-    case 'review': return { mark: 'warn', text: 'Waiting for you to check the titles' };
+    case 'review': return { mark: 'warn', text: 'Needs review' };
     case 'failed': return { mark: 'failed', text: 'Failed' + (j.error ? ': ' + j.error : '') };
-    case 'cancelled': return { mark: 'skipped', text: 'Cancelled' + (outs.length ? `, ${outs.length} of ${plural(total, unit)} delivered` : '') };
+    case 'cancelled': return { mark: 'skipped', text: 'Cancelled' + (outs.length ? `, ${outs.length} of ${plural(total, unit)} copied` : '') };
     case 'skipped': return { mark: 'skipped', text: cap(j.error || j.message || 'skipped') };
   }
   return { mark: 'active', text: cap(j.stage) };
@@ -205,21 +208,9 @@ export const outcome = j => {
 
 // ---- the disc ----
 
-// A disc is read from the hub outwards at the same number of bytes per
-// area, so the coloured part of the drawing is where the laser really is.
-const HUB = 38, RIM = 97;
-export const disc = (share, state = '', cls = '') => {
-  const p = Math.min(1, Math.max(0, share || 0));
-  const r = Math.sqrt(HUB * HUB + p * (RIM * RIM - HUB * HUB));
-  return `<span class="disc ${esc(state)} ${esc(cls)}" style="--r:${r.toFixed(2)}%" aria-hidden="true"></span>`;
-};
-export const discFor = (j, cls = '') => {
-  if (!terminal(j.stage)) return disc((shareOf(j) ?? 0) / 100, 'active', cls);
-  const o = outcome(j);
-  const total = picksOf(j).length;
-  const share = o.mark === 'skipped' || o.mark === 'failed' ? (total ? (j.outputs || []).length / total : 0) : 1;
-  return disc(share, o.mark, cls);
-};
+// disc is a small ring for a row: lit as far as the share says, dashed when
+// the disc is not there yet.
+export const disc = (share, state = '') => `<span class="disc ${esc(state)}" style="--p:${Math.round(Math.min(1, Math.max(0, share || 0)) * 100)}%" aria-hidden="true"></span>`;
 // How much of the disc has been read, in percent; null when it is not known.
 export const shareOf = j => {
   if (j.stage === 'ripping') return j.progress >= 0 || j.overall > 0 ? j.overall : null;

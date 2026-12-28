@@ -112,7 +112,7 @@ func planJoin(files [][]joinTrack) (joinPlan, error) {
 				}
 			}
 			if to == nil {
-				p.notes = append(p.notes, fmt.Sprintf("%s of disc %d has no match on the discs before it and was left out", t, n+1))
+				p.notes = append(p.notes, fmt.Sprintf("%s of disc %d dropped, not on earlier discs", t, n+1))
 				continue
 			}
 			used[to] = true
@@ -121,10 +121,10 @@ func planJoin(files [][]joinTrack) (joinPlan, error) {
 			keep[t.Type] = append(keep[t.Type], t.ID)
 		}
 		if len(keep["video"]) == 0 {
-			return p, fmt.Errorf("the picture of disc %d has another format than disc %d's, so they cannot be one file", n+1, n)
+			return p, fmt.Errorf("disc %d has a different video format than disc %d", n+1, n)
 		}
 		if len(keep["audio"]) == 0 {
-			return p, fmt.Errorf("no sound track of disc %d continues one of disc %d's, so they cannot be one file", n+1, n)
+			return p, fmt.Errorf("disc %d has no audio track matching disc %d", n+1, n)
 		}
 		for _, c := range chains {
 			if c.appendable && !used[c] {
@@ -170,7 +170,7 @@ func joinArgs(inputs []string, output, title string, p joinPlan) []string {
 // tracks that do not run through the whole film.
 func Join(ctx context.Context, inputs []string, output, title string, timeout time.Duration, progress func(done, total int64)) ([]string, error) {
 	if !CanJoin() {
-		return nil, errors.New("mkvmerge (mkvtoolnix) is not installed, and joining discs needs it")
+		return nil, errors.New("joining needs mkvmerge (mkvtoolnix), which is not installed")
 	}
 	if timeout > 0 {
 		var cancel context.CancelFunc

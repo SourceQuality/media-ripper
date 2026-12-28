@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sourcequality/media-ripper/internal/metadata"
 	"github.com/sourcequality/media-ripper/internal/selector"
@@ -62,8 +63,8 @@ func needsReview(s Job, rt *runtime) bool {
 
 // holdForReview ends a job with its files in staging, waiting for a person.
 func (m *Manager) holdForReview(job *Job, why string) {
-	job.setStage(StageReview, "waiting for review")
-	job.logf("held for review: %s", why)
+	job.setStage(StageReview, "needs review")
+	job.logf("needs review: %s", why)
 	if err := m.deps.Store.SaveReview(job.ID, job.Snapshot()); err != nil {
 		m.log.Warn("save review", "job", job.ID, "err", err)
 	}
@@ -122,7 +123,7 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 	defer reviewMu.Unlock()
 	raw, ok := m.deps.Store.Review(id)
 	if !ok {
-		return Job{}, errors.New("no such review")
+		return Job{}, errors.New("disc is not waiting for review")
 	}
 	var snap Job
 	if err := json.Unmarshal(raw, &snap); err != nil {
@@ -150,7 +151,7 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 	if err := m.restage(job, false); err != nil {
 		return Job{}, err
 	}
-	job.logf("approved by a person")
+	job.logf("approved manually")
 	m.settle(ctx, job)
 
 	s := job.Snapshot()
@@ -181,7 +182,7 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 // DiscardReview forgets a held job and leaves its files where they are.
 func (m *Manager) DiscardReview(id string) error {
 	if _, ok := m.deps.Store.Review(id); !ok {
-		return errors.New("no such review")
+		return errors.New("disc is not waiting for review")
 	}
 	m.forgetStills(id)
 	return m.deps.Store.DeleteReview(id)
@@ -199,7 +200,7 @@ func applyEdit(job *Job, e *ReviewEdit) error {
 		return err
 	}
 	if len(e.Episodes) == 0 {
-		return errors.New("keep at least one title")
+		return errors.New("select at least one title")
 	}
 	job.mu.Lock()
 	defer job.mu.Unlock()
@@ -226,10 +227,10 @@ func applyEdit(job *Job, e *ReviewEdit) error {
 			continue
 		}
 		if !keep {
-			sel.Skipped = append(sel.Skipped, selector.Skipped{TitleID: p.Title.ID, Duration: p.Title.Duration, Reason: "left out by a person"})
+			sel.Skipped = append(sel.Skipped, selector.Skipped{TitleID: p.Title.ID, Duration: p.Title.Duration, Reason: "not selected"})
 			continue
 		}
-		p.Reason = "confirmed by a person"
+		p.Reason = "confirmed manually"
 		if e.Kind == metadata.KindTV {
 			if ep <= 0 {
 				return fmt.Errorf("title %d needs an episode number", p.Title.ID)
@@ -286,7 +287,7 @@ func (m *Manager) restage(job *Job, keepWarnings bool) (err error) {
 	for _, o := range s.Outputs {
 		p, keep := byTitle[o.TitleID]
 		if !keep {
-			job.logf("left out %s; the file stays at %s", filepath.Base(o.Path), o.Path)
+			job.logf("not importing %s, file kept at %s", filepath.Base(o.Path), o.Path)
 			continue
 		}
 		dest, err := destPath(cfg, job.rt, s, p, filepath.Ext(o.Path), bluray)
@@ -312,7 +313,7 @@ func (m *Manager) restage(job *Job, keepWarnings bool) (err error) {
 		outs = append(outs, o)
 	}
 	if len(outs) == 0 {
-		return errors.New("no delivered files left to import")
+		return errors.New("no files to import")
 	}
 	for _, dir := range emptied {
 		removeEmptyUpTo(dir, filepath.Join(cfg.Output.Path, cfg.Arr.StagingSubdir))
@@ -370,17 +371,68 @@ type LookupResult struct {
 	Year   int           `json:"year,omitempty"`
 	TMDBID int           `json:"tmdb_id,omitempty"`
 	TVDBID int           `json:"tvdb_id,omitempty"`
+	// Runtime is the length of the movie, or of a usual episode; Seasons
+	// how many a show has. 0 when the app does not say.
+	Runtime time.Duration `json:"runtime,omitempty"`
+	Seasons int           `json:"seasons,omitempty"`
+}
+
+// LookupAll searches Radarr and Sonarr at once, the titles that are exactly
+// what was typed first. An app that cannot be asked does not hide what the
+// other found: why says what is missing.
+func (m *Manager) LookupAll(ctx context.Context, q string) (out []LookupResult, why []string, err error) {
+	type answer struct {
+		list []LookupResult
+		err  error
+	}
+	rt := m.rt.Load()
+	kinds := map[metadata.Kind]bool{metadata.KindMovie: rt.radarr != nil, metadata.KindTV: rt.sonarr != nil}
+	if !kinds[metadata.KindMovie] && !kinds[metadata.KindTV] {
+		return nil, nil, errors.New("Radarr and Sonarr are not configured")
+	}
+	ask := func(kind metadata.Kind) chan answer {
+		c := make(chan answer, 1)
+		if !kinds[kind] {
+			c <- answer{}
+			return c
+		}
+		go func() {
+			list, err := m.Lookup(ctx, kind, q)
+			c <- answer{list, err}
+		}()
+		return c
+	}
+	movies, shows := ask(metadata.KindMovie), ask(metadata.KindTV)
+	a, b := <-movies, <-shows
+	if a.err != nil {
+		why = append(why, "Radarr unavailable: "+a.err.Error())
+	}
+	if b.err != nil {
+		why = append(why, "Sonarr unavailable: "+b.err.Error())
+	}
+	for i := range max(len(a.list), len(b.list)) {
+		if i < len(a.list) {
+			out = append(out, a.list[i])
+		}
+		if i < len(b.list) {
+			out = append(out, b.list[i])
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return strings.EqualFold(out[i].Title, q) && !strings.EqualFold(out[j].Title, q)
+	})
+	return out, why, nil
 }
 
 // Lookup searches Sonarr (tv) or Radarr (movie) for the review form.
 func (m *Manager) Lookup(ctx context.Context, kind metadata.Kind, q string) ([]LookupResult, error) {
 	rt := m.rt.Load()
-	client := rt.radarr
+	client, name := rt.radarr, "Radarr"
 	if kind == metadata.KindTV {
-		client = rt.sonarr
+		client, name = rt.sonarr, "Sonarr"
 	}
 	if client == nil {
-		return nil, fmt.Errorf("no %s app is configured to search", kind)
+		return nil, errors.New(name + " is not configured")
 	}
 	items, err := client.Lookup(ctx, q)
 	if err != nil {
@@ -391,7 +443,13 @@ func (m *Manager) Lookup(ctx context.Context, kind metadata.Kind, q string) ([]L
 		if i == 15 {
 			break
 		}
-		out = append(out, LookupResult{Kind: kind, Title: it.Title, Year: it.Year, TMDBID: it.TMDBID, TVDBID: it.TVDBID})
+		seasons := 0
+		for _, s := range it.Seasons {
+			if s.Number > 0 { // 0 is the specials
+				seasons++
+			}
+		}
+		out = append(out, LookupResult{Kind: kind, Title: it.Title, Year: it.Year, TMDBID: it.TMDBID, TVDBID: it.TVDBID, Runtime: it.Runtime, Seasons: seasons})
 	}
 	return out, nil
 }
@@ -402,7 +460,7 @@ func (m *Manager) Lookup(ctx context.Context, kind metadata.Kind, q string) ([]L
 func (m *Manager) DiscordAction(ctx context.Context, customID string, values ...string) string {
 	parts := strings.SplitN(customID, ":", 3)
 	if len(parts) != 3 || parts[0] != "mr" {
-		return "Unknown button"
+		return "Unknown action"
 	}
 	action, arg := parts[1], parts[2]
 	switch action {
@@ -412,13 +470,13 @@ func (m *Manager) DiscordAction(ctx context.Context, customID string, values ...
 		return m.titleUnavailable(arg)
 	case "titlepick":
 		if len(values) == 0 {
-			return "Nothing was picked"
+			return "Nothing selected"
 		}
 		return m.discordPickTitle(ctx, arg, values[0])
 	case "approve":
 		j, err := m.ApproveReview(ctx, arg, nil)
 		if err != nil {
-			return "Could not import: " + err.Error()
+			return "Import failed: " + err.Error()
 		}
 		imported := 0
 		for _, o := range j.Outputs {
@@ -427,41 +485,41 @@ func (m *Manager) DiscordAction(ctx context.Context, customID string, values ...
 			}
 		}
 		if len(j.Warnings) > 0 {
-			return fmt.Sprintf("Imported %d of %d; %s", imported, len(j.Outputs), strings.Join(j.Warnings, "; "))
+			return fmt.Sprintf("Imported %d of %d: %s", imported, len(j.Outputs), strings.Join(j.Warnings, "; "))
 		}
 		if imported == 0 { // no Radarr or Sonarr: straight into the library
 			return "✅ Approved"
 		}
-		return fmt.Sprintf("✅ Approved and imported %d title(s)", imported)
+		return fmt.Sprintf("✅ Imported %d title(s)", imported)
 	case "retry":
 		j, err := m.RetryImport(ctx, arg)
 		if err != nil {
-			return "Could not retry: " + err.Error()
+			return "Retry failed: " + err.Error()
 		}
 		if importFailed(j) {
-			return "Import still failing: " + strings.Join(j.Warnings, "; ")
+			return "Import failed: " + strings.Join(j.Warnings, "; ")
 		}
 		return "✅ Imported"
 	case "redeliver":
 		if _, err := m.RetryDelivery(arg); err != nil {
-			return "Could not deliver: " + err.Error()
+			return "Copy failed: " + err.Error()
 		}
-		return "📦 Delivering from the kept rip; a message follows when it finishes"
+		return "📦 Copying to library"
 	case "discard":
 		if err := m.DiscardReview(arg); err != nil {
-			return "Could not discard: " + err.Error()
+			return "Discard failed: " + err.Error()
 		}
-		return "Discarded; the files stay in staging"
+		return "Discarded. Files kept in staging."
 	case "cancel":
 		if err := m.Cancel(arg); err != nil {
-			return "Could not cancel: " + err.Error()
+			return "Cancel failed: " + err.Error()
 		}
-		return "Cancelled; the disc stays in the drive"
+		return "Cancelled"
 	case "eject":
 		if err := m.Eject("/dev/" + filepath.Base(arg)); err != nil {
-			return "Could not eject: " + err.Error()
+			return "Eject failed: " + err.Error()
 		}
-		return "Tray opened"
+		return "Ejected"
 	}
-	return "Unknown button"
+	return "Unknown action"
 }

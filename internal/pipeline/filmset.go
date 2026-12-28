@@ -241,10 +241,10 @@ func validPart(e *ReviewEdit) error {
 		return nil
 	}
 	if e.Kind != metadata.KindMovie {
-		return errors.New("only a movie can be split over discs; TV discs are numbered by episode")
+		return errors.New("only movies can span multiple discs")
 	}
 	if e.Part > maxDiscs || e.Parts > maxDiscs {
-		return fmt.Errorf("a film has at most %d discs", maxDiscs)
+		return fmt.Errorf("a movie can have at most %d discs", maxDiscs)
 	}
 	return nil
 }
@@ -255,7 +255,7 @@ func (m *Manager) partConflict(s Job) error {
 		return nil
 	}
 	if n := len(mainOutputs(s.Outputs)); n > 1 {
-		return fmt.Errorf("this disc gave %d films or cuts; keep one of them to join it with the other discs", n)
+		return fmt.Errorf("%d versions of the movie selected, select one to join with the other discs", n)
 	}
 	set, ok := m.deps.Store.FilmSet(filmSetID(s.Identity))
 	if !ok {
@@ -273,7 +273,7 @@ func takenBy(set store.FilmSet, s Job) error {
 	if p.Label != "" {
 		from = " (" + p.Label + ")"
 	}
-	return fmt.Errorf("disc %d of %s is already there%s; say which disc this one is", s.Part.Number, filmName(set.Title, set.Year), from)
+	return fmt.Errorf("disc %d of %s is already ripped%s, enter a different disc number", s.Part.Number, filmName(set.Title, set.Year), from)
 }
 
 // settle ends a job whose files are delivered: a film's part waits for the
@@ -365,7 +365,7 @@ func (m *Manager) keepPart(ctx context.Context, job *Job) (whole bool, err error
 		j.Part = &DiscPart{Number: part.Number, Total: set.Total, Auto: part.Auto, State: partWaiting, Set: setID}
 	})
 	if !set.Complete() {
-		job.logf("kept as disc %d of %d of %s; waiting for %s", part.Number, set.Total, filmName(set.Title, set.Year), discList(set.Missing()))
+		job.logf("saved as disc %d of %d of %s, waiting for %s", part.Number, set.Total, filmName(set.Title, set.Year), discList(set.Missing()))
 		return false, nil
 	}
 	return m.completeFilm(ctx, job, set), nil
@@ -418,10 +418,10 @@ func (m *Manager) completeFilm(ctx context.Context, job *Job, set store.FilmSet)
 		return true
 	}
 	if ctx.Err() != nil {
-		job.logf("stopped while putting the discs together; it is tried again at the next start")
+		job.logf("joining interrupted, will retry on restart")
 		return false
 	}
-	why := fmt.Sprintf("the discs of %s could not be put together: %v", filmName(set.Title, set.Year), err)
+	why := fmt.Sprintf("joining %s failed: %v", filmName(set.Title, set.Year), err)
 	job.logf("%s", why)
 	job.warn(why)
 	if _, serr := m.deps.Store.UpdateFilmSet(set.ID, func(f *store.FilmSet) error { f.Error = err.Error(); return nil }); serr != nil {
@@ -433,7 +433,7 @@ func (m *Manager) completeFilm(ctx context.Context, job *Job, set store.FilmSet)
 func (m *Manager) joinFilm(ctx context.Context, job *Job, set store.FilmSet) error {
 	cfg, s := job.rt.cfg, job.Snapshot()
 	numbers := set.Numbers()
-	job.setStage(StagePostProcess, fmt.Sprintf("putting %d discs together", len(numbers)))
+	job.setStage(StagePostProcess, fmt.Sprintf("joining %d discs", len(numbers)))
 	select {
 	case m.deliverSlot <- struct{}{}: // it moves as much as a copy does
 	case <-ctx.Done():
@@ -450,7 +450,7 @@ func (m *Manager) joinFilm(ctx context.Context, job *Job, set store.FilmSet) err
 	for _, n := range numbers {
 		p := set.Parts[n]
 		if _, err := os.Stat(p.Path); err != nil {
-			return fmt.Errorf("disc %d's file is not at %s any more; rip that disc again", n, p.Path)
+			return fmt.Errorf("file of disc %d missing (%s), rip that disc again", n, p.Path)
 		}
 		inputs = append(inputs, p.Path)
 		size += p.Size
@@ -458,7 +458,7 @@ func (m *Manager) joinFilm(ctx context.Context, job *Job, set store.FilmSet) err
 	}
 	main := mainPicks(s.Selection)
 	if len(main) == 0 {
-		return errors.New("the last disc's record names no film")
+		return errors.New("last disc has no movie title")
 	}
 	// Where the whole film goes: the place one disc's film would have.
 	whole := s
@@ -470,7 +470,7 @@ func (m *Manager) joinFilm(ctx context.Context, job *Job, set store.FilmSet) err
 	client := job.rt.arrFor(s.Identity)
 	asParts := client == nil && len(inputs) > 1 && (cfg.Output.SplitFilms == "parts" || !postprocess.CanJoin())
 	if asParts && cfg.Output.SplitFilms != "parts" {
-		job.logf("mkvmerge is not installed; the discs are kept as separate parts")
+		job.logf("mkvmerge not installed, keeping separate parts")
 	}
 	if err := mkdirAll(filepath.Dir(dest), os.FileMode(cfg.Output.DirMode)); err != nil {
 		return err
@@ -495,7 +495,7 @@ func (m *Manager) joinFilm(ctx context.Context, job *Job, set store.FilmSet) err
 	if err != nil {
 		return err
 	}
-	job.logf("%s is whole: %s", filmName(set.Title, set.Year), dest)
+	job.logf("%s joined: %s", filmName(set.Title, set.Year), dest)
 
 	// From here the film is there; what is left is tidying.
 	for _, o := range s.Outputs {
@@ -526,7 +526,7 @@ func (m *Manager) joinFiles(ctx context.Context, job *Job, set store.FilmSet, in
 	dir := partsDir(job.rt.cfg, set.ID)
 	need := int64(float64(size) * 1.02)
 	if free, _, err := diskSpace(dir); err == nil && free < need {
-		return "", fmt.Errorf("joining needs %s free in the library folder, and %s is", gb(need), gb(free))
+		return "", fmt.Errorf("joining needs %s free in the library folder, %s available", gb(need), gb(free))
 	}
 	out := filepath.Join(dir, "joined.mkv")
 	var rate meter
@@ -541,7 +541,7 @@ func (m *Manager) joinFiles(ctx context.Context, job *Job, set store.FilmSet, in
 		job.logf("joining: %s", n)
 	}
 	if len(notes) > 0 {
-		job.warn("joined, but not every track runs through the whole film: " + strings.Join(notes, "; "))
+		job.warn("some tracks are incomplete after joining: " + strings.Join(notes, "; "))
 	}
 	return out, nil
 }
@@ -660,10 +660,10 @@ func (m *Manager) FilmSets() []FilmSetView {
 func (m *Manager) SetFilmDiscs(id string, total int) error {
 	set, ok := m.deps.Store.FilmSet(id)
 	if !ok {
-		return errors.New("no film is waiting under that name")
+		return errors.New("set not found")
 	}
 	if total < 1 || total > maxDiscs {
-		return fmt.Errorf("a film has 1 to %d discs", maxDiscs)
+		return fmt.Errorf("a movie can have 1 to %d discs", maxDiscs)
 	}
 	if total <= len(set.Parts) {
 		return m.FinishFilmSet(id)
@@ -675,10 +675,10 @@ func (m *Manager) SetFilmDiscs(id string, total int) error {
 // ForgetFilmSet stops waiting for a film's discs. The files stay in staging.
 func (m *Manager) ForgetFilmSet(id string) (string, error) {
 	if _, ok := m.deps.Store.FilmSet(id); !ok {
-		return "", errors.New("no film is waiting under that name")
+		return "", errors.New("set not found")
 	}
 	if !m.claimJoin(id) {
-		return "", errors.New("its discs are being put together right now")
+		return "", errors.New("discs are being joined")
 	}
 	defer m.releaseJoin(id)
 	return partsDir(m.Config(), id), m.deps.Store.DeleteFilmSet(id)
@@ -689,16 +689,16 @@ func (m *Manager) ForgetFilmSet(id string) (string, error) {
 func (m *Manager) FinishFilmSet(id string) error {
 	set, ok := m.deps.Store.FilmSet(id)
 	if !ok || len(set.Parts) == 0 {
-		return errors.New("no film is waiting under that name")
+		return errors.New("set not found")
 	}
 	m.mu.Lock()
 	ctx, busy := m.runCtx, m.joining[id]
 	m.mu.Unlock()
 	if ctx == nil {
-		return errors.New("media-ripper is not running")
+		return errors.New("Media Ripper is not running")
 	}
 	if busy {
-		return errors.New("its discs are already being put together")
+		return errors.New("discs are already being joined")
 	}
 	var last store.FilmPart
 	for _, p := range set.Parts {
@@ -708,12 +708,12 @@ func (m *Manager) FinishFilmSet(id string) error {
 	}
 	job := m.recentJob(last.JobID)
 	if job != nil && !job.Snapshot().Stage.Terminal() {
-		return errors.New("its last disc is still being worked on")
+		return errors.New("last disc is still in progress")
 	}
 	if job == nil {
 		s, ok := m.Record(last.JobID)
 		if !ok {
-			return errors.New("the record of its last disc is gone, so it cannot be finished here; the files are in " + partsDir(m.Config(), id))
+			return errors.New("history of the last disc is missing, files are in " + partsDir(m.Config(), id))
 		}
 		job = new(Job)
 		*job = s
@@ -726,11 +726,11 @@ func (m *Manager) FinishFilmSet(id string) error {
 	}
 	before := job.Snapshot()
 	if before.Part == nil {
-		return errors.New("its last disc is no longer part of the film")
+		return errors.New("last disc is no longer part of this movie")
 	}
 	job.set(func(j *Job) {
 		j.rt, j.Ejected, j.Error, j.Warnings = m.rt.Load(), true, "", nil
-		j.Stage, j.Message = StagePostProcess, "putting the discs together"
+		j.Stage, j.Message = StagePostProcess, "joining discs"
 	})
 	m.setFinishing(job, true)
 	m.running.Add(1)
@@ -799,9 +799,9 @@ func (m *Manager) partLine(s Job) string {
 		set.Parts = map[int]store.FilmPart{}
 	}
 	set.Parts[s.Part.Number] = store.FilmPart{JobID: s.ID}
-	line := fmt.Sprintf("This is disc %d of %d.", s.Part.Number, set.Total)
+	line := fmt.Sprintf("Disc %d of %d.", s.Part.Number, set.Total)
 	if missing := set.Missing(); len(missing) > 0 {
-		return line + fmt.Sprintf(" Put in %s next: the film is finished once every disc is ripped.", discList(missing))
+		return line + fmt.Sprintf(" Insert %s next.", discList(missing))
 	}
-	return line + " Every disc is there."
+	return line + " All discs ripped."
 }

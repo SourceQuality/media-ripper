@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/sourcequality/media-ripper/internal/panel"
 )
 
 // Notifier posts events to the configured endpoints. Both are optional.
@@ -57,8 +59,10 @@ type Event struct {
 	Error        string   `json:"error,omitempty"`
 	Elapsed      string   `json:"elapsed,omitempty"`
 	// URL is where to go about it, e.g. the forum post with the new key.
-	URL  string    `json:"url,omitempty"`
-	Time time.Time `json:"time"`
+	URL string `json:"url,omitempty"`
+	// Panel is the player's display at this moment, for Discord.
+	Panel *panel.State `json:"-"`
+	Time  time.Time    `json:"time"`
 }
 
 // Send delivers the event; failures are logged, never fatal.
@@ -77,7 +81,7 @@ func (n *Notifier) Deliver(ctx context.Context, ev Event) bool {
 // settings page.
 func (n *Notifier) Test(ctx context.Context) error {
 	if n == nil || (n.WebhookURL == "" && n.NtfyURL == "" && !n.Discord.enabled() && !n.Owner.enabled()) {
-		return errors.New("no notification target is configured")
+		return errors.New("no notifications configured")
 	}
 	_, err := n.send(ctx, Event{Type: "test", Title: "Test"})
 	return err
@@ -173,9 +177,9 @@ func (n *Notifier) route(ev Event) (forDrive, forOwner *Event) {
 	case "failed":
 		plain := ev
 		plain.RetryDelivery = false
-		plain.Error = "Put this disc back in to try again."
+		plain.Error = "Reinsert the disc to retry."
 		if ev.RetryDelivery {
-			plain.Error = "The disc was read fine, and the copy will try again by itself. Nothing for you to do."
+			plain.Error = "Copying to the library failed. Retrying automatically."
 		}
 		return &plain, &ev
 	case "done":
@@ -216,24 +220,24 @@ func ntfyTitle(ev Event) string {
 	case "skipped":
 		return "Skipped: " + name
 	case "ready":
-		return "Ready for the next disc"
+		return "Insert next disc"
 	case "review":
-		return "Waiting for review: " + name
+		return "Review needed: " + name
 	case "part":
-		return "Put in the next disc: " + name
+		return "Next disc needed: " + name
 	case "label":
-		return "Label the titles: " + name
+		return "Labels needed: " + name
 	case "drive_lost":
 		return "Drive not responding"
 	case "drive_back":
-		return "Drive is back"
+		return "Drive reconnected"
 	case "storage":
 		if ev.Match == "recovered" {
-			return "Library storage is back"
+			return "Library online"
 		}
-		return "Library storage is " + ev.Match
+		return "Library " + ev.Match
 	case "test":
-		return "media-ripper test"
+		return "Media Ripper test"
 	}
 	return name
 }

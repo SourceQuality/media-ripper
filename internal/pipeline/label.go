@@ -102,7 +102,7 @@ func (m *Manager) guessLabels(job *Job, disc *makemkv.Disc, sel *selector.Select
 	for _, t := range disc.Titles {
 		l := TitleLabel{TitleID: t.ID, Duration: t.Duration}
 		if prev, ok := saved[t.ID]; ok && absDur(prev.Duration-t.Duration) < 2*time.Second {
-			prev.Guess = "as you labelled it last time"
+			prev.Guess = "previous label"
 			out = append(out, prev)
 			continue
 		}
@@ -113,11 +113,11 @@ func (m *Manager) guessLabels(job *Job, disc *makemkv.Disc, sel *selector.Select
 		case picked:
 			l.Kind, l.Rip, l.Guess = LabelMain, true, p.Reason
 		case main > 0 && t.Duration > main*9/10:
-			l.Kind, l.Guess = LabelSkip, "as long as the feature: another cut, or the same film again"
+			l.Kind, l.Guess = LabelSkip, "same length as the main movie"
 		case t.Duration <= trailerMax:
 			l.Kind, l.Guess = LabelTrailer, "trailer length"
 		default:
-			l.Kind, l.Guess = LabelExtra, "not part of the rip"
+			l.Kind, l.Guess = LabelExtra, "not selected"
 		}
 		out = append(out, l)
 	}
@@ -137,7 +137,7 @@ func absDur(d time.Duration) time.Duration {
 func (m *Manager) waitForLabels(ctx context.Context, d drive.Drive, job *Job, disc *makemkv.Disc, sel *selector.Selection) (LabelDecision, bool) {
 	labels := m.guessLabels(job, disc, sel) // reads the job: not under its lock
 	job.set(func(j *Job) { j.Labels = labels })
-	job.setStage(StageLabelling, "waiting for you to label the titles")
+	job.setStage(StageLabelling, "waiting for labels")
 	_ = d.Lock(false) // the tray opens if you change your mind
 	job.rt.notifier.Send(ctx, m.event(job, "label"))
 	ch := make(chan LabelDecision, 1)
@@ -163,13 +163,13 @@ func (m *Manager) waitForLabels(ctx context.Context, d drive.Drive, job *Job, di
 		select {
 		case dec := <-ch:
 			// Out of labelling first: no new preview starts after this.
-			job.setStage(StageSelecting, "carrying out your decision")
+			job.setStage(StageSelecting, "processing")
 			return dec, true
 		case <-ctx.Done():
 			return LabelDecision{}, false
 		case <-tick.C:
 			if st, err := d.Status(); err == nil && (st == drive.TrayOpen || st == drive.NoDisc) {
-				return LabelDecision{Action: "eject", reason: "the disc was taken out before it was labelled"}, true
+				return LabelDecision{Action: "eject", reason: "disc removed before labeling"}, true
 			}
 		}
 	}
@@ -182,7 +182,7 @@ func (m *Manager) SubmitLabels(id string, dec LabelDecision) error {
 	m.mu.Unlock()
 	job := m.recentJob(id)
 	if ch == nil || job == nil {
-		return errors.New("this disc is not waiting to be labelled")
+		return errors.New("disc is not waiting for labels")
 	}
 	if err := checkLabels(job.Snapshot(), &dec); err != nil {
 		return err
@@ -191,7 +191,7 @@ func (m *Manager) SubmitLabels(id string, dec LabelDecision) error {
 	case ch <- dec:
 		return nil
 	default:
-		return errors.New("a decision for this disc is already being carried out")
+		return errors.New("already processing")
 	}
 }
 
@@ -232,7 +232,7 @@ func checkLabels(s Job, dec *LabelDecision) error {
 		}
 	}
 	if dec.Action == "rip" && ripping == 0 {
-		return errors.New("choose at least one title to rip, or keep the disc for TheDiscDB only")
+		return errors.New("select at least one title")
 	}
 	return nil
 }
@@ -244,7 +244,7 @@ func (m *Manager) applyLabels(job *Job, disc *makemkv.Disc, dec LabelDecision) (
 	edit := dec.Identity
 	if edit == nil {
 		if s.Identity == nil || !s.Identity.Identified() {
-			return nil, errors.New("say what the disc is before ripping it")
+			return nil, errors.New("select a title for the disc")
 		}
 		id := s.Identity
 		edit = &ReviewEdit{Kind: id.Kind, Title: id.Title, Year: id.Year, TMDBID: id.TMDBID, TVDBID: id.TVDBID, Season: id.Season}
@@ -266,18 +266,18 @@ func (m *Manager) applyLabels(job *Job, disc *makemkv.Disc, dec LabelDecision) (
 			continue
 		}
 		if !l.Rip {
-			why := "left out by a person"
+			why := "not selected"
 			if l.Name != "" {
-				why = fmt.Sprintf("labelled %s: %s", l.Kind, l.Name)
+				why = fmt.Sprintf("labeled %s: %s", l.Kind, l.Name)
 			}
 			base.Skipped = append(base.Skipped, selector.Skipped{TitleID: t.ID, Duration: t.Duration, Reason: why})
 			continue
 		}
 		if l.Kind == LabelExtra || l.Kind == LabelTrailer {
-			extras = append(extras, selector.Pick{Title: t, Reason: "labelled by a person", Extra: extraFolder(l), ExtraName: l.Name})
+			extras = append(extras, selector.Pick{Title: t, Reason: "labeled manually", Extra: extraFolder(l), ExtraName: l.Name})
 			continue
 		}
-		base.Picks = append(base.Picks, selector.Pick{Title: t, Reason: "labelled by a person"})
+		base.Picks = append(base.Picks, selector.Pick{Title: t, Reason: "labeled manually"})
 		edit.Episodes[t.ID] = l.Episode
 		if l.Kind == LabelEpisode {
 			if edit.Season <= 0 {
@@ -302,7 +302,7 @@ func (m *Manager) applyLabels(job *Job, disc *makemkv.Disc, dec LabelDecision) (
 		}
 	} else { // only extras: the disc's identity, as given
 		if strings.TrimSpace(edit.Title) == "" {
-			return nil, errors.New("say what the disc is before ripping its extras")
+			return nil, errors.New("select a title for the disc")
 		}
 		id := metadata.Identity{Kind: edit.Kind, Title: edit.Title, Year: edit.Year, TMDBID: edit.TMDBID, TVDBID: edit.TVDBID, Season: edit.Season, Confidence: 1, Source: sourceManual}
 		if s.Identity != nil {
@@ -326,6 +326,6 @@ func (m *Manager) applyLabels(job *Job, disc *makemkv.Disc, dec LabelDecision) (
 	if err := m.deps.Store.SetDiscMatch(s.Fingerprint, matchOf(s)); err != nil {
 		m.log.Warn("remember labels", "err", err)
 	}
-	job.logf("labelled by a person: ripping %d title(s)", len(s.Selection.Picks))
+	job.logf("labeled manually, ripping %d title(s)", len(s.Selection.Picks))
 	return s.Selection, nil
 }

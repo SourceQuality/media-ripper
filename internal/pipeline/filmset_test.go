@@ -196,7 +196,7 @@ func TestPersonSaysWhichDiscItIs(t *testing.T) {
 	if b.Stage != StageReview {
 		t.Fatalf("second disc: stage=%s", b.Stage)
 	}
-	if _, _, err := e.m.CorrectTitle(ctx, b.ID, edit); err == nil || !strings.Contains(err.Error(), "already there") {
+	if _, _, err := e.m.CorrectTitle(ctx, b.ID, edit); err == nil || !strings.Contains(err.Error(), "already ripped") {
 		t.Fatalf("the same disc number twice: %v", err)
 	}
 	if len(e.m.Reviews()) != 1 {

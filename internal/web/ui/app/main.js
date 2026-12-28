@@ -7,7 +7,7 @@ import * as checklist from './checklist.js';
 import * as discPage from './disc.js';
 import * as settings from './settings.js';
 import { openTitle } from './identity.js';
-import { watchLive } from './pictures.js';
+import { watchLive, tune } from './pictures.js';
 
 const view = $('#view');
 // What the server said last. all: running discs, then the saved history.
@@ -27,20 +27,25 @@ const show = html => morph(view, html);
 const draw = () => {
   if (!s.status || page.name === 'settings') return;
   if (page.name === 'now') show(now.render(s));
-  else if (page.name === 'sets') show(sets.render(s));
+  else if (page.name === 'sets') show(sets.render(s, draw));
   else if (page.name === 'checklist') show(checklist.render(s));
   else if (page.id) {
-    if (detail?.id !== page.id) { show('<p class="soft" data-key="loading">Loading the disc…</p>'); return; }
-    show(detail.job ? discPage.render(detail, s) : `<div data-key="gone" class="stack"><p><a href="#/discs">All discs</a></p><p class="panel quiet">${detail.error === 'not found' ? 'There is no record of this disc.' : 'This disc could not be loaded. It is tried again in a moment.'}</p></div>`);
+    if (detail?.id !== page.id) { show('<p class="soft" data-key="loading">Loading…</p>'); return; }
+    show(detail.job ? discPage.render(detail, s) : `<div data-key="gone" class="stack"><p><a href="#/discs">Back to Shelf</a></p><p class="panel quiet">${detail.error === 'not found' ? 'Disc not found' : 'Could not load disc. Retrying…'}</p></div>`);
     if (detail.job) discPage.wire(view, detail, reload);
   } else show(discs.render(s));
 };
 
 const chrome = () => {
-  $$('.bar nav a').forEach(a => a.dataset.page === page.name ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  const shown = ['discs', 'sets', 'checklist'].includes(page.name) ? 'shelf' : page.name;
+  $$('.bar nav a').forEach(a => a.dataset.page === shown ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   const n = s.status ? now.needs(s).length : 0;
   $('#needs-count').hidden = !n; $('#needs-count').textContent = n;
   $('#unsaved').hidden = !settings.dirty();
+  // The drives page shows the drives themselves.
+  const strip = $('#strip');
+  strip.hidden = !s.status?.drives.length || page.name === 'now';
+  if (!strip.hidden) morph(strip, now.strip(s));
   const live = s.jobs.find(j => j.stage === 'ripping' && shareOf(j) !== null);
   document.title = live ? `${Math.floor(shareOf(live))}% ${heading(live)}` : n ? `(${n}) Media Ripper` : 'Media Ripper';
 };
@@ -73,11 +78,11 @@ const refresh = async force => {
     if (page.name === 'checklist' && (force || Date.now() - listAt > 60000)) loadList().catch(e => { s.checklistError = e.message; draw(); });
     misses = 0; $('#offline').hidden = true;
   } catch (e) {
-    if (++misses > 1) { $('#offline').textContent = `${e.message} What you see is from before.`; $('#offline').hidden = false; }
+    if (++misses > 1) { $('#offline').textContent = `${e.message} Reconnecting…`; $('#offline').hidden = false; }
   }
   running = false;
   draw(); chrome();
-  if (s.status?.pictures) watchLive(page.name === 'now' && !document.hidden ? s.status.drives.map(d => d.job).filter(Boolean) : [], draw);
+  if (s.status?.pictures) watchLive(s, page, draw);
   if (again) { again = false; refresh(true); return; }
   timer = setTimeout(refresh, document.hidden ? 10000 : 2000);
 };
@@ -125,35 +130,36 @@ const film = (b, rest = '') => `/api/film-sets/${encodeURIComponent(b.dataset.id
 const actions = {
   eject: b => during(b, 'Opening…', async () => { await drive(b, 'eject'); reload(); }),
   rescan: b => during(b, 'Starting…', async () => { await drive(b, 'rescan'); reload(); }),
-  next: b => during(b, '', async () => { await drive(b, 'next', { mode: b.dataset.mode }); reload(); }),
+  tune: b => { tune(b.dataset.drive); draw(); watchLive(s, page, draw); },
   cancel: async b => {
-    if (!await ask(`Cancel ${b.dataset.name}?`, 'The disc stays in the drive. Titles that are already ripped are kept for the next try.', 'Cancel this disc', true)) return;
-    during(b, 'Cancelling…', async () => { await post(jobURL(b.dataset.id, '/cancel')); toast('Cancelled. The disc is still in the drive.'); reload(); });
+    if (!await ask(`Cancel ${b.dataset.name}?`, 'The disc stays in the drive. Finished titles are kept.', 'Cancel rip', true, 'Keep ripping')) return;
+    during(b, 'Cancelling…', async () => { await post(jobURL(b.dataset.id, '/cancel')); toast('Cancelled'); reload(); });
   },
   'retry-import': b => during(b, 'Importing…', async () => {
     const j = await post(jobURL(b.dataset.id, '/retry-import'));
     const left = (j.outputs || []).find(o => /^not /.test(o.import || ''));
-    toast(left ? 'Still not imported: ' + left.import.replace(/^not (imported|placed): /, '') : 'Imported.', !!left);
+    toast(left ? 'Import failed: ' + left.import.replace(/^not (imported|placed): /, '') : 'Imported', !!left);
     reload();
   }),
-  redeliver: b => during(b, 'Starting…', async () => { await post(jobURL(b.dataset.id, '/retry-delivery')); toast('Copying from the kept rip. The disc is not needed.'); reload(); }),
+  redeliver: b => during(b, 'Starting…', async () => { await post(jobURL(b.dataset.id, '/retry-delivery')); toast('Copy started'); reload(); }),
   title: b => during(b, '', async () => openTitle(await get(jobURL(b.dataset.id)), reload)),
   forget: async b => {
-    if (!await ask('Rip this disc again?', 'Media Ripper skips discs it has ripped before. It will rip this one the next time you put it in. Files that are already in your library stay.', 'Rip it again next time')) return;
-    during(b, '', async () => { await post('/api/discs/forget', { fingerprint: b.dataset.fp }); toast('It is ripped again the next time you put it in.'); });
+    if (!await ask('Allow re-rip?', 'The disc will be ripped the next time it is inserted. Existing files are kept.', 'Allow re-rip')) return;
+    during(b, '', async () => { await post('/api/discs/forget', { fingerprint: b.dataset.fp }); toast('Re-rip allowed'); });
   },
   filter: b => { discs.view.filter = b.dataset.filter; discs.view.shown = 60; draw(); },
+  'season-pick': b => { const f = b.closest('form'); $('input', f).value = b.dataset.ep; sets.view.next[sets.keyOf(f.dataset.series, f.dataset.n)] = +b.dataset.ep; draw(); },
   more: () => { discs.view.shown += 60; draw(); },
   'film-finish': async b => {
-    if (b.dataset.ask && !await ask('Finish with the discs that are there?', b.dataset.ask, 'Finish the film')) return;
-    during(b, 'Starting…', async () => { await post(film(b, '/finish')); toast('Putting the film together.'); reload(); });
+    if (b.dataset.ask && !await ask('Finish with missing discs?', b.dataset.ask, 'Finish movie')) return;
+    during(b, 'Starting…', async () => { await post(film(b, '/finish')); toast('Joining discs'); reload(); });
   },
   'film-more': b => during(b, '', async () => { await post(film(b, '/discs'), { total: +b.dataset.total }); reload(); }),
   'film-forget': async b => {
-    if (!await ask(`Stop waiting for ${b.dataset.name}?`, 'Its ripped discs stay in the staging folder and are not joined. This cannot be undone here.', 'Stop waiting', true)) return;
-    during(b, '', async () => { const r = await api('DELETE', film(b)); toast(`The files are in ${r.folder}.`); reload(); });
+    if (!await ask(`Remove ${b.dataset.name}?`, 'The discs will not be joined. Files stay in the staging folder. This cannot be undone.', 'Remove', true)) return;
+    during(b, '', async () => { const r = await api('DELETE', film(b)); toast(`Removed. Files: ${r.folder}`); reload(); });
   },
-  'season-reset': b => { const f = b.closest('form'); during(b, '', async () => { await post('/api/series/reset', { series: f.dataset.series, season: +f.dataset.n }); toast('The next disc starts at episode 1.'); reload(); }); },
+  'season-reset': b => { const f = b.closest('form'); during(b, '', async () => { await post('/api/series/reset', { series: f.dataset.series, season: +f.dataset.n }); delete sets.view.next[sets.keyOf(f.dataset.series, f.dataset.n)]; $('input', f).value = 1; toast('Next disc starts at episode 1'); reload(); }); },
 };
 
 document.addEventListener('click', e => {
@@ -166,18 +172,33 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'find-disc') { discs.view.text = e.target.value; discs.view.shown = 60; draw(); }
+  const f = e.target.closest?.('[data-season]');
+  if (f) { sets.view.next[sets.keyOf(f.dataset.series, f.dataset.n)] = +e.target.value; draw(); }
   if (e.target.id === 'find-row') { checklist.view.text = e.target.value; checklist.view.shown = 60; draw(); }
   if (e.target.id === 'row-format') { checklist.view.format = e.target.value; checklist.view.shown = 60; draw(); }
+});
+// What to do with the next disc. Labelling is what a manual ripper does anyway.
+document.addEventListener('change', e => {
+  const x = e.target.closest('[data-change="next"]');
+  if (!x) return;
+  const mode = 'manual' in x.dataset && x.value === 'label' ? '' : x.value;
+  x.blur();
+  drive(x, 'next', { mode }).then(reload, err => { toast(err.message, true); reload(); });
 });
 document.addEventListener('submit', e => {
   const f = e.target.closest('[data-season]');
   if (!f) return;
   e.preventDefault();
   const next = +$('input', f).value;
-  during($('button:not([type])', f), 'Saving…', async () => { await post('/api/series/next', { series: f.dataset.series, season: +f.dataset.n, next }); toast(`The next disc starts with episode ${next}.`); reload(); });
+  during($('button[type=submit]', f), 'Saving…', async () => { await post('/api/series/next', { series: f.dataset.series, season: +f.dataset.n, next }); delete sets.view.next[sets.keyOf(f.dataset.series, f.dataset.n)]; toast(`Next disc starts at episode ${next}`); reload(); });
 });
-// A still that cannot be made says so instead of showing a broken picture.
-document.addEventListener('error', e => { if (e.target.matches?.('.thumb img')) e.target.replaceWith(e.target.closest('[data-official]') ? 'No picture' : 'No still'); }, true);
+// A picture that cannot be made says so instead of showing a broken one.
+document.addEventListener('error', e => {
+  const img = e.target;
+  if (!img.matches?.('.stills img, .frame img, .tv img')) return;
+  if (img.closest('.stills figure')) img.closest('figure').remove();
+  else img.replaceWith(Object.assign(document.createElement('em'), { textContent: 'No picture' }));
+}, true);
 
 window.addEventListener('hashchange', go);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });

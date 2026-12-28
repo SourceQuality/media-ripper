@@ -1,10 +1,19 @@
+// The players are black unless a person picked the silver ones.
 (() => {
   const root = document.documentElement;
-  try { const t = localStorage.getItem('theme'); if (t) root.dataset.theme = t; } catch {}
-  const btn = document.getElementById('theme');
-  if (btn) btn.onclick = () => {
-    const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-    root.dataset.theme = dark ? 'light' : 'dark';
-    try { localStorage.setItem('theme', root.dataset.theme); } catch {}
+  let theme = 'dark';
+  try { if (localStorage.getItem('theme') === 'light') theme = 'light'; } catch { /* private window */ }
+  const set = t => {
+    root.dataset.theme = theme = t;
+    const btn = document.getElementById('theme');
+    if (btn) btn.textContent = t === 'dark' ? 'Light' : 'Dark';
   };
+  set(theme);
+  document.addEventListener('DOMContentLoaded', () => {
+    set(theme);
+    document.getElementById('theme').onclick = () => {
+      set(theme === 'dark' ? 'light' : 'dark');
+      try { localStorage.setItem('theme', theme); } catch { /* private window */ }
+    };
+  });
 })();

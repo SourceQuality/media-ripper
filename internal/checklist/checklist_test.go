@@ -97,7 +97,7 @@ func TestTabByName(t *testing.T) {
 		t.Fatalf("the one tab that was asked for: %v", err)
 	}
 	catalogue := `<row r="1">` + text("B1", "Title") + `</row><row r="2">` + text("A2", "G") + text("B2", "A Film") + `</row><row r="3">` + text("B3", "Another") + `</row>`
-	if _, err := r.parse(book(t, [2]string{"Data", catalogue}), true); err == nil || !strings.Contains(err.Error(), "does not look like") {
+	if _, err := r.parse(book(t, [2]string{"Data", catalogue}), true); err == nil || !strings.Contains(err.Error(), "wrong layout") {
 		t.Fatalf("another list: %v", err)
 	}
 }
@@ -207,14 +207,14 @@ func TestOnlyReads(t *testing.T) {
 				return answer(200, []byte("TRUE,A Record,1959\n"))
 			}
 			return answer(200, book(t, [2]string{"Records", discs}, [2]string{"Discs", discs}))
-		}, "https://docs.google.com/spreadsheets/d/e/" + secret + "/pub", 0, "the link shows: Records, Discs"},
+		}, "https://docs.google.com/spreadsheets/d/e/" + secret + "/pub", 0, "available: Records, Discs"},
 		"broken redirect": {func(*http.Request) *http.Response {
 			return redirect("https://doc-0.googleusercontent.com/" + secret + "/%zz")
-		}, link, 0, "cannot be read"},
-		"web page":            {func(*http.Request) *http.Response { return answer(200, []byte("<!DOCTYPE html><html>")) }, link, 0, "web page instead"},
+		}, link, 0, "invalid address"},
+		"web page":            {func(*http.Request) *http.Response { return answer(200, []byte("<!DOCTYPE html><html>")) }, link, 0, "link is a web page"},
 		"not published":       {func(*http.Request) *http.Response { return redirect("https://accounts.google.com/ServiceLogin?x=1") }, link, 0, "not published"},
 		"refused":             {func(*http.Request) *http.Response { return answer(401, nil) }, link, 0, "not published"},
-		"stopped publishing":  {func(*http.Request) *http.Response { return answer(404, nil) }, link, 0, "stopped being published"},
+		"stopped publishing":  {func(*http.Request) *http.Response { return answer(404, nil) }, link, 0, "publish the sheet again"},
 		"sent elsewhere":      {func(*http.Request) *http.Response { return redirect("https://192.168.1.1/admin") }, link, 0, "192.168.1.1"},
 		"sent to plain http":  {func(*http.Request) *http.Response { return redirect("http://docs.google.com/x") }, link, 0, "docs.google.com"},
 		"sent round in loops": {func(r *http.Request) *http.Response { return redirect(r.URL.String()) }, link, 0, "too many times"},

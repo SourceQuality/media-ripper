@@ -93,7 +93,7 @@ func (r *runner) watchDrive(ctx context.Context, d drive.Drive) {
 			}
 			if !announced && time.Since(lostAt) >= driveLostAfter {
 				announced = true
-				r.notifyDrive(ctx, "drive_lost", fmt.Sprintf("`%s` has not answered since %s. It may need replugging.", r.path, lostAt.Format("15:04:05 MST")))
+				r.notifyDrive(ctx, "drive_lost", fmt.Sprintf("`%s` not responding since %s. Check cable and power.", r.path, lostAt.Format("15:04:05 MST")))
 			}
 			continue
 		}
@@ -104,7 +104,7 @@ func (r *runner) watchDrive(ctx context.Context, d drive.Drive) {
 				job.logDrive("drive reconnected after " + away)
 			}
 			if announced {
-				r.notifyDrive(ctx, "drive_back", fmt.Sprintf("`%s` answers again.", r.path))
+				r.notifyDrive(ctx, "drive_back", fmt.Sprintf("`%s` is available again.", r.path))
 			}
 			lostAt, announced = time.Time{}, false
 		}
@@ -198,7 +198,7 @@ func (r *runner) retryEject(ctx context.Context, d drive.Drive, st drive.Status)
 	}
 	job.set(func(j *Job) { j.Ejected = true })
 	r.m.clearDriveRetry(r.key())
-	job.logf("ejected after the drive came back")
+	job.logf("ejected after the drive reconnected")
 	r.log.Info("ejected on retry", "job", job.ID)
 	job.rt.notifier.Send(context.WithoutCancel(ctx), r.m.readyEvent(job))
 	return true
@@ -210,13 +210,13 @@ func (m *Manager) readyEvent(job *Job) notify.Event {
 	ev := m.event(job, "ready")
 	switch snap.Stage {
 	case StageFailed:
-		ev.Summary = fmt.Sprintf("**%s** failed and the tray is open.", displayTitleSnap(snap))
+		ev.Summary = fmt.Sprintf("**%s** failed.", displayTitleSnap(snap))
 	case StageSkipped:
-		ev.Summary = fmt.Sprintf("**%s** was skipped and the tray is open.", displayTitleSnap(snap))
+		ev.Summary = fmt.Sprintf("**%s** skipped.", displayTitleSnap(snap))
 	case StageDone, StageReview, StageCancelled:
-		ev.Summary = fmt.Sprintf("**%s** is finished and the tray is open.", displayTitleSnap(snap))
+		ev.Summary = fmt.Sprintf("**%s** finished.", displayTitleSnap(snap))
 		if line := m.partLine(snap); line != "" && snap.Stage == StageDone {
-			ev.Summary = fmt.Sprintf("**%s** is ripped and the tray is open. %s", displayTitleSnap(snap), line)
+			ev.Summary = fmt.Sprintf("**%s** ripped. %s", displayTitleSnap(snap), line)
 		}
 	}
 	return ev

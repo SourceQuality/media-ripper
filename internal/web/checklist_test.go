@@ -51,7 +51,7 @@ func TestChecklistEndpoints(t *testing.T) {
 	if code, body := do("GET", "/api/checklist", ""); code != 200 || !strings.Contains(body, `"set": false`) || !strings.Contains(body, `"rows": []`) {
 		t.Fatalf("before a link is set: %d %s", code, body)
 	}
-	if code, body := do("POST", "/api/checklist/test", `{}`); code != http.StatusBadGateway || !strings.Contains(body, "paste the link") {
+	if code, body := do("POST", "/api/checklist/test", `{}`); code != http.StatusBadGateway || !strings.Contains(body, "enter a link") {
 		t.Fatalf("test without a link: %d %s", code, body)
 	}
 	if code, body := do("POST", "/api/checklist/test", `{"url":"https://example.com/sheet"}`); code != http.StatusBadGateway || !strings.Contains(body, "not a Google Sheets link") {
@@ -80,7 +80,7 @@ func TestChecklistEndpoints(t *testing.T) {
 	if code, body := do("POST", "/api/checklist/pick", `{"key":"","pick":null}`); code != 400 {
 		t.Fatalf("pick for no row: %d %s", code, body)
 	}
-	if code, body := do("GET", "/api/checklist/titles?kind=movie&q=one", ""); code != 400 || !strings.Contains(body, "Radarr is not set up") {
+	if code, body := do("GET", "/api/checklist/titles?kind=movie&q=one", ""); code != 400 || !strings.Contains(body, "Radarr is not configured") {
 		t.Fatalf("titles: %d %s", code, body)
 	}
 }

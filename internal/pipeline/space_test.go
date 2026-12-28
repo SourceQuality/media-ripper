@@ -36,7 +36,7 @@ func TestCheckSpace(t *testing.T) {
 		delivered bool
 	}{
 		{"plenty", fs{500 * gb, 1}, fs{5000 * gb, 2}, "", false, false},
-		{"workspace cannot hold the largest title", fs{20 * gb, 1}, fs{5000 * gb, 2}, "workspace", false, false},
+		{"workspace cannot hold the largest title", fs{20 * gb, 1}, fs{5000 * gb, 2}, "working folder", false, false},
 		{"room for the largest only", fs{35 * gb, 1}, fs{5000 * gb, 2}, "", true, false},
 		{"library too small", fs{500 * gb, 1}, fs{10 * gb, 2}, "library", false, false},
 		{"library on the same filesystem is not counted twice", fs{500 * gb, 1}, fs{10 * gb, 1}, "", false, false},

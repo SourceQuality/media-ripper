@@ -390,7 +390,7 @@ func TestCorrectRunningTVToMovieRipsAgain(t *testing.T) {
 		t.Fatalf("identified as %s", j.Identity.Kind)
 	}
 	_, msg, err := e.m.CorrectTitle(ctx, j.ID, toMovie)
-	if err != nil || !strings.HasPrefix(msg, "Ripping it again as Friends Movie (2001)") {
+	if err != nil || !strings.HasPrefix(msg, "Changed to Friends Movie (2001). Ripping") {
 		t.Fatalf("correct: %q %v", msg, err)
 	}
 	done := e.waitHistory(t, isMovieDone)
@@ -415,7 +415,7 @@ func TestCorrectRunningMovieToTVRipsAgain(t *testing.T) {
 	if j.Identity.Kind != metadata.KindMovie {
 		t.Fatalf("identified as %s", j.Identity.Kind)
 	}
-	if _, msg, err := e.m.CorrectTitle(ctx, j.ID, toTV); err != nil || !strings.HasPrefix(msg, "Ripping it again as Friends S01") {
+	if _, msg, err := e.m.CorrectTitle(ctx, j.ID, toTV); err != nil || !strings.HasPrefix(msg, "Changed to Friends S01. Ripping") {
 		t.Fatalf("correct: %q %v", msg, err)
 	}
 	done := e.waitHistory(t, isTVDone)
@@ -478,7 +478,7 @@ func TestCorrectReviewTVToMovie(t *testing.T) {
 		t.Fatalf("stage = %s", j.Stage)
 	}
 	_, msg, err := e.m.CorrectTitle(ctx, j.ID, toMovie)
-	if err != nil || !strings.Contains(msg, "put the disc back in") {
+	if err != nil || !strings.Contains(msg, "Reinsert the disc") {
 		t.Fatalf("correct: %q %v", msg, err)
 	}
 	if len(e.m.Reviews()) != 0 {
@@ -506,7 +506,7 @@ func TestCorrectReviewMovieToTV(t *testing.T) {
 	if j.Stage != StageReview {
 		t.Fatalf("stage = %s", j.Stage)
 	}
-	if _, msg, err := e.m.CorrectTitle(ctx, j.ID, toTV); err != nil || !strings.Contains(msg, "put the disc back in") {
+	if _, msg, err := e.m.CorrectTitle(ctx, j.ID, toTV); err != nil || !strings.Contains(msg, "Reinsert the disc") {
 		t.Fatalf("correct: %q %v", msg, err)
 	}
 	e.assertMatch(t, "fp-friends", metadata.KindTV, true)
@@ -553,7 +553,7 @@ func TestCorrectDoneUnidentified(t *testing.T) {
 	if j.Stage != StageDone || j.Identity.Identified() {
 		t.Fatalf("stage %s identity %+v", j.Stage, j.Identity)
 	}
-	if _, msg, err := e.m.CorrectTitle(ctx, j.ID, toTV); err != nil || !strings.Contains(msg, "Put the disc back in") {
+	if _, msg, err := e.m.CorrectTitle(ctx, j.ID, toTV); err != nil || !strings.Contains(msg, "Reinsert the disc") {
 		t.Fatalf("to TV: %q %v", msg, err)
 	}
 	e.assertMatch(t, "fp-unknown", metadata.KindTV, true)
@@ -586,7 +586,7 @@ func TestCorrectDoneImportedTVToMovie(t *testing.T) {
 		t.Fatalf("sonarr holds %v", files)
 	}
 	_, msg, err := e.m.CorrectTitle(ctx, j.ID, toMovie)
-	if err != nil || !strings.Contains(msg, "Friends was removed from Sonarr; its files stay") {
+	if err != nil || !strings.Contains(msg, "Friends removed from Sonarr, files kept") {
 		t.Fatalf("correct: %q %v", msg, err)
 	}
 	if got := sonarr.removedTitles(); len(got) != 1 {
@@ -613,7 +613,7 @@ func TestCorrectDoneImportedLeavesSomeoneElsesSeries(t *testing.T) {
 	j := e.waitDone(t)
 	e.waitHistory(t, func(h Job) bool { return h.ID == j.ID })
 	_, msg, err := e.m.CorrectTitle(ctx, j.ID, toMovie)
-	if err != nil || !strings.Contains(msg, "left alone (it is monitored)") {
+	if err != nil || !strings.Contains(msg, "kept in Sonarr (monitored)") {
 		t.Fatalf("correct: %q %v", msg, err)
 	}
 	if got := sonarr.removedTitles(); len(got) != 0 {
@@ -634,7 +634,7 @@ func TestCorrectDoneImportedMovieToTV(t *testing.T) {
 		t.Fatalf("radarr holds %v", it)
 	}
 	_, msg, err := e.m.CorrectTitle(ctx, j.ID, toTV)
-	if err != nil || !strings.Contains(msg, "Friends Movie was removed from Radarr") {
+	if err != nil || !strings.Contains(msg, "Friends Movie removed from Radarr") {
 		t.Fatalf("correct: %q %v", msg, err)
 	}
 	e.assertMatch(t, "fp-friends", metadata.KindTV, true)
@@ -736,7 +736,7 @@ func TestCorrectRunningDiscOutSwitchesKind(t *testing.T) {
 			job.Selection = sel
 			e.m.remember(job)
 			_, msg, err := e.m.CorrectTitle(context.Background(), job.ID, tc.to)
-			if err != nil || !strings.Contains(msg, "the disc is already out") {
+			if err != nil || !strings.Contains(msg, "Reinsert the disc after copying") {
 				t.Fatalf("correct: %q %v", msg, err)
 			}
 			if e.m.applyTitleChange(job) {
@@ -789,7 +789,48 @@ func TestDiscordTitleFlow(t *testing.T) {
 	if e.m.DiscordModal("mr:title:movie:nope") != nil {
 		t.Fatal("form for an unknown job")
 	}
-	if got := e.m.DiscordAction(ctx, "mr:title:movie:nope"); got != "That disc is no longer known" {
+	if got := e.m.DiscordAction(ctx, "mr:title:movie:nope"); got != "Disc not found" {
 		t.Fatalf("unknown: %q", got)
 	}
+}
+
+// One search asks both apps, the exact title first, and an app that fails
+// does not hide what the other found.
+func TestLookupAll(t *testing.T) {
+	e, _, _ := titleEnv(t, tvInfo, metadata.NoneProvider{})
+	ctx := context.Background()
+	got, why, err := e.m.LookupAll(ctx, "Friends")
+	if err != nil || len(why) != 0 || len(got) < 2 || got[0].Title != "Friends" || got[0].Kind != metadata.KindTV || got[1].Kind != metadata.KindMovie {
+		t.Fatalf("both: %+v %v %v", got, why, err)
+	}
+	e.cfg.Arr.Sonarr.URL = "http://127.0.0.1:1"
+	e.m.SetConfig(e.cfg)
+	got, why, err = e.m.LookupAll(ctx, "Friends")
+	if err != nil || len(why) != 1 || !strings.HasPrefix(why[0], "Sonarr unavailable") || len(got) == 0 {
+		t.Fatalf("sonarr down: %+v %v %v", got, why, err)
+	}
+	e.cfg.Arr.Radarr.Enabled, e.cfg.Arr.Sonarr.Enabled = false, false
+	e.m.SetConfig(e.cfg)
+	if _, _, err = e.m.LookupAll(ctx, "Friends"); err == nil {
+		t.Fatal("a search without an app")
+	}
+}
+
+func TestDriveNameInStatus(t *testing.T) {
+	e := setup(t, movieInfo, metadata.NoneProvider{})
+	e.cfg.DriveNames = map[string]string{"/dev/fake0": "Top drive"}
+	e.m.SetConfig(e.cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go e.m.Run(ctx)
+	for range 400 {
+		if d := e.m.Snapshot().Drives; len(d) == 1 {
+			if d[0].Name != "Top drive" {
+				t.Fatalf("drive = %+v", d[0])
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("no drive")
 }

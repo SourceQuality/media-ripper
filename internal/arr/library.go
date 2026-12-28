@@ -62,7 +62,7 @@ type SeasonFiles struct {
 // Movies lists Radarr's whole library.
 func (c *Client) Movies(ctx context.Context) ([]Movie, error) {
 	if c.Kind != Radarr {
-		return nil, errors.New("movies are Radarr's")
+		return nil, errors.New("movies need Radarr")
 	}
 	return listAll[Movie](ctx, c, "/movie", url.Values{"excludeLocalCovers": {"true"}})
 }
@@ -70,7 +70,7 @@ func (c *Client) Movies(ctx context.Context) ([]Movie, error) {
 // AllSeries lists Sonarr's whole library.
 func (c *Client) AllSeries(ctx context.Context) ([]Series, error) {
 	if c.Kind != Sonarr {
-		return nil, errors.New("series are Sonarr's")
+		return nil, errors.New("TV shows need Sonarr")
 	}
 	return listAll[Series](ctx, c, "/series", nil)
 }
@@ -89,7 +89,7 @@ func listAll[T any](ctx context.Context, c *Client, path string, q url.Values) (
 	if t, err := dec.Token(); err != nil {
 		return fail(err)
 	} else if t != json.Delim('[') {
-		return fail(errors.New("it did not send a list"))
+		return fail(errors.New("unexpected response"))
 	}
 	out := []T{}
 	for dec.More() {

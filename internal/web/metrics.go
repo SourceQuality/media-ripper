@@ -39,9 +39,9 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(&b, "media_ripper_delivered_bytes_total %d\n", st.Bytes)
 	gauge("media_ripper_delivered_video_seconds_total", "Running time of the titles delivered.", "counter")
 	fmt.Fprintf(&b, "media_ripper_delivered_video_seconds_total %.0f\n", st.VideoSeconds)
-	gauge("media_ripper_discs_verified_total", "Discs verified by TheDiscDB or confirmed by a person.", "counter")
+	gauge("media_ripper_discs_verified_total", "Discs verified by TheDiscDB or confirmed manually.", "counter")
 	fmt.Fprintf(&b, "media_ripper_discs_verified_total %d\n", st.Verified)
-	gauge("media_ripper_reviews_pending", "Discs waiting for a person before import.", "gauge")
+	gauge("media_ripper_reviews_pending", "Discs waiting for review.", "gauge")
 	fmt.Fprintf(&b, "media_ripper_reviews_pending %d\n", st.ReviewPending)
 
 	snap := s.Manager.Snapshot()

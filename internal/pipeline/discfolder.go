@@ -95,7 +95,7 @@ func (m *Manager) readFolder(ctx context.Context, id, device string) (int, error
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	case <-time.After(folderReadWait):
-		return 0, errors.New("reading the disc took too long")
+		return 0, errors.New("timed out reading the disc")
 	}
 	if r.err != nil {
 		return 0, r.err
@@ -145,21 +145,21 @@ func (m *Manager) keepFolder(ctx context.Context, job *Job, device string) {
 	if !wantFolder(job.Snapshot(), job.rt.cfg.Metadata.TheDiscDB.DiscFolder) {
 		return
 	}
-	job.set(func(j *Job) { j.Message = "keeping the disc's folder for TheDiscDB" })
+	job.set(func(j *Job) { j.Message = "saving disc folder for TheDiscDB" })
 	start := time.Now()
 	n, err := m.readFolder(ctx, job.ID, device)
 	if err != nil {
-		job.logf("TheDiscDB folder not kept: %v", err)
+		job.logf("TheDiscDB folder not saved: %v", err)
 	} else {
-		job.logf("kept the disc's folder for TheDiscDB (%d small files, %s)", n, time.Since(start).Round(time.Second))
+		job.logf("saved disc folder for TheDiscDB (%d small files, %s)", n, time.Since(start).Round(time.Second))
 	}
-	job.set(func(j *Job) { j.Message = "keeping the MakeMKV log for TheDiscDB" })
+	job.set(func(j *Job) { j.Message = "saving MakeMKV log for TheDiscDB" })
 	start = time.Now()
 	if err := m.keepScanLog(ctx, job.ID, device); err != nil {
-		job.logf("MakeMKV log for TheDiscDB not kept: %v", err)
+		job.logf("MakeMKV log for TheDiscDB not saved: %v", err)
 		return
 	}
-	job.logf("kept the MakeMKV log for TheDiscDB (%s)", time.Since(start).Round(time.Second))
+	job.logf("saved MakeMKV log for TheDiscDB (%s)", time.Since(start).Round(time.Second))
 }
 
 // contributeOnly finishes a "TheDiscDB only" disc after its scan: the
@@ -171,20 +171,20 @@ func (m *Manager) contributeOnly(ctx context.Context, d drive.Drive, job *Job, s
 		m.fail(job, scanErr)
 		return
 	}
-	job.setStage(StageScanning, "keeping the disc for TheDiscDB (not ripping)")
+	job.setStage(StageScanning, "reading disc for TheDiscDB")
 	n, err := m.readFolder(ctx, job.ID, d.Path())
 	if err != nil {
 		m.fail(job, fmt.Errorf("TheDiscDB folder: %w", err))
 		return
 	}
-	job.logf("kept the disc's folder for TheDiscDB (%d small files)", n)
-	job.set(func(j *Job) { j.Message = "keeping the MakeMKV log for TheDiscDB" })
+	job.logf("saved disc folder for TheDiscDB (%d small files)", n)
+	job.set(func(j *Job) { j.Message = "saving MakeMKV log for TheDiscDB" })
 	if err := m.keepScanLog(ctx, job.ID, d.Path()); err != nil {
 		m.fail(job, fmt.Errorf("MakeMKV log: %w", err))
 		return
 	}
-	job.logf("kept the MakeMKV log for TheDiscDB; not ripped")
-	job.setStage(StageDone, "kept for TheDiscDB")
+	job.logf("saved MakeMKV log for TheDiscDB, not ripped")
+	job.setStage(StageDone, "saved for TheDiscDB")
 }
 
 // NextDisc sets how the drive's next disc is handled, overriding the
@@ -237,8 +237,8 @@ var logURLPattern = regexp.MustCompile(`https://thediscdb\.com/api/contribute/[A
 
 // Errors from SendScanLog that are the request's fault, not TheDiscDB's.
 var (
-	ErrLogURL    = errors.New("paste the command or address thediscdb.com shows (https://thediscdb.com/api/contribute/…/logs)")
-	ErrNoScanLog = errors.New("no MakeMKV log was kept for this disc; read it from the disc first")
+	ErrLogURL    = errors.New("invalid command, expected an address like https://thediscdb.com/api/contribute/…/logs")
+	ErrNoScanLog = errors.New("no MakeMKV log saved, read the disc first")
 )
 
 // LogUploadURL finds TheDiscDB's log address in what a person pasted.
@@ -301,7 +301,7 @@ type DiscFolder struct {
 func (m *Manager) DiscFolderStatus(id string) (DiscFolder, error) {
 	j, ok := m.Record(id)
 	if !ok {
-		return DiscFolder{}, errors.New("no such job")
+		return DiscFolder{}, errors.New("disc not found")
 	}
 	st := DiscFolder{Name: folderName(j)}
 	if _, err := os.Stat(m.folderDir(id)); err == nil {
@@ -334,7 +334,7 @@ func (m *Manager) DiscFolderStatus(id string) (DiscFolder, error) {
 func (m *Manager) RequestDiscFolder(id string) error {
 	j, ok := m.Record(id)
 	if !ok || j.Fingerprint == "" {
-		return errors.New("this disc was not recorded with a fingerprint")
+		return errors.New("disc has no fingerprint")
 	}
 	if st, err := m.DiscFolderStatus(id); err == nil && (st.Reading || st.Kept && st.Log) {
 		return nil // already being read, or nothing left to read
@@ -436,11 +436,11 @@ func (m *Manager) nasFolder(j Job) string {
 func (m *Manager) folderFiles(id string) (Job, []store.FileEntry, func(p string) string, error) {
 	j, ok := m.Record(id)
 	if !ok {
-		return Job{}, nil, nil, errors.New("no such job")
+		return Job{}, nil, nil, errors.New("disc not found")
 	}
 	dir := m.folderDir(id)
 	if _, err := os.Stat(dir); err != nil {
-		return Job{}, nil, nil, errors.New("the disc's folder was not kept; read it from the disc first")
+		return Job{}, nil, nil, errors.New("no disc folder saved, read the disc first")
 	}
 	inv, err := m.deps.Store.Inventory(id)
 	if err != nil {
@@ -529,7 +529,7 @@ func (m *Manager) WriteDiscFolderNAS(id string) (string, error) {
 func (m *Manager) RemoveDiscFolderNAS(id string) error {
 	j, ok := m.Record(id)
 	if !ok {
-		return errors.New("no such job")
+		return errors.New("disc not found")
 	}
 	return os.RemoveAll(m.nasFolder(j))
 }
