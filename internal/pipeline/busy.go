@@ -17,6 +17,10 @@ import (
 // be one that was paused in a forgotten tab.
 var previewPaused = 10 * time.Minute
 
+// lostFor is how long a drive that is away holds a restart back when
+// something is to be done once it is there again.
+var lostFor = 24 * time.Hour
+
 // Begin marks something a person asked for as being done, until done is
 // called.
 func (m *Manager) Begin() (done func()) {
@@ -86,15 +90,15 @@ func (r *runner) doing() string {
 		}
 		return "rip in progress"
 	}
+	retrying := r.m.retrying(r.key())
 	r.mu.Lock()
-	opened, lost, inside, next := r.drv != nil, r.lastErr != "", r.lastState == drive.DiscOK, r.next
+	lost, away, inside, next := r.lastErr != "", time.Since(r.lostAt), r.lastState == drive.DiscOK, r.next
 	r.mu.Unlock()
 	switch {
-	case !opened:
-		return "" // it was not there at the start; the next one tries again
 	case lost:
-		// Only a drive that is set by name has to be there at the start.
-		if len(r.m.Config().Drives) == 0 || r.m.servedElsewhere(r) {
+		// It is found again after a restart, but how often its disc has been
+		// tried and what is to happen to the next one are not on disk.
+		if !retrying && next == "" || away > lostFor || r.m.servedElsewhere(r) {
 			return ""
 		}
 		return "drive not responding"
@@ -103,6 +107,8 @@ func (r *runner) doing() string {
 		return "disc in drive"
 	case next != "":
 		return "next disc mode set"
+	case retrying:
+		return "waiting for drive"
 	}
 	return ""
 }

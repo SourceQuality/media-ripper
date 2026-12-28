@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -155,6 +156,11 @@ func (s *Server) nextURL(r *http.Request) string {
 	if err != nil || port != runs || !cfg.Web.Enabled {
 		return ""
 	}
+	n, err := net.LookupPort("tcp", next) // it may be a name
+	if err != nil || n == 0 {
+		return ""
+	}
+	next = strconv.Itoa(n)
 	https := cfg.Web.TLS != "off"
 	if next == runs && https == (s.TLS != nil) {
 		return ""

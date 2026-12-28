@@ -13,7 +13,12 @@ import (
 	"github.com/sourcequality/media-ripper/internal/config"
 )
 
-const sessionCookie = "mr_session"
+// A browser does not let an http page replace a cookie that was set over
+// https, so each has its own.
+const (
+	sessionCookie     = "mr_session"
+	sessionCookieHTTP = "mr_session_http"
+)
 
 // publicPaths work without signing in: the sign-in page and what it needs.
 var publicPaths = map[string]bool{
@@ -47,16 +52,23 @@ func (s *Server) user(r *http.Request, a config.Auth) (string, bool) {
 	if tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && auth.CheckToken(a.APITokenHash, strings.TrimSpace(tok)) {
 		return "api", true
 	}
-	c, err := r.Cookie(sessionCookie)
-	if err != nil || a.PasswordHash == "" {
+	if a.PasswordHash == "" {
 		return "", false
 	}
-	sess, err := s.sessions()
-	if err != nil {
-		return "", false
+	for _, name := range []string{sessionCookie, sessionCookieHTTP} {
+		c, err := r.Cookie(name)
+		if err != nil {
+			continue
+		}
+		sess, err := s.sessions()
+		if err != nil {
+			return "", false
+		}
+		if u, ok := sess.Verify(c.Value, auth.PasswordVersion(a.PasswordHash), time.Now()); ok && u == a.Username {
+			return u, true
+		}
 	}
-	u, ok := sess.Verify(c.Value, auth.PasswordVersion(a.PasswordHash), time.Now())
-	return u, ok && u == a.Username
+	return "", false
 }
 
 // guard lets a request through when sign-in is off, the path is public,
@@ -226,12 +238,18 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request, user, hash strin
 	if err != nil {
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: sess.Issue(user, auth.PasswordVersion(hash), time.Now()), Path: "/",
-		MaxAge: int(sess.TTL.Seconds()), HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: browserHTTPS(r)})
+	name, https := sessionCookieHTTP, browserHTTPS(r)
+	if https {
+		name = sessionCookie
+	}
+	http.SetCookie(w, &http.Cookie{Name: name, Value: sess.Issue(user, auth.PasswordVersion(hash), time.Now()), Path: "/",
+		MaxAge: int(sess.TTL.Seconds()), HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: https})
 }
 
 func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	for _, name := range []string{sessionCookie, sessionCookieHTTP} {
+		http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

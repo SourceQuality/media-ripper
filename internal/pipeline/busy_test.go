@@ -63,14 +63,23 @@ func TestBusy(t *testing.T) {
 	}
 	e.waitBusy(t, "")
 
+	// A drive that is away is found again after a restart. What is to happen
+	// to its next disc is not, but nobody waits for ever.
+	if err := e.m.NextDisc("/dev/fake0", "label"); err != nil {
+		t.Fatal(err)
+	}
+	e.waitBusy(t, "next disc mode set")
 	e.drv.setGone(true)
 	e.waitBusy(t, "drive not responding")
-	found := *e.cfg // a drive that was discovered is found again at any time
-	found.Drives = nil
-	e.m.SetConfig(&found)
+	old := lostFor
+	lostFor = 0
 	e.waitBusy(t, "")
-	e.m.SetConfig(e.cfg)
+	lostFor = old
 	e.waitBusy(t, "drive not responding")
+	if err := e.m.NextDisc("/dev/fake0", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.waitBusy(t, "")
 	e.drv.setGone(false)
 	e.waitBusy(t, "")
 

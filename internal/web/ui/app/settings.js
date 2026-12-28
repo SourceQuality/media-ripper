@@ -297,6 +297,8 @@ const showRestart = () => {
 };
 const after = busy => {
   if (busy === 'disc in drive') return 'The disc is read again after the restart.';
+  if (busy === 'labels needed') return 'Unsaved labels will be lost.';
+  if (busy === 'next disc mode set') return 'It will be reset.';
   if (busy !== 'rip in progress' && busy !== 'copying') return '';
   if (!state.config.output.resume || state.restart_required.includes('workspace')) return 'Unfinished titles will be lost.';
   return 'It resumes after the restart.' + (busy === 'copying' ? '' : ' The current title starts over.');

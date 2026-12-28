@@ -33,6 +33,9 @@ func TestCanListen(t *testing.T) {
 	try("192.0.2.1:"+port, ":"+port, "assign")
 	try("127.0.0.1:"+port, ":"+port, "")
 	try(now, "", "in use")
+	try("", now, "port missing")
+	try(":", now, "port missing")
+	try("127.0.0.1:0", now, "port missing")
 
 	other, err := net.Listen("tcp", "127.0.0.2:"+port)
 	if err != nil {
@@ -43,6 +46,15 @@ func TestCanListen(t *testing.T) {
 	try(":"+port, now, "in use")
 	try("0.0.0.0:"+port, now, "in use")
 	try("127.0.0.2:"+port, now, "in use")
+}
+
+func freeAddr(t *testing.T) string {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().String()
 }
 
 // A restart from the web UI must not end in an app that does not come up.
@@ -65,7 +77,8 @@ func TestCanStart(t *testing.T) {
 	}{
 		{"nothing changed", func(*config.Config) {}, ""},
 		{"all addresses, same port", func(c *config.Config) { c.Web.Listen = ":" + port }, ""},
-		{"free port", func(c *config.Config) { c.Web.Listen = "127.0.0.1:0" }, ""},
+		{"free port", func(c *config.Config) { c.Web.Listen = freeAddr(t) }, ""},
+		{"no port", func(c *config.Config) { c.Web.Listen = "" }, "port missing"},
 		{"no such address", func(c *config.Config) { c.Web.Listen = "192.0.2.1:1" }, "listen"},
 		{"no such address, same port", func(c *config.Config) { c.Web.Listen = "192.0.2.1:" + port }, "listen"},
 		{"no address", func(c *config.Config) { c.Web.Listen = "8080" }, "port"},

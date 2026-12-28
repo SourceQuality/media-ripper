@@ -42,7 +42,7 @@ export const fmtWhen = t => {
 export const api = async (method, url, body) => {
   let r;
   try {
-    r = await fetch(url, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    r = await fetch(url, { method, cache: 'no-store', headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
     throw Object.assign(new Error('Cannot reach Media Ripper.'), { offline: true });
   }

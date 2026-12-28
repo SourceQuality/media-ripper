@@ -205,6 +205,9 @@ func TestAddressAfterRestart(t *testing.T) {
 		{":8443", "auto", true, true, "nas", "https://nas:8443/", 443},
 		{":443", "auto", true, false, "[fd00::1]", "https://[fd00::1]:443/", 80},
 		{":80", "off", true, false, "nas", "", 80},
+		{":http-alt", "off", true, false, "nas:8080", "", 0}, // the same port by its name
+		{":https", "auto", true, false, "nas:8080", "https://nas:443/", 0},
+		{"", "auto", true, false, "nas:8080", "", 0},
 	} {
 		cfg := config.Default()
 		cfg.Output.Path, cfg.Workspace = t.TempDir(), t.TempDir()

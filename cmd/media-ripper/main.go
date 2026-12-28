@@ -274,7 +274,9 @@ func runDaemon(cfgPath string, self updates.Process) error {
 			hs.TLSConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 			// Plain http:// on the same port goes to https://.
 			redirect := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				http.Redirect(w, r, "https://"+r.Host+r.URL.RequestURI(), http.StatusPermanentRedirect)
+				// Not for good: HTTPS can be switched off again.
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, "https://"+r.Host+r.URL.RequestURI(), http.StatusTemporaryRedirect)
 			})}
 			servers = append(servers, redirect)
 			go serve(hs, tls.NewListener(tlsL, hs.TLSConfig), log)
@@ -360,6 +362,9 @@ func canListen(addr, now string) error {
 	to, err := net.ResolveTCPAddr("tcp", addr)
 	if err != nil {
 		return err
+	}
+	if to.Port == 0 {
+		return fmt.Errorf("listen address %q: port missing", addr)
 	}
 	all := func(ip net.IP) bool { return ip == nil || ip.IsUnspecified() }
 	if cur, err := net.ResolveTCPAddr("tcp", now); err == nil && now != "" && cur.Port == to.Port {
