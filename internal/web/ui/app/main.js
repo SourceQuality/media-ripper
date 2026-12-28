@@ -3,13 +3,14 @@ import { $, $$, api, get, post, jobURL, morph, toast, ask, during, terminal, sha
 import * as now from './now.js';
 import * as discs from './discs.js';
 import * as sets from './sets.js';
+import * as checklist from './checklist.js';
 import * as discPage from './disc.js';
 import * as settings from './settings.js';
 import { openTitle } from './identity.js';
 
 const view = $('#view');
 // What the server said last. all: running discs, then the saved history.
-const s = { status: null, history: [], all: [], jobs: [], stats: null, series: null, boxsets: null };
+const s = { status: null, history: [], all: [], jobs: [], stats: null, series: null, boxsets: null, checklist: null, checklistError: '' };
 let page = { name: '', id: '' }, detail = null;
 
 const route = () => {
@@ -18,7 +19,7 @@ const route = () => {
   // Addresses from before the redesign: #drives, #review, #boxsets, #recent.
   if (name === 'boxsets') return { name: 'sets', id: '' };
   if (name === 'recent') return { name: 'discs', id: '' };
-  return { name: ['discs', 'sets', 'settings'].includes(name) ? name : 'now', id };
+  return { name: ['discs', 'checklist', 'sets', 'settings'].includes(name) ? name : 'now', id };
 };
 
 const show = html => morph(view, html);
@@ -26,6 +27,7 @@ const draw = () => {
   if (!s.status || page.name === 'settings') return;
   if (page.name === 'now') show(now.render(s));
   else if (page.name === 'sets') show(sets.render(s));
+  else if (page.name === 'checklist') show(checklist.render(s));
   else if (page.id) {
     if (detail?.id !== page.id) { show('<p class="soft" data-key="loading">Loading the disc…</p>'); return; }
     show(detail.job ? discPage.render(detail, s) : `<div data-key="gone" class="stack"><p><a href="#/discs">All discs</a></p><p class="panel quiet">${detail.error === 'not found' ? 'There is no record of this disc.' : 'This disc could not be loaded. It is tried again in a moment.'}</p></div>`);
@@ -44,7 +46,7 @@ const chrome = () => {
 
 // ---- keeping current ----
 
-let timer, historyKey = null, historyAt = 0, setsAt = 0, running = false, again = false, misses = 0;
+let timer, historyKey = null, historyAt = 0, setsAt = 0, listAt = 0, running = false, again = false, misses = 0;
 const loadHistory = async () => {
   const [h, st, se] = await Promise.all([get('/api/history?limit=1000'), get('/api/stats').catch(() => s.stats), get('/api/series').catch(() => s.series)]);
   s.history = h || []; s.stats = st; s.series = se; historyAt = Date.now();
@@ -66,6 +68,8 @@ const refresh = async force => {
       setsAt = Date.now();
       get('/api/boxsets').then(b => { s.boxsets = b || []; draw(); }, () => { s.boxsets ??= []; });
     }
+    // The sheet and the libraries can take a while; the page does not wait.
+    if (page.name === 'checklist' && (force || Date.now() - listAt > 60000)) loadList().catch(e => { s.checklistError = e.message; draw(); });
     misses = 0; $('#offline').hidden = true;
   } catch (e) {
     if (++misses > 1) { $('#offline').textContent = `${e.message} What you see is from before.`; $('#offline').hidden = false; }
@@ -76,6 +80,12 @@ const refresh = async force => {
   timer = setTimeout(refresh, document.hidden ? 10000 : 2000);
 };
 const reload = () => refresh(true);
+const loadList = async fresh => {
+  listAt = Date.now();
+  s.checklist = await get('/api/checklist' + (fresh === true ? '?fresh=1' : ''));
+  s.checklistError = '';
+  draw();
+};
 
 // A finished disc is loaded once; one being worked on is kept current.
 let detailAt = 0;
@@ -100,7 +110,8 @@ const go = () => {
   if (leaving) settings.leave(view);
   page = next;
   if (next.name === 'settings') settings.enter(view, next.id, chrome);
-  else if (changed) { view.replaceChildren(); draw(); refresh(next.name === 'sets'); }
+  // The link may have changed in Settings; the old list is not shown for a new one.
+  else if (changed) { if (leaving || !s.checklist?.set) { s.checklist = null; s.checklistError = ''; } view.replaceChildren(); draw(); refresh(next.name === 'sets' || next.name === 'checklist'); }
   chrome();
   if (changed && s.status) { window.scrollTo(0, 0); view.focus({ preventScroll: true }); }
 };
@@ -148,10 +159,13 @@ document.addEventListener('click', e => {
   if (!b) return;
   const name = b.dataset.do;
   if (actions[name]) actions[name](b);
+  else if (checklist.actions[name]) checklist.actions[name](b, s, loadList, draw);
   else if (discPage.actions[name]) discPage.actions[name](b, detail, reload);
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'find-disc') { discs.view.text = e.target.value; discs.view.shown = 60; draw(); }
+  if (e.target.id === 'find-row') { checklist.view.text = e.target.value; checklist.view.shown = 60; draw(); }
+  if (e.target.id === 'row-format') { checklist.view.format = e.target.value; checklist.view.shown = 60; draw(); }
 });
 document.addEventListener('submit', e => {
   const f = e.target.closest('[data-season]');

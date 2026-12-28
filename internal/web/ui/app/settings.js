@@ -93,6 +93,11 @@ const SECTIONS = [
     S('arr.import_policy', 'Import without asking', 'select', { basic: 1, wide: 1, options: [['confident', 'Verified discs, and movies whose length matches'], ['verified', 'Only verified discs'], ['always', 'Every disc']], hint: 'Other discs wait on the front page for you to check their titles' }),
     S('arr.staging_subdir', 'Staging folder', 'text', { hint: 'In the library folder; files wait here for Radarr and Sonarr' }), S('arr.import_timeout', 'Give up an import after', 'duration'),
   ] }] },
+  { title: 'Google Sheet', groups: [{ fields: [
+    S('sheet.url', 'Link to your list of discs', 'secret', { basic: 1, wide: 1, hint: 'In the sheet: File, Share, Publish to web. Choose the tab with your list and Microsoft Excel (.xlsx), press Publish and paste the link. Media Ripper can only read the sheet. Anyone who has the link can read that tab' }),
+    S('sheet.tab', 'Tab with the list', 'text', { basic: 1, hint: 'Its columns: a tick box, X or ?; the title; the year; the kind of disc by colour (green 4K, blue Blu-ray, grey DVD)' }),
+    S('sheet.test', 'Try it', 'sheet-test', { basic: 1 }),
+  ] }] },
   { title: 'Notifications', groups: [
     { title: 'Discord', fields: [
       S('notify.discord.application_id', 'Application ID', 'text', { basic: 1, hint: 'On your application’s General Information page at discord.com/developers' }),
@@ -144,7 +149,7 @@ const SECTIONS = [
   { title: 'Setup check', check: true, groups: [] },
 ];
 const FIELDS = SECTIONS.flatMap(s => s.groups.flatMap(g => g.fields));
-const CONTROLS = new Set(['app-test', 'invite', 'notify-test', 'password', 'token', 'tls']);
+const CONTROLS = new Set(['app-test', 'sheet-test', 'invite', 'notify-test', 'password', 'token', 'tls']);
 
 const slug = t => t.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 const fid = key => 'f-' + key.replace(/\./g, '-');
@@ -168,6 +173,7 @@ const control = (f, v, locked) => {
     case 'number': return `<input type="number" step="1" ${at} value="${v ?? ''}">`;
     case 'float': return `<input type="number" step="0.01" min="0" max="1" ${at} value="${v ?? ''}">`;
     case 'app-test': return `<span class="actions"><button type="button" data-test="${f.app}">Test connection</button><span role="status" class="small"></span></span>`;
+    case 'sheet-test': return '<span class="actions"><button type="button" data-sheet-test>Read the list</button><span role="status" class="small"></span></span>';
     case 'invite': return `<a class="btn" ${at} target="_blank" rel="noopener">Add the bot to a server</a>`;
     case 'notify-test': return '<span class="actions"><button type="button" data-notify>Send a test message</button><span role="status" class="small"></span></span>';
     case 'tls': return state.tls ? `<span class="small">${state.tls.mode === 'auto' ? 'Made on this machine' : 'From your files'}, valid until ${esc(new Date(state.tls.expires).toLocaleDateString())}. Its SHA-256 fingerprint, which should match the one your browser shows:<br><code>${esc(state.tls.fingerprint)}</code></span>` : '<span class="soft">HTTPS is off</span>';
@@ -214,10 +220,13 @@ const collect = () => {
   }
   return out;
 };
+// removed are the secrets to forget: a new one typed after Remove replaces the
+// old one instead.
+const removed = () => [...cleared].filter(k => !el(k).value.trim());
 const changes = () => {
   if (!root) return 0;
   const was = JSON.parse(baseline), is = collect();
-  return FIELDS.filter(f => !CONTROLS.has(f.type) && JSON.stringify(read(was, f.key)) !== JSON.stringify(read(is, f.key))).length + cleared.size;
+  return FIELDS.filter(f => !CONTROLS.has(f.type) && JSON.stringify(read(was, f.key)) !== JSON.stringify(read(is, f.key))).length + removed().length;
 };
 export const dirty = () => changes() > 0;
 
@@ -264,7 +273,7 @@ const wire = () => {
   form.onsubmit = e => {
     e.preventDefault();
     during($('.savebar .primary', root), 'Saving…', async () => {
-      const r = await api('PUT', '/api/config', { config: collect(), clear_secrets: [...cleared] });
+      const r = await api('PUT', '/api/config', { config: collect(), clear_secrets: removed() });
       state = r; cleared = new Set();
       await rebuild();
       toast(r.restart_required.length ? 'Saved. Restart Media Ripper to apply the settings marked “restart to apply”.' : 'Saved.');
@@ -289,6 +298,16 @@ const wire = () => {
     } catch (e) { out.className = 'small bad'; out.textContent = e.message; }
     b.disabled = false;
   });
+  $('[data-sheet-test]', root).onclick = async e => {
+    const b = e.currentTarget, out = b.nextElementSibling;
+    if (removed().includes('sheet.url')) { out.className = 'small care'; out.textContent = 'Paste a link first.'; return; }
+    b.disabled = true; out.className = 'small soft'; out.textContent = 'Reading…';
+    try {
+      const r = await post('/api/checklist/test', { url: el('sheet.url').value, tab: el('sheet.tab').value });
+      out.className = 'small good'; out.textContent = `Found ${plural(r.rows, 'disc')}, ${r.ripped} ticked${r.colours ? '' : '. This link has no cell colours, so 4K, Blu-ray and DVD cannot be told apart. Publish it as Microsoft Excel (.xlsx) for that'}.`;
+    } catch (x) { out.className = 'small bad'; out.textContent = x.message; }
+    b.disabled = false;
+  };
   $('[data-notify]', root).onclick = async e => {
     const b = e.currentTarget, out = b.nextElementSibling;
     if (dirty()) { out.className = 'small care'; out.textContent = 'Save your changes first.'; return; }

@@ -56,7 +56,8 @@ type Deps struct {
 	DiscFiles func(device string) ([]udf.File, error)
 	// FFmpeg is the ffmpeg binary for previews (tests use a fake).
 	FFmpeg string
-	// HTTPClient sends to TheDiscDB (tests point it at a fake).
+	// HTTPClient sends to TheDiscDB and reads the Google Sheet (tests point
+	// it at a fake).
 	HTTPClient *http.Client
 	// ReadDisc lists a disc's files and reads the contents of those want
 	// accepts, up to limit bytes (tests replace the reader).
@@ -123,6 +124,8 @@ type Manager struct {
 	previews map[*context.CancelFunc]bool
 	// joining are the films whose discs are being put together.
 	joining map[string]bool
+	// checklist is a person's own list of discs, as last read.
+	checklist checklistCache
 }
 
 // New builds a manager. Drives are opened lazily by Run.

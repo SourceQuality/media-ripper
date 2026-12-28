@@ -54,7 +54,9 @@ func New(kind Kind, cfg config.ArrApp, timeout time.Duration, log *slog.Logger) 
 	return &Client{Kind: kind, Cfg: cfg, HTTP: &http.Client{Timeout: timeout}, WriteTimeout: max(timeout, 5*time.Minute), Logger: log}
 }
 
-func (c *Client) do(ctx context.Context, method, path string, q url.Values, body any, out any) error {
+// send makes a request and returns the answer once it is a success. The
+// caller closes its body.
+func (c *Client) send(ctx context.Context, method, path string, q url.Values, body any) (*http.Response, error) {
 	u := strings.TrimRight(c.Cfg.URL, "/") + "/api/v3" + path
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -63,13 +65,13 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rdr = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, rdr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("X-Api-Key", c.Cfg.APIKey)
 	req.Header.Set("Accept", "application/json")
@@ -84,20 +86,30 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s: %w", c.Kind, err)
+		return nil, fmt.Errorf("%s: %w", c.Kind, err)
+	}
+	if resp.StatusCode < 300 {
+		return resp, nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, fmt.Errorf("%s: invalid api key", c.Kind)
+	}
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	msg := strings.TrimSpace(string(data))
+	if len(msg) > 300 {
+		msg = msg[:300]
+	}
+	return nil, fmt.Errorf("%s: %s %s: http %d: %s", c.Kind, method, path, resp.StatusCode, msg)
+}
+
+func (c *Client) do(ctx context.Context, method, path string, q url.Values, body any, out any) error {
+	resp, err := c.send(ctx, method, path, q, body)
+	if err != nil {
+		return err
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if resp.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("%s: invalid api key", c.Kind)
-	}
-	if resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(data))
-		if len(msg) > 300 {
-			msg = msg[:300]
-		}
-		return fmt.Errorf("%s: %s %s: http %d: %s", c.Kind, method, path, resp.StatusCode, msg)
-	}
 	if out != nil && len(data) > 0 {
 		return json.Unmarshal(data, out)
 	}

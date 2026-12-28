@@ -181,6 +181,46 @@ Radarr and Sonarr also work as a metadata source: with `metadata.provider:
 auto` their lookup endpoints are used after TMDB (or instead of it when no
 TMDB key is set), so a TMDB key is optional once an *arr app is configured.
 
+## Your own list of discs
+
+If you keep a list of the discs you own in a Google Sheet, the **Checklist**
+page shows what is ripped, what is not, and where the list and the library
+disagree. The sheet is only ever read. media-ripper has no Google sign-in; it
+downloads a copy from a link that Google itself serves as read-only, so nothing
+here can change the sheet. You tick it yourself.
+
+1. In the sheet, choose File, Share, Publish to web.
+2. Choose the tab with the list, and Microsoft Excel (.xlsx) as the format, and
+   press Publish.
+3. Paste the link under Settings, Google Sheet, and press **Read the list**.
+
+Anyone who has that link can read the tab, so it is kept like a password. Stop
+publishing in the same dialog to end it. Google updates the published copy by
+itself, a few minutes after a change. The address of a sheet shared as "Anyone
+with the link: Viewer" works too.
+
+The tab is found by its name (`sheet.tab`), and its columns are:
+
+| column | what |
+| --- | --- |
+| A | a tick box (ticked is ripped), or `X` (did not work) or `?` (some other problem) |
+| B | the title |
+| C | the year, or years for a show: `2008-13` |
+| D | the kind of disc by the cell's colour (green 4K, blue Blu-ray, grey DVD), and `C` for Criterion |
+| E | a note, if you like |
+
+Rows are matched by title and year with your Radarr and Sonarr libraries and
+with media-ripper's own history. Packaging notes in brackets, original titles
+and "Matrix, The" are understood. **To check** lists discs
+that were ripped here but are not ticked, ticked discs whose file is missing,
+discs that are in the library from elsewhere, and 4K discs with a smaller file.
+Where it cannot tell which film is meant, it asks, and remembers your answer in
+its own records. A show counts as there when every episode is, of the seasons
+its title names ("Seasons 1-3") or else of all of them. A Blu-ray that was
+ripped does not count for the 4K disc of the same film, nor one season for
+another. When Radarr or Sonarr
+cannot be reached, nothing is called missing.
+
 ## Identifying discs with useless labels
 
 Many discs are labelled `BD_ROM` or `LOGICAL_VOLUME_ID`. Blu-rays usually
@@ -291,12 +331,13 @@ media-ripper eject /dev/sr0
 title list, the lookup result, which titles were picked and why each other
 title was skipped.
 
-The web UI on port 8080 has four pages. **Now** starts with whatever needs a
+The web UI on port 8080 has five pages. **Now** starts with whatever needs a
 person (titles to check, a disc to label, an import that failed), then shows
 each drive and what just finished. **Discs** lists everything ripped, with
 search; a disc's own page has its titles, files and log, and every action:
 check titles, change the title, retry an import or a delivery, rip it again
-next time, or add it to TheDiscDB. **Sets** has films on several discs, box
+next time, or add it to TheDiscDB. **Checklist** compares your own list of
+discs with what is ripped (see below). **Sets** has films on several discs, box
 sets, and the episode each TV season goes on with. **Settings** edits every
 key in the config file: Save validates, writes the file and applies the change
 to the running daemon. Drives, workspace, the listen address and logging need
@@ -313,8 +354,9 @@ the episode the next disc of a season starts with, and `/api/series/reset`
 starts the season over.
 
 State lives in `workspace/state/`: `history.jsonl`, `discs.json` (ripped
-fingerprints), `series.json` (next episode per season) and `filmsets.json`
-(films waiting for more discs). All plain JSON;
+fingerprints), `series.json` (next episode per season), `filmsets.json`
+(films waiting for more discs) and `sheet-picks.json` (what you said rows of
+your checklist are). All plain JSON;
 delete an entry to make the daemon forget it.
 
 ## HTTPS
@@ -431,7 +473,8 @@ make build
 Layout: `cmd/media-ripper` (CLI), `internal/drive` (ioctls, label,
 fingerprint), `internal/makemkv` (robot-mode parser and runner),
 `internal/metadata` (label parsing, TMDB, *arr provider), `internal/arr`
-(Radarr/Sonarr client), `internal/ocr` (title-card recognition),
+(Radarr/Sonarr client), `internal/checklist` (reading and matching your own
+list), `internal/ocr` (title-card recognition),
 `internal/selector` (title choice), `internal/naming`,
 `internal/postprocess`, `internal/pipeline` (the per-drive state machine),
 `internal/store`, `internal/web`.
