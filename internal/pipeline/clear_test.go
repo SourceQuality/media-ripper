@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sourcequality/media-ripper/internal/arr"
 	"github.com/sourcequality/media-ripper/internal/store"
 )
 
@@ -81,21 +82,22 @@ func TestClearFailedImport(t *testing.T) {
 	e.waitFinalized(t, j.ID)
 	e.waitEject(t, 1)
 
-	// While its import runs again, or waits for another one, it is not to be
-	// cleared.
-	reviewMu.Lock()
-	retried := make(chan error)
-	go func() { _, err := e.m.RetryImport(ctx, j.ID); retried <- err }()
-	eventually(t, "the retry to begin", func() bool {
-		e.m.mu.Lock()
-		defer e.m.mu.Unlock()
-		return e.m.working[j.ID] == 1
-	})
+	// While its import runs again it is not to be cleared.
+	release, err := e.m.claim(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if n, kept, err := e.m.ClearRecords([]string{j.ID, "unknown"}); n != 0 || kept != 1 || err != nil {
 		t.Errorf("cleared %d, kept %d, %v during a retry", n, kept, err)
 	}
-	reviewMu.Unlock()
-	if err := <-retried; err != nil {
+	release()
+	// Nor the other way round.
+	clearing := e.m.claimRecords([]string{j.ID})
+	if _, err := e.m.RetryImport(ctx, j.ID); err != errCleared {
+		t.Errorf("retry of a record being cleared: %v", err)
+	}
+	e.m.releaseRecords(clearing)
+	if _, err := e.m.RetryImport(ctx, j.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.st.SetImportPending(j.ID, true); err != nil {
@@ -114,7 +116,7 @@ func TestClearFailedImport(t *testing.T) {
 		t.Fatalf("staged file gone: %v", err)
 	}
 	tried := map[string]int{}
-	e.m.retryFailedImports(ctx, tried, time.Now().Add(24*time.Hour))
+	e.m.retryFailedImports(ctx, arr.Radarr, tried, time.Now().Add(24*time.Hour))
 	if len(tried) != 0 {
 		t.Fatalf("a cleared import was retried: %v", tried)
 	}

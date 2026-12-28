@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/sourcequality/media-ripper/internal/config"
 	"github.com/sourcequality/media-ripper/internal/metadata"
+	"github.com/sourcequality/media-ripper/internal/notify"
 )
 
 // matrixWithPlaylists is movieInfo with each title's playlist, so it can
@@ -225,6 +228,37 @@ func TestLabelFirstInAutoMode(t *testing.T) {
 
 func matrixID() *metadata.Identity {
 	return &metadata.Identity{Kind: metadata.KindMovie, Title: "The Matrix", Year: 1999, TMDBID: 603, Runtime: 136 * time.Minute, Confidence: 1, Source: "test"}
+}
+
+// Labels can be sent as soon as the disc shows as waiting for them, also
+// while the notification about it is still going out.
+func TestLabelWhileNotifying(t *testing.T) {
+	e := manualEnv(t, movieInfo)
+	answer := make(chan error, 1)
+	hook := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var ev notify.Event
+		if json.NewDecoder(r.Body).Decode(&ev) == nil && ev.Type == "label" {
+			answer <- e.m.SubmitLabels(ev.JobID, LabelDecision{Action: "rip", Labels: []TitleLabel{{TitleID: 0, Kind: LabelMain, Rip: true}}})
+		}
+	}))
+	defer hook.Close()
+	e.m.deps.Notifier = &notify.Notifier{WebhookURL: hook.URL}
+	e.m.SetConfig(e.cfg)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go e.m.Run(ctx)
+	e.drv.insert("fp-matrix", "THE_MATRIX")
+	select {
+	case err := <-answer:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no notification about the labels")
+	}
+	if j := e.waitDone(t); j.Stage != StageDone || len(j.Outputs) != 1 {
+		t.Fatalf("stage=%s outputs=%+v err=%s", j.Stage, j.Outputs, j.Error)
+	}
 }
 
 // A decision stops a preview still reading the disc before ripping.

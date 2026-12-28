@@ -52,7 +52,14 @@ func (m *Manager) Busy() string {
 	asked := m.asked.Load() > 0
 	m.mu.Lock()
 	runners := append([]*runner(nil), m.runners...)
-	finishing, joining := len(m.finishing) > 0, len(m.joining) > 0
+	copying, importing, joining := false, len(m.claimed) > 0, len(m.joining) > 0
+	for _, j := range m.finishing {
+		if j.Snapshot().Stage == StageHandoff {
+			importing = true
+		} else {
+			copying = true
+		}
+	}
 	reading := len(m.folderReading) > 0 ||
 		len(m.fileReads)+len(m.previews) > 0 && time.Since(time.Unix(0, m.previewed.Load())) < previewPaused
 	for _, r := range m.folderWanted {
@@ -65,11 +72,11 @@ func (m *Manager) Busy() string {
 		}
 	}
 	switch {
-	case finishing || m.redelivering.Load():
+	case copying || m.redelivering.Load():
 		return "copying"
 	case joining:
 		return "joining discs"
-	case !reviewMu.TryLock():
+	case importing || !reviewMu.TryLock():
 		return "importing"
 	}
 	reviewMu.Unlock()
@@ -85,7 +92,8 @@ func (m *Manager) Busy() string {
 // doing is Busy for one drive.
 func (r *runner) doing() string {
 	if !r.idle() {
-		if job := r.current().Snapshot(); job.Stage == StageLabelling {
+		// Its job may just have gone on without the drive (importApart).
+		if job := r.current(); job != nil && job.Snapshot().Stage == StageLabelling {
 			return "labels needed"
 		}
 		return "rip in progress"

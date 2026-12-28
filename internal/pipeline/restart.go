@@ -108,9 +108,13 @@ func (m *Manager) savePaused(job *Job, snap Job) {
 
 // pausedJob is the job on a disc that was cut short and is to be carried on.
 func pausedJob(cfg *config.Config, fingerprint string) *Job {
-	job, ok := readPaused(workDir(cfg, &Job{Fingerprint: fingerprint}))
+	dir := workDir(cfg, &Job{Fingerprint: fingerprint})
+	job, ok := readPaused(dir)
 	if !ok || !cfg.Output.Resume || job.Fingerprint != fingerprint {
 		return nil
+	}
+	if st, _ := readResumeState(dir); st.Importing {
+		return nil // it needs no disc (finishEjected)
 	}
 	return job
 }
@@ -266,7 +270,7 @@ func (m *Manager) endPause(dir string, title *ReviewEdit) {
 	if !ok || !st.Interrupted && st.TitleChange == title {
 		return
 	}
-	st.Interrupted, st.TitleChange = false, title
+	st.Interrupted, st.Importing, st.TitleChange = false, false, title
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err == nil {
 		err = atomicWriteFile(filepath.Join(dir, resumeFile), data)
@@ -276,8 +280,26 @@ func (m *Manager) endPause(dir string, title *ReviewEdit) {
 	}
 }
 
+// keepImport keeps a job whose disc is out, so that a crash in the middle of
+// its import does not lose it: the import is carried on from there. The files
+// are where they are now, also when they were renamed or joined.
+func (m *Manager) keepImport(job *Job) {
+	s := job.Snapshot()
+	dir := workDir(job.rt.cfg, job)
+	st, ok := readResumeState(dir)
+	if !ok || st.JobID != s.ID || !s.Ejected || !job.rt.cfg.Output.Resume {
+		return
+	}
+	m.countDisc(job) // it is not ripped again
+	if err := markStopped(dir, s, true); err != nil {
+		m.log.Warn("save job for a restart", "job", job.ID, "err", err)
+	}
+}
+
 // markInterrupted flags the workspace's resume record and keeps the job.
-func markInterrupted(dir string, snap Job) error {
+func markInterrupted(dir string, snap Job) error { return markStopped(dir, snap, false) }
+
+func markStopped(dir string, snap Job, importing bool) error {
 	path := filepath.Join(dir, resumeFile)
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -287,13 +309,17 @@ func markInterrupted(dir string, snap Job) error {
 	if err := json.Unmarshal(data, &st); err != nil {
 		return err
 	}
+	if st.Importing && st.JobID != snap.ID {
+		return nil // the earlier job's import still goes on from here
+	}
 	if c := snap.cut; c != nil && !snap.Labelled {
 		// It had not got to the rip: what the earlier one did still counts.
 		keep := *c
 		keep.Manual, keep.titleChange = snap.Manual, snap.titleChange
 		snap = keep
 	}
-	st.Interrupted, st.Updated, st.TitleChange = true, time.Now(), snap.titleChange
+	st.Interrupted, st.Importing = true, st.Importing || importing
+	st.Updated, st.TitleChange = time.Now(), snap.titleChange
 	if st.JobID == "" { // else what is ripped so far may be another job's
 		st.JobID, st.Started = snap.ID, snap.StartedAt
 	}
@@ -362,18 +388,32 @@ func (m *Manager) finishEjected(ctx context.Context) {
 			waiting = append(waiting, pausedRip{*snap, dir, done})
 		}
 	}
-	// One after another, which can take hours.
+	// The copying is done one after another. The imports go on by themselves:
+	// one can take hours, and the next may be for the other app.
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	for _, p := range waiting {
-		if ctx.Err() == nil {
-			m.finishOffline(ctx, p.snap, p.dir)
+		if ctx.Err() != nil {
+			p.done()
+			continue
 		}
-		p.done()
+		copied := make(chan struct{})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer p.done()
+			done := sync.OnceFunc(func() { close(copied) })
+			defer done()
+			m.finishOffline(ctx, p.snap, p.dir, done)
+		}()
+		<-copied
 	}
 }
 
 // finishOffline delivers the titles a paused job had ripped but not yet
 // delivered, imports them and records the job, as if it had never stopped.
-func (m *Manager) finishOffline(ctx context.Context, snap Job, dir string) {
+// copied is called when only the import is left.
+func (m *Manager) finishOffline(ctx context.Context, snap Job, dir string, copied func()) {
 	job := new(Job)
 	*job = snap
 	job.mu, job.rt = &sync.Mutex{}, m.rt.Load()
@@ -385,21 +425,25 @@ func (m *Manager) finishOffline(ctx context.Context, snap Job, dir string) {
 	if _, _, ok := rs.restarted(); !ok {
 		return // not ours to carry on
 	}
-	if m.needsOCR(job) {
+	if !rs.state.Importing && m.needsOCR(job) {
 		job.logf("title card OCR needs the disc, reinsert it")
 		return
 	}
 	m.setFinishing(job, true)
 	m.remember(job)
-	m.completeOffline(ctx, job, rs, snap, "carrying on after a restart; the disc was already ejected")
+	m.completeOffline(ctx, job, rs, snap, "carrying on after a restart; the disc was already ejected", copied)
 }
 
 // completeOffline delivers what a job ripped but did not deliver, imports
-// it and records the job. The caller has marked the job as finishing.
-func (m *Manager) completeOffline(ctx context.Context, job *Job, rs *resume, snap Job, why string) {
+// it and records the job. The caller has marked the job as finishing. copied
+// is called when only the import is left.
+func (m *Manager) completeOffline(ctx context.Context, job *Job, rs *resume, snap Job, why string, copied func()) {
 	defer m.setFinishing(job, false)
-	if err := rs.begin(job.ID, job.StartedAt); err != nil {
-		m.log.Warn("resume state", "job", job.ID, "err", err)
+	importing := rs.state.Importing && len(snap.Outputs) > 0
+	if !importing { // else it stays as it was saved, for another crash
+		if err := rs.begin(job.ID, job.StartedAt); err != nil {
+			m.log.Warn("resume state", "job", job.ID, "err", err)
+		}
 	}
 	m.log.Info("finishing a job without its disc", "job", job.ID, "title", displayTitle(job), "why", why)
 	job.logf("%s", why)
@@ -410,6 +454,14 @@ func (m *Manager) completeOffline(ctx context.Context, job *Job, rs *resume, sna
 		m.finish(ctx, ejectedDrive{path: job.Drive}, job)
 	}()
 
+	if importing {
+		// The app may have taken some of the files already; the import sorts
+		// that out.
+		job.set(func(j *Job) { j.Outputs, j.titleFixed, j.counted = snap.Outputs, true, true })
+		copied()
+		m.settle(ctx, job)
+		return
+	}
 	disc := &makemkv.Disc{Type: snap.DiscType}
 	var missing []string
 	for _, pick := range snap.Selection.Picks {
@@ -454,6 +506,7 @@ func (m *Manager) completeOffline(ctx context.Context, job *Job, rs *resume, sna
 		job.setStage(StageDone, "done")
 		return
 	}
+	copied()
 	m.settle(ctx, job)
 }
 
@@ -472,6 +525,29 @@ func (m *Manager) setFinishing(job *Job, on bool) {
 		out = append(out, job)
 	}
 	m.finishing = out
+}
+
+// finishingJob reports whether a job goes on without its drive.
+func (m *Manager) finishingJob(job *Job) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Contains(m.finishing, job)
+}
+
+// beingImported reports whether a file is one that Radarr or Sonarr may be
+// copying, for a job that goes on without its drive.
+func (m *Manager) beingImported(path string) bool {
+	m.mu.Lock()
+	working := slices.Clone(m.finishing)
+	m.mu.Unlock()
+	for _, j := range working {
+		for _, o := range j.Snapshot().Outputs {
+			if o.Path == path {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // finishingDisc reports whether a disc's paused job is being finished.

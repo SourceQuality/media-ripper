@@ -1,7 +1,7 @@
 // The shelf: every disc that went through, with search. Discs of one film or
 // one season stand together.
-import { $, $$, esc, post, toast, dialog, ask, during, heading, outcome, plural, needsYou, failure, clearable, fmtBytes, fmtWhen, terminal, isTV, waitingPart, shareOf, filmName, picksOf } from './lib.js';
-import { link, stageText } from './now.js';
+import { $, $$, esc, post, toast, dialog, ask, during, heading, outcome, plural, needsYou, failure, importFailed, clearable, fmtBytes, fmtWhen, terminal, isTV, waitingPart, shareOf, filmName, picksOf } from './lib.js';
+import { link, stageText, checkButton } from './now.js';
 
 const FILTERS = [['all', 'All', () => true], ['needs', 'Needs attention', needsYou], ['done', 'Ripped', j => j.stage === 'done'], ['failed', 'Failed', j => !!failure(j)], ['other', 'Skipped', j => j.stage === 'skipped' || j.stage === 'cancelled']];
 export const view = { text: '', filter: 'all', shown: 60 };
@@ -101,7 +101,7 @@ export const render = s => {
     rows.push(g);
   }
   // What can be done to all the failed discs listed.
-  const bulk = failed && rows.some(g => g.some(clearable)) ? ['<button data-do="clear-failed">Clear failed</button>'] : [];
+  const bulk = failed ? [rows.some(g => g.some(importFailed)) && checkButton, rows.some(g => g.some(clearable)) && '<button data-do="clear-failed">Clear failed</button>'].filter(Boolean) : [];
   const st = s.stats, ripped = st ? (st.discs.done || 0) + (st.discs.review || 0) : 0;
   return `<div class="stack" data-key="discs">
     <div class="pagehead"><h1>Shelf</h1>${tabs('all')}</div>

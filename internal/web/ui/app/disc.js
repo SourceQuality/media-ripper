@@ -1,6 +1,6 @@
 // One disc: what it is, what came of it, and everything a person can do
 // about it, from checking its titles to adding it to TheDiscDB.
-import { $, $$, esc, get, post, api, jobURL, heading, outcome, verification, terminal, isMovie, isTV, picksOf, outputsOf, pickCode, pickName, importFailed, canRetitle, waitingPart, shareOf, filmName, listWords, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, pad, toast, ask, during } from './lib.js';
+import { $, $$, esc, get, post, api, jobURL, heading, outcome, verification, terminal, isMovie, isTV, picksOf, outputsOf, pickCode, pickName, importFailed, importing, fileState, canRetitle, waitingPart, shareOf, filmName, listWords, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, pad, toast, ask, during } from './lib.js';
 import { identityHTML, readIdentity, wireIdentity, runtimeOf, fits, nameOfIdentity } from './identity.js';
 import { stageText, nameOf, readyAt } from './now.js';
 import { clearButton } from './discs.js';
@@ -96,7 +96,8 @@ const wireReview = (form, j, refresh) => {
     during(go, 'Importing…', async () => {
       const r = await post(`/api/reviews/${encodeURIComponent(j.id)}/approve`, { ...id, episodes });
       const warn = r.warnings || [];
-      toast(warn.length ? 'Imported with warnings: ' + warn.join('; ') : waitingPart(r) ? `Saved as disc ${r.part.number} of ${r.part.total}. Insert the next disc.` : 'Imported', warn.length > 0);
+      if (r.running) toast(terminal(r.stage) ? importing(r) : stageText(r));
+      else toast(warn.length ? 'Imported with warnings: ' + warn.join('; ') : waitingPart(r) ? `Saved as disc ${r.part.number} of ${r.part.total}. Insert the next disc.` : 'Imported', warn.length > 0);
       refresh();
     });
   };
@@ -249,7 +250,7 @@ const titleRows = j => {
     const p = picks[t.id], o = outs[t.id], skip = skips[t.id];
     const state = !p ? `<span class="soft">Not ripped${skip ? ': ' + esc(skip.reason) : ''}</span>`
       : `<strong>${esc(pickCode(p, isMovie(j)))}${p.episode || p.extra ? ' ' + esc(pickName(p, j)) : ''}</strong><br><span class="small soft">${esc(cap(p.reason))}</span>`;
-    const file = !o ? '' : `<code>${esc(o.path)}</code><br><span class="small ${/^not /.test(o.import || '') ? 'care' : 'good'}">${esc(cap(o.import || 'copied'))}</span>${o.ripped_as ? `<span class="small soft">, ripped as ${esc(o.ripped_as)}</span>` : ''}`;
+    const file = !o ? '' : `<code>${esc(o.path)}</code><br><span class="small ${/^Not /.test(fileState(j, o)) ? 'care' : 'good'}">${esc(fileState(j, o))}</span>${o.ripped_as ? `<span class="small soft">, ripped as ${esc(o.ripped_as)}</span>` : ''}`;
     return `<tr data-key="${t.id}"><td>${state}</td><td class="num">${esc(fmtDur(t.duration))}</td><td class="num">${esc(t.size || fmtBytes(t.size_bytes))}</td>
       <td class="small soft">Title ${t.id}, <code>${esc(t.source || '')}</code><br>${plural(t.chapters || 0, 'chapter')}${t.audio != null ? `, ${t.audio} audio, ${plural(t.subtitles || 0, 'subtitle')}` : ''}${t.video ? ', ' + esc(t.video) : ''}</td><td>${file}</td></tr>`;
   }).join('');

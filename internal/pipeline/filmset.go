@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -201,21 +202,29 @@ func maybeHalf(s Job, cfg *config.Config) bool {
 	return numberedDisc(s) || float64(main[0].Title.Duration) < 0.8*float64(id.Runtime)
 }
 
-// hasWholeFilm reports whether another disc already gave the whole film.
+// hasWholeFilm reports whether another disc already gave the whole film. It
+// may still be on its way into Radarr.
 func (m *Manager) hasWholeFilm(id *metadata.Identity) bool {
+	whole := func(j Job) bool {
+		if j.Part != nil || j.Identity == nil || j.Identity.Kind != metadata.KindMovie || filmSetID(j.Identity) != filmSetID(id) {
+			return false
+		}
+		return slices.ContainsFunc(mainOutputs(j.Outputs), func(o Output) bool { return float64(o.Duration) > 0.8*float64(id.Runtime) })
+	}
+	m.mu.Lock()
+	working := slices.Clone(m.finishing)
+	m.mu.Unlock()
+	if slices.ContainsFunc(working, func(j *Job) bool { return whole(j.Snapshot()) }) {
+		return true
+	}
 	hist, err := m.deps.Store.History(0)
 	if err != nil {
 		return false
 	}
 	for _, raw := range hist {
 		var j Job
-		if json.Unmarshal(raw, &j) != nil || j.Stage != StageDone || j.Part != nil || j.Identity == nil || j.Identity.Kind != metadata.KindMovie || filmSetID(j.Identity) != filmSetID(id) {
-			continue
-		}
-		for _, o := range mainOutputs(j.Outputs) {
-			if float64(o.Duration) > 0.8*float64(id.Runtime) {
-				return true
-			}
+		if json.Unmarshal(raw, &j) == nil && j.Stage == StageDone && whole(j) {
+			return true
 		}
 	}
 	return false
@@ -303,6 +312,7 @@ func (m *Manager) importOrHold(ctx context.Context, job *Job) {
 		m.holdForReview(job, "titles not verified (arr.import_policy "+job.rt.cfg.Arr.ImportPolicy+")")
 		return
 	}
+	m.keepImport(job)
 	m.arrHandoff(ctx, job)
 	job.setStage(StageDone, "done")
 }

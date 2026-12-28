@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,7 +41,8 @@ import (
 //     when the wrong entry is one media-ripper made for this disc. Imported
 //     TV episodes stay with Sonarr unless the kind switches.
 
-// titleMu runs one correction at a time.
+// titleMu lets one correction at a time decide on titles, which can depend
+// on the last one's. It is not held while Radarr or Sonarr imports.
 var titleMu sync.Mutex
 
 var errTVImported = errors.New("episodes are already imported, change them in Sonarr")
@@ -93,16 +95,17 @@ func (m *Manager) CorrectTitle(ctx context.Context, id string, e ReviewEdit) (Jo
 	}
 	defer done()
 	titleMu.Lock()
-	defer titleMu.Unlock()
+	planned := sync.OnceFunc(titleMu.Unlock)
+	defer planned()
+	if job := m.liveJob(id); job != nil && !job.Snapshot().Stage.Terminal() {
+		return m.correctRunning(job, e)
+	}
 	if raw, ok := m.deps.Store.Review(id); ok {
 		var snap Job
 		if err := json.Unmarshal(raw, &snap); err != nil {
 			return Job{}, "", err
 		}
-		return m.correctReview(ctx, snap, e)
-	}
-	if job := m.recentJob(id); job != nil && !job.Snapshot().Stage.Terminal() {
-		return m.correctRunning(job, e)
+		return m.correctReview(ctx, snap, e, planned)
 	}
 	s, ok := m.Record(id)
 	if !ok {
@@ -114,7 +117,7 @@ func (m *Manager) CorrectTitle(ctx context.Context, id string, e ReviewEdit) (Jo
 	if s.Stage == StageReview {
 		return Job{}, "", errors.New("disc needs review, change the title there")
 	}
-	return m.correctDone(ctx, s, e)
+	return m.correctDone(ctx, s, e, planned)
 }
 
 // correctRunning keeps a correction on a running job, applied once its
@@ -173,7 +176,7 @@ func (m *Manager) correctRunning(job *Job, e ReviewEdit) (Job, string, error) {
 }
 
 // correctReview approves a held disc with a correction.
-func (m *Manager) correctReview(ctx context.Context, snap Job, e ReviewEdit) (Job, string, error) {
+func (m *Manager) correctReview(ctx context.Context, snap Job, e ReviewEdit, planned func()) (Job, string, error) {
 	if err := m.titleProblem(snap); err != nil {
 		return Job{}, "", err
 	}
@@ -190,14 +193,14 @@ func (m *Manager) correctReview(ctx context.Context, snap Job, e ReviewEdit) (Jo
 			m.forgetStills(snap.ID)
 			return snap, fmt.Sprintf("Saved as %s. Not imported, missing: %s. Reinsert the disc to rip them", editLabel(e), strings.Join(missing, ", ")), nil
 		}
-		j, err := m.approveReview(ctx, snap.ID, func(job *Job) error { setPlan(job, plan, e); return nil })
+		j, err := m.approveReview(ctx, snap.ID, func(job *Job) error { setPlan(job, plan, e); return nil }, planned)
 		if err != nil {
 			return Job{}, "", err
 		}
 		return j, importedMessage(j, e), nil
 	}
 	edit := m.fillEpisodes(snap, e)
-	j, err := m.ApproveReview(ctx, snap.ID, &edit)
+	j, err := m.approveReview(ctx, snap.ID, func(job *Job) error { return applyEdit(job, &edit) }, planned)
 	if err != nil {
 		return Job{}, "", err
 	}
@@ -205,7 +208,15 @@ func (m *Manager) correctReview(ctx context.Context, snap Job, e ReviewEdit) (Jo
 }
 
 // correctDone corrects a finished disc.
-func (m *Manager) correctDone(ctx context.Context, s Job, e ReviewEdit) (Job, string, error) {
+func (m *Manager) correctDone(ctx context.Context, s Job, e ReviewEdit, planned func()) (Job, string, error) {
+	release, err := m.claim(s.ID)
+	if err != nil {
+		return Job{}, "", err
+	}
+	defer release()
+	if now, ok := m.Record(s.ID); ok {
+		s = now // it may have been imported a moment ago
+	}
 	plan, err := m.planSwitch(s, e)
 	if err != nil {
 		return Job{}, "", err
@@ -229,10 +240,10 @@ func (m *Manager) correctDone(ctx context.Context, s Job, e ReviewEdit) (Job, st
 			}
 			return s, msg, nil
 		}
-		return m.reimportStaged(ctx, s, e, plan)
+		return m.reimportStaged(ctx, s, e, plan, planned)
 	}
 	if !imported {
-		return m.reimportStaged(ctx, s, e, nil)
+		return m.reimportStaged(ctx, s, e, nil, planned)
 	}
 	if s.Identity == nil || s.Identity.Kind != metadata.KindMovie {
 		return Job{}, "", errTVImported
@@ -240,7 +251,7 @@ func (m *Manager) correctDone(ctx context.Context, s Job, e ReviewEdit) (Job, st
 	if len(mainOutputs(s.Outputs)) > 1 {
 		return Job{}, "", errors.New("imported as multiple files, change it in Radarr")
 	}
-	return m.moveImportedMovie(ctx, s, e)
+	return m.moveImportedMovie(ctx, s, e, planned)
 }
 
 func importedMessage(j Job, e ReviewEdit) string {
@@ -667,7 +678,7 @@ func setNextEpisode(job *Job) {
 // reimportStaged corrects a finished disc whose files Radarr/Sonarr did not
 // take (or that went to no app): they are renamed in staging and imported
 // under the right title.
-func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan *titlePlan) (Job, string, error) {
+func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan *titlePlan, planned func()) (Job, string, error) {
 	rt := m.rt.Load()
 	job := new(Job)
 	*job = s
@@ -684,22 +695,42 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 	if err := m.partConflict(job.Snapshot()); err != nil {
 		return Job{}, "", err
 	}
-	if err := m.restage(job, false); err != nil {
+	reviewMu.Lock()
+	err := m.restage(job, false)
+	reviewMu.Unlock()
+	if err != nil {
 		return Job{}, "", err
 	}
 	job.logf("title changed to %s manually", editLabel(e))
-	m.settle(ctx, job)
+	job.set(func(j *Job) { j.Renumbered = j.Renumbered || renumbered(s, *j) })
 	out := job.Snapshot()
 	if out.Fingerprint != "" {
 		m.endPause(workDir(m.Config(), &out), nil)
-	}
-	if err := m.deps.Store.SetDiscMatch(out.Fingerprint, matchOf(out)); err != nil {
-		m.log.Warn("remember match", "err", err)
 	}
 	if out.Selection != nil && out.Identity.Kind == metadata.KindTV && out.Selection.NextEpisode > 0 {
 		if out.Selection.NextEpisode > m.deps.Store.NextEpisode(seriesKey(out.Identity), out.Identity.Season) {
 			_ = m.deps.Store.SetNextEpisode(seriesKey(out.Identity), out.Identity.Season, out.Selection.NextEpisode, out.Identity.Disc)
 		}
+	}
+	// Recorded before the import too: after a crash in the middle it is
+	// resumed with the new title and file names.
+	if rt.arrFor(out.Identity) != nil && !out.Part.open() {
+		for i := range out.Outputs {
+			if out.Outputs[i].Extra == "" {
+				out.Outputs[i].Import = "not imported: interrupted"
+			}
+		}
+	}
+	if err := m.deps.Store.AppendHistory(historyRecord(out)); err != nil {
+		m.log.Warn("write history", "err", err)
+	}
+	planned()
+	defer m.importing(job)()
+	m.settle(ctx, job)
+	job.set(func(j *Job) { j.Elapsed = s.Elapsed })
+	out = job.Snapshot()
+	if err := m.deps.Store.SetDiscMatch(out.Fingerprint, matchOf(out)); err != nil {
+		m.log.Warn("remember match", "err", err)
 	}
 	if err := m.deps.Store.AppendHistory(historyRecord(out)); err != nil {
 		m.log.Warn("write history", "err", err)
@@ -718,7 +749,7 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 // disc's extras. That entry is removed (its file stays), then Radarr moves
 // the file into the right movie; if Radarr does not take it, the old entry
 // is added back, which finds the file where it was.
-func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit) (Job, string, error) {
+func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit, planned func()) (Job, string, error) {
 	rt := m.rt.Load()
 	client := rt.radarr
 	if client == nil {
@@ -796,28 +827,63 @@ func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit) (J
 		return Job{}, "", err
 	}
 	job.logf("removed %s from Radarr (file kept) to move it to %s", old.Title, target.Title)
-	_, err = client.ImportInto(ctx, old.Path, target.ID, out.Size, arr.ImportOptions{Wait: rt.cfg.Arr.ImportTimeout.D(), Quality: importQuality(arr.Radarr, s)})
+	// From here on Radarr can end up with neither movie, which the record has
+	// to tell whatever happens: nobody may be waiting for the answer.
+	before := slices.DeleteFunc(slices.Clone(s.Warnings), func(w string) bool { return strings.HasPrefix(w, "radarr: moving to ") })
+	record := func(why string) {
+		job.set(func(j *Job) {
+			j.Stage, j.Message, j.Warnings = s.Stage, s.Message, slices.Clone(before)
+			if why != "" {
+				j.Warnings = append(j.Warnings, "radarr: "+why)
+			}
+		})
+		now := job.Snapshot()
+		if err := m.deps.Store.AppendHistory(historyRecord(now)); err != nil {
+			m.log.Warn("write history", "err", err)
+		}
+		m.refreshRecent(now)
+	}
+	failed := func(format string, args ...any) (Job, string, error) {
+		why := "moving to " + target.Title + " " + fmt.Sprintf(format, args...)
+		job.logf("radarr: %s", why)
+		record(why)
+		rt.notifier.Send(context.WithoutCancel(ctx), m.doneEvent(job))
+		return Job{}, "", errors.New(why)
+	}
+	record(fmt.Sprintf("moving to %s was interrupted. File is in %s", target.Title, old.Path))
+	planned()
+	defer m.importing(job)()
+	_, err = client.ImportInto(ctx, old.Path, target.ID, out.Size, arr.ImportOptions{Wait: importWait(rt, []Output{out}), Quality: importQuality(arr.Radarr, s)})
+	// Radarr may still do it, and would take the file twice if the old movie
+	// was added back now.
+	if ctx.Err() != nil {
+		return failed("was interrupted. File is in %s, check Radarr", old.Path)
+	}
+	if errors.Is(err, arr.ErrStillRunning) {
+		return failed("is not finished: %v. Check Radarr", err)
+	}
 	if err == nil {
 		var held map[string]bool
-		held, err = confirmHeld(ctx, client, target.ID, []Output{out})
+		held, err = confirmHeld(ctx, client, target.ID, s, []Output{out})
 		if err == nil && !held[out.Path] {
 			err = errors.New("rejected by Radarr, see its log")
 		}
 	}
 	if err != nil {
-		why := fmt.Sprintf("moving to %s in Radarr failed: %v", target.Title, err)
-		if rerr := m.restoreMovie(ctx, client, old); rerr != nil {
-			job.logf("%s; restoring %s failed: %v", why, old.Title, rerr)
-			return Job{}, "", fmt.Errorf("%s. Restoring %s failed (%v). File is in %s, add it in Radarr", why, old.Title, rerr, old.Path)
+		back, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		if rerr := m.restoreMovie(back, client, old); rerr != nil {
+			return failed("failed: %v. Restoring %s failed (%v). File is in %s, add it in Radarr", err, old.Title, rerr, old.Path)
 		}
-		job.logf("%s; %s restored", why, old.Title)
-		return Job{}, "", fmt.Errorf("%s. %s was restored", why, old.Title)
+		return failed("failed: %v. %s was restored", err, old.Title)
 	}
 	if fresh, ok, err := client.InLibrary(ctx, target); err == nil && ok {
 		target = fresh
 	}
+	job.set(func(j *Job) { j.Warnings = slices.Clone(before) })
 	m.moveExtras(job, client, old, target)
 	job.set(func(j *Job) {
+		j.Stage, j.Message = s.Stage, s.Message
 		j.Identity = newID
 		j.Catalog, j.CatalogMatched, j.CatalogCompared = "", 0, 0
 	})
@@ -831,7 +897,7 @@ func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit) (J
 	}
 	m.refreshRecent(done)
 	msg := fmt.Sprintf("Moved to %s in Radarr", editLabel(e))
-	if len(done.Warnings) > len(s.Warnings) {
+	if len(done.Warnings) > len(before) {
 		msg += "; " + done.Warnings[len(done.Warnings)-1]
 	}
 	return done, msg, nil
@@ -846,7 +912,7 @@ func (m *Manager) refreshRecent(s Job) {
 	}
 	j.set(func(x *Job) {
 		x.Stage, x.Identity, x.Selection, x.Outputs, x.Warnings, x.Part = s.Stage, s.Identity, s.Selection, s.Outputs, s.Warnings, s.Part
-		x.Catalog, x.CatalogMatched, x.CatalogCompared, x.PendingTitle = s.Catalog, s.CatalogMatched, s.CatalogCompared, ""
+		x.Catalog, x.CatalogMatched, x.CatalogCompared, x.PendingTitle, x.Renumbered = s.Catalog, s.CatalogMatched, s.CatalogCompared, "", s.Renumbered
 	})
 }
 

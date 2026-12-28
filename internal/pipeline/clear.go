@@ -153,7 +153,7 @@ func (m *Manager) claimRecords(ids []string) map[string]bool {
 	}
 	claimed := map[string]bool{}
 	for _, id := range ids {
-		if !busy[id] && !m.folderReading[id] && m.working[id] == 0 && !m.clearing[id] {
+		if !busy[id] && !m.claimed[id] && !m.folderReading[id] && m.working[id] == 0 && !m.clearing[id] {
 			claimed[id] = true
 		}
 	}

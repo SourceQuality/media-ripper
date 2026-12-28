@@ -143,9 +143,7 @@ var labelTick = 2 * time.Second
 func (m *Manager) waitForLabels(ctx context.Context, d drive.Drive, job *Job, disc *makemkv.Disc, sel *selector.Selection) (LabelDecision, bool) {
 	labels := m.guessLabels(job, disc, sel) // reads the job: not under its lock
 	job.set(func(j *Job) { j.Labels = labels })
-	job.setStage(StageLabelling, "waiting for labels")
-	_ = d.Lock(false) // the tray opens if you change your mind
-	job.rt.notifier.Send(ctx, m.event(job, "label"))
+	// Ready for the decision before anyone can see that it is wanted.
 	ch := make(chan LabelDecision, 1)
 	m.mu.Lock()
 	if m.labelWait == nil {
@@ -158,6 +156,9 @@ func (m *Manager) waitForLabels(ctx context.Context, d drive.Drive, job *Job, di
 		delete(m.labelWait, job.ID)
 		m.mu.Unlock()
 	}()
+	job.setStage(StageLabelling, "waiting for labels")
+	_ = d.Lock(false) // the tray opens if you change your mind
+	job.rt.notifier.Send(ctx, m.event(job, "label"))
 	thumbs, stopThumbs := context.WithCancel(ctx)
 	go m.makeThumbnails(thumbs, job)
 	// Whatever is decided, the disc is free of previews afterwards.

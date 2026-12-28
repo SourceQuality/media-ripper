@@ -30,6 +30,10 @@ type resumeState struct {
 	// TitleChange is a correction to that attempt's title that was still to
 	// be applied when it ended.
 	TitleChange *ReviewEdit `json:"title_change,omitempty"`
+	// Importing: every title was delivered and the import had begun, so it
+	// goes on from the saved job, whose files may have been renamed or joined
+	// since they were delivered.
+	Importing bool `json:"importing,omitempty"`
 }
 
 type resumedTitle struct {
@@ -135,7 +139,7 @@ func (r *resume) restarted() (string, time.Time, bool) {
 func (r *resume) begin(jobID string, started time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.state.JobID, r.state.Started, r.state.Interrupted = jobID, started, false
+	r.state.JobID, r.state.Started, r.state.Interrupted, r.state.Importing = jobID, started, false, false
 	return r.saveLocked()
 }
 

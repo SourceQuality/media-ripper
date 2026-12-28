@@ -76,7 +76,7 @@ func (m *Manager) RetryDelivery(id string) (Job, error) {
 	m.running.Add(1)
 	go func() {
 		defer m.running.Done()
-		m.completeOffline(ctx, job, rs, snap, "delivering again from the kept rip; the disc is not needed")
+		m.completeOffline(ctx, job, rs, snap, "delivering again from the kept rip; the disc is not needed", func() {})
 	}()
 	return job.Snapshot(), nil
 }
@@ -161,7 +161,7 @@ func (m *Manager) retryFailedDeliveries(ctx context.Context) {
 			continue
 		}
 		m.log.Info("library storage is usable; delivering a kept rip again", "job", snap.ID, "title", displayTitleSnap(snap))
-		m.completeOffline(ctx, job, rs, snap, "the library is reachable again; delivering the kept rip")
+		m.completeOffline(ctx, job, rs, snap, "the library is reachable again; delivering the kept rip", func() {})
 	}
 }
 
