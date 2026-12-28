@@ -1,153 +1,154 @@
 // Every setting, in plain groups, with search. The form stays in memory
 // while other pages are open, so unsaved changes are not lost.
-import { $, $$, esc, api, get, post, toast, ask, during, plural } from './lib.js';
+import { $, $$, esc, api, get, post, toast, ask, during, plural, cap } from './lib.js';
 
 const S = (key, label, type, more = {}) => ({ key, label, type, ...more });
 const app = (kind, name) => [
-  S(`arr.${kind}.enabled`, `Use ${name}`, 'bool', { basic: 1 }),
-  S(`arr.${kind}.url`, 'Address', 'text', { basic: 1, hint: `Such as http://192.168.1.10:${kind === 'radarr' ? 7878 : 8989}` }),
+  S(`arr.${kind}.enabled`, 'Enable', 'bool', { basic: 1 }),
+  S(`arr.${kind}.url`, 'Address', 'text', { basic: 1, hint: `e.g. http://192.168.1.10:${kind === 'radarr' ? 7878 : 8989}` }),
   S(`arr.${kind}.api_key`, 'API key', 'secret', { basic: 1, hint: `In ${name}: Settings, General` }),
-  S(`arr.${kind}.test`, 'Connection', 'app-test', { basic: 1, app: kind, hint: 'Also fills in the choices for the root folder and quality profile' }),
-  S(`arr.${kind}.root_folder`, 'Root folder', 'text', { basic: 1, list: 1, hint: `The library folder, as ${name} sees it` }),
-  S(`arr.${kind}.quality_profile`, 'Quality profile', 'text', { list: 1, hint: 'Leave empty for the first one' }),
-  S(`arr.${kind}.add_missing`, kind === 'radarr' ? 'Add movies it does not have' : 'Add shows it does not have', 'bool'),
-  S(`arr.${kind}.monitored`, 'Add them as monitored', 'bool', { hint: `${name} then looks for other releases of them too` }),
-  S(`arr.${kind}.import_mode`, 'Staged files after the import', 'select', { options: [['move', 'Remove them'], ['copy', 'Keep them']] }),
-  S(`arr.${kind}.path_map`, 'Path map', 'map', { wide: 1, hint: `One per line: path here = the same path as ${name} sees it` }),
+  S(`arr.${kind}.test`, 'Connection', 'app-test', { basic: 1, app: kind, hint: 'Also loads root folders and quality profiles' }),
+  S(`arr.${kind}.root_folder`, 'Root folder', 'text', { basic: 1, list: 1, hint: `Library path in ${name}` }),
+  S(`arr.${kind}.quality_profile`, 'Quality profile', 'text', { list: 1, hint: 'Default: first profile' }),
+  S(`arr.${kind}.add_missing`, kind === 'radarr' ? 'Add missing movies' : 'Add missing shows', 'bool'),
+  S(`arr.${kind}.monitored`, 'Add as monitored', 'bool', { hint: `${name} will also search for releases` }),
+  S(`arr.${kind}.import_mode`, 'Staging files after import', 'select', { options: [['move', 'Delete'], ['copy', 'Keep']] }),
+  S(`arr.${kind}.path_map`, 'Path mapping', 'map', { wide: 1, hint: `One per line: local path = ${name} path` }),
 ];
 
 // Types: text, secret, number, float, bool, duration, mode, select, lines
 // (a list, one per line) and map (key = value lines); the rest are controls.
 const SECTIONS = [
-  { title: 'Discs and drives', groups: [
+  { title: 'Setup check', check: true, groups: [] },
+  { title: 'Drives', groups: [
     { fields: [
-      S('mode', 'When a disc goes in', 'select', { basic: 1, options: [['auto', 'Rip it'], ['manual', 'Wait for me to label its titles']], hint: 'You can also choose this for one disc, on the front page' }),
-      S('drives', 'Drives', 'lines', { basic: 1, hint: 'One per line, such as /dev/sr0. Empty means every drive' }),
-      S('poll_interval', 'Look for a disc every', 'duration', { hint: 'Such as 3s' }),
+      S('mode', 'Default mode', 'select', { basic: 1, options: [['auto', 'Rip automatically'], ['manual', 'Label first']], hint: 'Can be changed per disc on the Drives page' }),
+      S('drives', 'Drives', 'lines', { basic: 1, hint: 'One per line, e.g. /dev/sr0. Blank: all drives' }),
+      S('drive_names', 'Drive names', 'map', { basic: 1, hint: 'One per line, e.g. /dev/sr0 = Top drive' }),
+      S('poll_interval', 'Disc check interval', 'duration', { hint: 'e.g. 3s' }),
     ] },
-    { title: 'The tray', fields: [
-      S('eject.on_success', 'Open it when a disc is done', 'bool'),
-      S('eject.after_rip', 'Open it as soon as the disc is read', 'bool', { hint: 'Copying and importing go on without the disc' }),
-      S('eject.on_failure', 'Open it when a disc fails', 'bool'),
-      S('eject.close_tray_on_start', 'Close it when Media Ripper starts', 'bool'),
-      S('eject.rerip_same_disc', 'Rip discs again that were ripped before', 'bool'),
+    { title: 'Tray', fields: [
+      S('eject.on_success', 'Eject when finished', 'bool'),
+      S('eject.after_rip', 'Eject after ripping', 'bool', { hint: 'Before copying and importing' }),
+      S('eject.on_failure', 'Eject on failure', 'bool'),
+      S('eject.close_tray_on_start', 'Close tray on startup', 'bool'),
+      S('eject.rerip_same_disc', 'Re-rip known discs', 'bool'),
     ] },
   ] },
   { title: 'Library', groups: [
     { fields: [
       S('output.path', 'Library folder', 'text', { basic: 1, wide: 1 }),
-      S('output.split_films', 'Movies on several discs', 'select', { basic: 1, options: [['join', 'Join the discs into one file'], ['parts', 'Keep one file per disc']], hint: 'Plex and Jellyfin play separate files as one movie. With Radarr the discs are always joined, because it keeps one file per movie' }),
-      S('output.backup', 'Full copy of each disc', 'select', { basic: 1, options: [['off', 'Do not keep one'], ['also', 'Keep one next to the ripped titles'], ['only', 'Keep only the copy']], hint: '30 to 90 GB for a Blu-ray' }),
-      S('output.backup_path', 'Folder for full copies', 'text', { wide: 1, hint: 'Leave empty for _backups in the library folder' }),
-      S('output.overwrite', 'Replace files that are already there', 'bool', { hint: 'Otherwise the new file gets a number' }),
+      S('output.split_films', 'Multi-disc movies', 'select', { basic: 1, options: [['join', 'Join into one file'], ['parts', 'Keep one file per disc']], hint: 'Always joined when Radarr is enabled' }),
+      S('output.backup', 'Disc backup', 'select', { basic: 1, options: [['off', 'Off'], ['also', 'Backup and rip'], ['only', 'Backup only']], hint: '30 to 90 GB per Blu-ray' }),
+      S('output.backup_path', 'Backup folder', 'text', { wide: 1, hint: 'Default: _backups in the library folder' }),
+      S('output.overwrite', 'Overwrite existing files', 'bool', { hint: 'If off, a number is added to the new file name' }),
     ] },
-    { title: 'Folders and names', fields: [
-      S('output.movies_subdir', 'Movies folder', 'text'), S('output.tv_subdir', 'TV folder', 'text'), S('output.unidentified_subdir', 'Folder for unidentified discs', 'text'),
-      S('output.movie_template', 'Movie file name', 'text', { wide: 1, hint: 'Parts you can use: {title} {year} {resolution} {source} {label} {date}' }),
-      S('output.tv_template', 'Episode file name', 'text', { wide: 1, hint: 'Also {series} {season:02} {episode:02} {episode_title}' }),
-      S('output.unidentified_template', 'File name for unidentified discs', 'text', { wide: 1, hint: 'Also {title_id}' }),
-      S('output.dir_mode', 'Permissions of new folders', 'mode'), S('output.file_mode', 'Permissions of new files', 'mode'),
+    { title: 'File naming', fields: [
+      S('output.movies_subdir', 'Movies folder', 'text'), S('output.tv_subdir', 'TV folder', 'text'), S('output.unidentified_subdir', 'Unidentified folder', 'text'),
+      S('output.movie_template', 'Movie format', 'text', { wide: 1, hint: 'Tokens: {title} {year} {resolution} {source} {label} {date}' }),
+      S('output.tv_template', 'Episode format', 'text', { wide: 1, hint: 'Also: {series} {season:02} {episode:02} {episode_title}' }),
+      S('output.unidentified_template', 'Unidentified format', 'text', { wide: 1, hint: 'Also: {title_id}' }),
+      S('output.dir_mode', 'Folder permissions', 'mode'), S('output.file_mode', 'File permissions', 'mode'),
     ] },
-    { title: 'Interrupted rips', fields: [
-      S('workspace', 'Working folder', 'text', { hint: 'Discs are ripped here before they are copied to the library' }),
-      S('output.resume', 'Carry on where a disc stopped', 'bool'), S('output.resume_max_age', 'Keep unfinished rips for', 'duration', { hint: 'Such as 72h' }),
-      S('output.keep_workspace_on_error', 'Keep the working files of failed discs', 'bool'),
+    { title: 'Working files', fields: [
+      S('workspace', 'Working folder', 'text', { hint: 'Temporary storage for rips' }),
+      S('output.resume', 'Resume interrupted rips', 'bool'), S('output.resume_max_age', 'Keep unfinished rips for', 'duration', { hint: 'e.g. 72h' }),
+      S('output.keep_workspace_on_error', 'Keep files from failed rips', 'bool'),
     ] },
   ] },
-  { title: 'Choosing titles', groups: [
+  { title: 'Title selection', groups: [
     { fields: [
-      S('selection.languages', 'Languages to keep', 'lines', { basic: 1, hint: 'One per line, such as eng. Empty keeps every sound track and subtitle' }),
-      S('selection.unidentified_strategy', 'On a disc it cannot identify', 'select', { options: [['longest', 'Rip the longest title'], ['all', 'Rip every title'], ['skip', 'Rip nothing']] }),
+      S('selection.languages', 'Languages', 'lines', { basic: 1, hint: 'Audio and subtitles, one per line, e.g. eng. Blank: all' }),
+      S('selection.unidentified_strategy', 'Unidentified discs', 'select', { options: [['longest', 'Rip longest title'], ['all', 'Rip all titles'], ['skip', 'Skip']] }),
     ] },
     { title: 'Movies', fields: [
-      S('selection.movie_runtime_tolerance', 'Length may differ from the listing by', 'duration', { hint: 'Such as 8m' }), S('selection.min_movie_duration', 'Shortest movie', 'duration'),
+      S('selection.movie_runtime_tolerance', 'Runtime tolerance', 'duration', { hint: 'e.g. 8m' }), S('selection.min_movie_duration', 'Minimum length', 'duration'),
     ] },
     { title: 'Episodes', fields: [
-      S('selection.tv_episode_tolerance', 'Length may differ by this share', 'float', { hint: '0.35 is 35%' }), S('selection.min_episode_duration', 'Shortest episode', 'duration'),
-      S('selection.allow_double_episodes', 'Take double-length titles as two episodes', 'bool'),
+      S('selection.tv_episode_tolerance', 'Runtime tolerance', 'float', { hint: '0.35 = 35%' }), S('selection.min_episode_duration', 'Minimum length', 'duration'),
+      S('selection.allow_double_episodes', 'Allow double episodes', 'bool'),
     ] },
   ] },
-  { title: 'Identifying discs', groups: [
+  { title: 'Metadata', groups: [
     { fields: [
-      S('metadata.tmdb_api_key', 'TMDB API key', 'secret', { basic: 1, hint: 'Optional when Radarr and Sonarr are set up' }),
-      S('metadata.provider', 'Look titles up in', 'select', { options: [['auto', 'TMDB, then Radarr and Sonarr'], ['tmdb', 'TMDB only'], ['arr', 'Radarr and Sonarr only'], ['none', 'Nothing']] }),
-      S('metadata.language', 'Language of titles', 'text', { hint: 'Such as en-US' }), S('metadata.timeout', 'Give up a lookup after', 'duration'),
-      S('metadata.label_overrides', 'Disc labels it gets wrong', 'map', { wide: 1, hint: 'One per line: LABEL = what to search for' }),
+      S('metadata.tmdb_api_key', 'TMDB API key', 'secret', { basic: 1, hint: 'Optional with Radarr and Sonarr' }),
+      S('metadata.provider', 'Provider', 'select', { options: [['auto', 'TMDB, then Radarr and Sonarr'], ['tmdb', 'TMDB only'], ['arr', 'Radarr and Sonarr only'], ['none', 'None']] }),
+      S('metadata.language', 'Language', 'text', { hint: 'e.g. en-US' }), S('metadata.timeout', 'Lookup timeout', 'duration'),
+      S('metadata.label_overrides', 'Label overrides', 'map', { wide: 1, hint: 'One per line: LABEL = search title' }),
     ] },
     { title: 'TheDiscDB', fields: [
-      S('metadata.thediscdb.enabled', 'Use TheDiscDB', 'bool', { basic: 1, hint: 'Exact episode numbers, names and extras for the discs it knows' }),
-      S('metadata.thediscdb.disc_folder', 'Keep what is needed to add a disc to it', 'select', { options: [['unmatched', 'For discs it does not know'], ['always', 'For every disc'], ['off', 'Never']], hint: 'A few MB per disc, read after the rip' }),
-      S('metadata.thediscdb.repo', 'Catalogue on GitHub', 'text'), S('metadata.thediscdb.api', 'Address for exact disc matches', 'text', { wide: 1 }),
+      S('metadata.thediscdb.enabled', 'Enable', 'bool', { basic: 1, hint: 'Episode numbers, names and extras for listed discs' }),
+      S('metadata.thediscdb.disc_folder', 'Save submission data', 'select', { options: [['unmatched', 'Unlisted discs'], ['always', 'All discs'], ['off', 'Off']], hint: 'A few MB per disc' }),
+      S('metadata.thediscdb.repo', 'GitHub repository', 'text'), S('metadata.thediscdb.api', 'API URL', 'text', { wide: 1 }),
     ] },
-    { title: 'Reading the title card', fields: [
-      S('metadata.ocr.enabled', 'Read the film’s title from the picture', 'bool', { hint: 'For discs with useless labels. Takes a few minutes per disc' }),
-      S('metadata.ocr.languages', 'Languages on screen', 'text', { hint: 'Tesseract codes, such as eng+deu' }),
+    { title: 'Title card OCR', fields: [
+      S('metadata.ocr.enabled', 'Enable', 'bool', { hint: 'Identifies discs without a usable label. Takes a few minutes' }),
+      S('metadata.ocr.languages', 'Languages', 'text', { hint: 'Tesseract codes, e.g. eng+deu' }),
       S('metadata.ocr.head_minutes', 'Minutes from the start', 'number'), S('metadata.ocr.tail_minutes', 'Minutes from the end', 'number'),
-      S('metadata.ocr.frames_per_minute', 'Pictures per minute', 'number'), S('metadata.ocr.max_candidates', 'Titles to try', 'number'),
-      S('metadata.ocr.timeout', 'Give up after', 'duration'), S('metadata.ocr.tesseract', 'Tesseract program', 'text'),
+      S('metadata.ocr.frames_per_minute', 'Frames per minute', 'number'), S('metadata.ocr.max_candidates', 'Maximum candidates', 'number'),
+      S('metadata.ocr.timeout', 'Timeout', 'duration'), S('metadata.ocr.tesseract', 'Tesseract path', 'text'),
     ] },
   ] },
   { title: 'Radarr', groups: [{ fields: app('radarr', 'Radarr') }] },
   { title: 'Sonarr', groups: [{ fields: app('sonarr', 'Sonarr') }] },
-  { title: 'Importing', groups: [{ fields: [
-    S('arr.import_policy', 'Import without asking', 'select', { basic: 1, wide: 1, options: [['confident', 'Verified discs, and movies whose length matches'], ['verified', 'Only verified discs'], ['always', 'Every disc']], hint: 'Other discs wait on the front page for you to check their titles' }),
-    S('arr.staging_subdir', 'Staging folder', 'text', { hint: 'In the library folder; files wait here for Radarr and Sonarr' }), S('arr.import_timeout', 'Give up an import after', 'duration'),
+  { title: 'Import', groups: [{ fields: [
+    S('arr.import_policy', 'Automatic import', 'select', { basic: 1, wide: 1, options: [['confident', 'Verified discs and movies with matching runtime'], ['verified', 'Verified discs only'], ['always', 'All discs']], hint: 'Other discs need review' }),
+    S('arr.staging_subdir', 'Staging folder', 'text', { hint: 'Inside the library folder' }), S('arr.import_timeout', 'Import timeout', 'duration'),
   ] }] },
   { title: 'Google Sheet', groups: [{ fields: [
-    S('sheet.url', 'Link to your list of discs', 'secret', { basic: 1, wide: 1, hint: 'In the sheet: File, Share, Publish to web. Choose the tab with your list and Microsoft Excel (.xlsx), press Publish and paste the link. Media Ripper can only read the sheet. Anyone who has the link can read that tab' }),
-    S('sheet.tab', 'Tab with the list', 'text', { basic: 1, hint: 'Its columns: a tick box, X or ?; the title; the year; the kind of disc by colour (green 4K, blue Blu-ray, grey DVD)' }),
-    S('sheet.test', 'Try it', 'sheet-test', { basic: 1 }),
+    S('sheet.url', 'Sheet link', 'secret', { basic: 1, wide: 1, hint: 'File, Share, Publish to web. Select the tab and Microsoft Excel (.xlsx). Read-only. Anyone with the link can view the tab' }),
+    S('sheet.tab', 'Tab', 'text', { basic: 1, hint: 'Columns: checkbox, X or ?; title; year; format by colour (green 4K, blue Blu-ray, gray DVD)' }),
+    S('sheet.test', 'Test', 'sheet-test', { basic: 1 }),
   ] }] },
   { title: 'Notifications', groups: [
     { title: 'Discord', fields: [
-      S('notify.discord.application_id', 'Application ID', 'text', { basic: 1, hint: 'On your application’s General Information page at discord.com/developers' }),
-      S('discord.invite', 'Your server', 'invite', { basic: 1, hint: 'Lets the bot see channels, send messages and embed links, nothing else' }),
-      S('notify.discord.bot_token', 'Bot token', 'secret', { basic: 1, hint: 'On the application’s Bot page' }),
-      S('notify.discord.channel_id', 'Channel ID', 'text', { basic: 1, hint: 'With Developer Mode on, right-click the channel and choose Copy Channel ID' }),
-      S('discord.test', 'Test', 'notify-test', { basic: 1, hint: 'Sends to every place that is saved here' }),
-      S('notify.discord.buttons', 'Buttons on messages', 'bool', { hint: 'Import, discard, cancel, eject and correct a title from Discord' }),
-      S('notify.discord.allowed_users', 'Who may press them', 'lines', { hint: 'Discord user IDs, one per line. Empty means everyone in the channel' }),
-      S('notify.discord.owner_channel_id', 'Second channel for technical messages', 'text', { hint: 'The first channel then gets only plain messages' }),
-      S('notify.discord.webhook_url', 'Channel webhook, instead of a bot', 'secret', { wide: 1 }), S('notify.discord.owner_webhook_url', 'Webhook for technical messages', 'secret', { wide: 1 }),
+      S('notify.discord.application_id', 'Application ID', 'text', { basic: 1, hint: 'discord.com/developers, General Information' }),
+      S('discord.invite', 'Bot invite', 'invite', { basic: 1, hint: 'Permissions: view channels, send messages, embed links' }),
+      S('notify.discord.bot_token', 'Bot token', 'secret', { basic: 1, hint: 'discord.com/developers, Bot' }),
+      S('notify.discord.channel_id', 'Channel ID', 'text', { basic: 1, hint: 'Developer Mode: right-click the channel, Copy Channel ID' }),
+      S('discord.test', 'Test', 'notify-test', { basic: 1, hint: 'Sends to all configured targets' }),
+      S('notify.discord.buttons', 'Message buttons', 'bool', { hint: 'Import, discard, cancel, eject, change title' }),
+      S('notify.discord.allowed_users', 'Allowed users', 'lines', { hint: 'User IDs, one per line. Blank: everyone in the channel' }),
+      S('notify.discord.owner_channel_id', 'Admin channel ID', 'text', { hint: 'Errors and technical details go here instead of the main channel' }),
+      S('notify.discord.webhook_url', 'Webhook URL (instead of a bot)', 'secret', { wide: 1 }), S('notify.discord.owner_webhook_url', 'Admin webhook URL', 'secret', { wide: 1 }),
     ] },
-    { title: 'Elsewhere', fields: [
-      S('notify.ntfy_url', 'ntfy address', 'text', { wide: 1, hint: 'Such as https://ntfy.sh/your-topic' }), S('notify.ntfy_token', 'ntfy token', 'secret'),
-      S('notify.webhook_url', 'Webhook address', 'text', { wide: 1, hint: 'Gets every event as JSON' }),
+    { title: 'Other', fields: [
+      S('notify.ntfy_url', 'ntfy URL', 'text', { wide: 1, hint: 'e.g. https://ntfy.sh/your-topic' }), S('notify.ntfy_token', 'ntfy token', 'secret'),
+      S('notify.webhook_url', 'Webhook URL', 'text', { wide: 1, hint: 'Receives all events as JSON' }),
     ] },
   ] },
   { title: 'MakeMKV', groups: [{ fields: [
-    S('makemkv.key', 'Registration key', 'secret', { basic: 1, hint: 'Your own key, or the current beta key from the MakeMKV forum' }),
-    S('makemkv.check_key', 'Tell me before a beta key runs out', 'bool', { basic: 1, hint: 'Looks up its last day on the MakeMKV forum, once a day' }),
-    S('makemkv.min_length', 'Ignore titles shorter than (seconds)', 'number'), S('makemkv.retries', 'Tries after a read error', 'number'),
-    S('makemkv.timeout', 'Give up a title after', 'duration'), S('makemkv.scan_timeout', 'Give up a scan after', 'duration'),
-    S('makemkv.binary', 'MakeMKV program', 'text'), S('makemkv.settings_dir', 'Its settings folder', 'text', { hint: 'Leave empty for ~/.MakeMKV' }),
-    S('makemkv.write_settings', 'Let Media Ripper write its settings', 'bool'), S('makemkv.extra_args', 'Extra arguments', 'lines', { hint: 'One per line' }),
+    S('makemkv.key', 'Registration key', 'secret', { basic: 1, hint: 'Purchased key or current beta key' }),
+    S('makemkv.check_key', 'Beta key expiry alerts', 'bool', { basic: 1, hint: 'Checks the MakeMKV forum daily' }),
+    S('makemkv.min_length', 'Minimum title length (seconds)', 'number'), S('makemkv.retries', 'Read retries', 'number'),
+    S('makemkv.timeout', 'Rip timeout', 'duration'), S('makemkv.scan_timeout', 'Scan timeout', 'duration'),
+    S('makemkv.binary', 'makemkvcon path', 'text'), S('makemkv.settings_dir', 'Settings folder', 'text', { hint: 'Default: ~/.MakeMKV' }),
+    S('makemkv.write_settings', 'Manage MakeMKV settings', 'bool'), S('makemkv.extra_args', 'Extra arguments', 'lines', { hint: 'One per line' }),
   ] }] },
-  { title: 'After ripping', groups: [{ fields: [
-    S('postprocess.mode', 'Before a file is delivered', 'select', { options: [['remux', 'Set its title and drop other languages'], ['none', 'Do nothing'], ['custom', 'Run my command']], hint: 'The picture and sound are never re-encoded unless your command does it' }),
-    S('postprocess.tool', 'Tool', 'select', { options: [['auto', 'Whichever is installed'], ['mkvmerge', 'mkvmerge'], ['ffmpeg', 'ffmpeg']] }),
-    S('postprocess.set_title', 'Write the title into the file', 'bool'), S('postprocess.timeout', 'Give up after', 'duration'),
-    S('postprocess.custom_command', 'My command', 'lines', { wide: 1, hint: 'One argument per line. {input}, {output} and {title} are filled in' }), S('postprocess.custom_extension', 'File extension it writes', 'text'),
+  { title: 'Post-processing', groups: [{ fields: [
+    S('postprocess.mode', 'Mode', 'select', { options: [['remux', 'Remux'], ['none', 'None'], ['custom', 'Custom command']], hint: 'Remux sets the title and removes other languages. No re-encoding' }),
+    S('postprocess.tool', 'Tool', 'select', { options: [['auto', 'Auto'], ['mkvmerge', 'mkvmerge'], ['ffmpeg', 'ffmpeg']] }),
+    S('postprocess.set_title', 'Set title tag', 'bool'), S('postprocess.timeout', 'Timeout', 'duration'),
+    S('postprocess.custom_command', 'Custom command', 'lines', { wide: 1, hint: 'One argument per line. Tokens: {input} {output} {title}' }), S('postprocess.custom_extension', 'Output extension', 'text'),
   ] }] },
-  { title: 'Sign-in and access', groups: [
+  { title: 'Security', groups: [
     { fields: [
-      S('auth.enabled', 'Ask for a password', 'bool', { hint: 'Turn this off only on a network nobody else can reach' }), S('auth.username', 'User name', 'text', { basic: 1 }),
+      S('auth.enabled', 'Require sign-in', 'bool', { hint: 'If off, anyone on the network has full access' }), S('auth.username', 'User name', 'text', { basic: 1 }),
       S('auth.password', 'Change password', 'password', { basic: 1, wide: 1 }),
-      S('auth.token', 'Token for scripts and Prometheus', 'token', { basic: 1, wide: 1, hint: 'Sent as Authorization: Bearer, then the token' }),
+      S('auth.token', 'API token', 'token', { basic: 1, wide: 1, hint: 'Header: Authorization: Bearer <token>' }),
     ] },
-    { title: 'Address and certificate', fields: [
-      S('web.enabled', 'This web page', 'bool', { hint: 'Without it, settings can only be changed in the config file' }), S('web.listen', 'Listen on', 'text', { hint: 'Such as :8080' }),
-      S('web.tls', 'HTTPS', 'select', { options: [['auto', 'With a certificate made here'], ['files', 'With my certificate'], ['off', 'Off']] }),
-      S('web.tls_hosts', 'Other names for this machine', 'lines', { hint: 'For the certificate, one per line, such as a Tailscale name' }),
-      S('web.tls_info', 'Certificate in use', 'tls', { wide: 1 }),
-      S('web.tls_cert', 'My certificate file', 'text', { wide: 1 }), S('web.tls_key', 'My key file', 'text', { wide: 1 }),
+    { title: 'Web server', fields: [
+      S('web.enabled', 'Web interface', 'bool', { hint: 'If off, settings can only be changed in the config file' }), S('web.listen', 'Listen address', 'text', { hint: 'e.g. :8080' }),
+      S('web.tls', 'HTTPS', 'select', { options: [['auto', 'Self-signed certificate'], ['files', 'Custom certificate'], ['off', 'Off']] }),
+      S('web.tls_hosts', 'Additional hostnames', 'lines', { hint: 'For the self-signed certificate, one per line' }),
+      S('web.tls_info', 'Current certificate', 'tls', { wide: 1 }),
+      S('web.tls_cert', 'Certificate file', 'text', { wide: 1 }), S('web.tls_key', 'Key file', 'text', { wide: 1 }),
     ] },
   ] },
-  { title: 'Updates and logs', groups: [{ fields: [
-    S('updates.check', 'Tell me about new versions', 'bool'), S('updates.repo', 'GitHub repository', 'text'), S('updates.token', 'GitHub token', 'secret', { hint: 'Needed while the repository is private; read access is enough' }),
-    S('log.level', 'Log detail', 'select', { options: [['debug', 'Everything'], ['info', 'Normal'], ['warn', 'Warnings'], ['error', 'Errors only']] }), S('log.format', 'Log format', 'select', { options: [['text', 'Text'], ['json', 'JSON']] }),
+  { title: 'Updates and logging', groups: [{ fields: [
+    S('updates.check', 'Check for updates', 'bool'), S('updates.repo', 'GitHub repository', 'text'), S('updates.token', 'GitHub token', 'secret', { hint: 'Required for a private repository. Read access only' }),
+    S('log.level', 'Log level', 'select', { options: [['debug', 'Debug'], ['info', 'Info'], ['warn', 'Warning'], ['error', 'Error']] }), S('log.format', 'Log format', 'select', { options: [['text', 'Text'], ['json', 'JSON']] }),
   ] }] },
-  { title: 'Setup check', check: true, groups: [] },
 ];
 const FIELDS = SECTIONS.flatMap(s => s.groups.flatMap(g => g.fields));
 const CONTROLS = new Set(['app-test', 'sheet-test', 'invite', 'notify-test', 'password', 'token', 'tls']);
@@ -170,15 +171,15 @@ const control = (f, v, locked) => {
     case 'select': return `<select ${at}>${f.options.map(([o, n]) => `<option value="${o}"${o === v ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
     case 'lines': return `<textarea ${at} rows="${Math.max(2, (v || []).length + 1)}">${esc((v || []).join('\n'))}</textarea>`;
     case 'map': { const l = Object.entries(v || {}).map(([k, x]) => `${k} = ${x}`); return `<textarea ${at} rows="${Math.max(2, l.length + 1)}">${esc(l.join('\n'))}</textarea>`; }
-    case 'secret': { const is = state.secrets[f.key]; return `<span class="actions"><input class="grow" type="password" ${at} autocomplete="new-password" placeholder="${is ? 'Saved. Type to replace it' : ''}">${is && !locked ? `<button type="button" data-clear="${f.key}">Remove</button>` : ''}</span>`; }
+    case 'secret': { const is = state.secrets[f.key]; return `<span class="actions"><input class="grow" type="password" ${at} autocomplete="new-password" placeholder="${is ? 'Saved' : ''}">${is && !locked ? `<button type="button" data-clear="${f.key}">Remove</button>` : ''}</span>`; }
     case 'number': return `<input type="number" step="1" ${at} value="${v ?? ''}">`;
     case 'float': return `<input type="number" step="0.01" min="0" max="1" ${at} value="${v ?? ''}">`;
     case 'app-test': return `<span class="actions"><button type="button" data-test="${f.app}">Test connection</button><span role="status" class="small"></span></span>`;
-    case 'sheet-test': return '<span class="actions"><button type="button" data-sheet-test>Read the list</button><span role="status" class="small"></span></span>';
-    case 'invite': return `<a class="btn" ${at} target="_blank" rel="noopener">Add the bot to a server</a>`;
-    case 'notify-test': return '<span class="actions"><button type="button" data-notify>Send a test message</button><span role="status" class="small"></span></span>';
-    case 'tls': return state.tls ? `<span class="small">${state.tls.mode === 'auto' ? 'Made on this machine' : 'From your files'}, valid until ${esc(new Date(state.tls.expires).toLocaleDateString())}. Its SHA-256 fingerprint, which should match the one your browser shows:<br><code>${esc(state.tls.fingerprint)}</code></span>` : '<span class="soft">HTTPS is off</span>';
-    case 'password': return '<span class="actions"><input type="password" data-pw="old" placeholder="Current password" aria-label="Current password" autocomplete="current-password"><input type="password" data-pw="new" placeholder="New, 8 or more characters" aria-label="New password" autocomplete="new-password"><button type="button" data-pw="save">Change password</button></span>';
+    case 'sheet-test': return '<span class="actions"><button type="button" data-sheet-test>Test</button><span role="status" class="small"></span></span>';
+    case 'invite': return `<a class="btn" ${at} target="_blank" rel="noopener">Invite bot</a>`;
+    case 'notify-test': return '<span class="actions"><button type="button" data-notify>Send test</button><span role="status" class="small"></span></span>';
+    case 'tls': return state.tls ? `<span class="small">${state.tls.mode === 'auto' ? 'Self-signed' : 'Custom'}, expires ${esc(new Date(state.tls.expires).toLocaleDateString())}. SHA-256 fingerprint:<br><code>${esc(state.tls.fingerprint)}</code></span>` : '<span class="soft">HTTPS is off</span>';
+    case 'password': return '<span class="actions"><input type="password" data-pw="old" placeholder="Current password" aria-label="Current password" autocomplete="current-password"><input type="password" data-pw="new" placeholder="New password (8+ characters)" aria-label="New password" autocomplete="new-password"><button type="button" data-pw="save">Change password</button></span>';
     case 'token': { const is = state.secrets['auth.api_token_hash']; return `<span class="actions"><button type="button" data-token="new">${is ? 'Replace token' : 'Create token'}</button>${is ? '<button type="button" data-token="revoke">Revoke token</button>' : ''}</span><code data-token="value"></code>`; }
     default: return `<input type="text" ${at} value="${esc(v)}"${f.list ? ` list="${fid(f.key)}-list"` : ''}>${f.list ? `<datalist id="${fid(f.key)}-list"></datalist>` : ''}`;
   }
@@ -186,7 +187,7 @@ const control = (f, v, locked) => {
 const needsRestart = key => state.restart_required.some(r => key === r || key.startsWith(r + '.'));
 const field = f => {
   const locked = state.env.includes(f.key), bool = f.type === 'bool', tag = CONTROLS.has(f.type) || f.type === 'secret' ? 'div' : 'label';
-  const name = `<span class="name"${f.type === 'secret' ? ` id="${fid(f.key)}-name"` : ''}>${esc(f.label)}${locked ? '<span class="flag" title="Set by an environment variable, so it cannot be changed here">set outside</span>' : ''}${needsRestart(f.key) ? '<span class="flag">restart to apply</span>' : ''}</span>`;
+  const name = `<span class="name"${f.type === 'secret' ? ` id="${fid(f.key)}-name"` : ''}>${esc(f.label)}${locked ? '<span class="flag" title="Set by an environment variable">read-only</span>' : ''}${needsRestart(f.key) ? '<span class="flag">restart required</span>' : ''}</span>`;
   const c = control(f, read(state.config, f.key), locked);
   return `<${tag} class="field${f.wide ? ' wide' : ''}${bool ? ' bool' : ''}" data-field="${f.key}"${f.basic ? '' : ' data-more'}>${bool ? c + name : name + c}${f.hint ? `<span class="hint">${esc(f.hint)}</span>` : ''}</${tag}>`;
 };
@@ -195,14 +196,14 @@ const build = () => {
   root = document.createElement('div');
   root.className = 'stack';
   root.innerHTML = `<h1>Settings</h1><div class="settings">
-    <nav aria-label="Settings"><input type="search" placeholder="Find a setting" aria-label="Find a setting"><div class="list">${SECTIONS.map(s => `<a href="#/settings/${slug(s.title)}" data-sec="${slug(s.title)}">${esc(s.title)}</a>`).join('')}</div>
-      <label class="check"><input type="checkbox" data-all${all ? ' checked' : ''}> Show every setting</label></nav>
+    <nav aria-label="Settings"><label class="f"><span>Search settings</span><input type="search"></label><div class="list">${SECTIONS.map(s => `<a href="#/settings/${slug(s.title)}" data-sec="${slug(s.title)}">${esc(s.title)}</a>`).join('')}</div>
+      <label class="check"><input type="checkbox" data-all${all ? ' checked' : ''}> Show advanced</label></nav>
     <form autocomplete="off">${SECTIONS.map(s => `<section data-section="${slug(s.title)}"${s.groups.length || s.check ? '' : ' hidden'}>
-      ${s.check ? `<div class="panel" data-group><h2>Setup check</h2><p>Looks at everything a rip depends on, using the saved settings.</p><div class="actions"><button type="button" class="primary" data-check>Check now</button></div><ul class="checks" aria-live="polite"></ul></div>`
+      ${s.check ? `<div class="stack" data-group><h2 class="h1s" data-verdict role="status">Checking…</h2><div class="actions"><button type="button" data-check>Run again</button><span class="soft small" data-checked></span></div><ul class="checks"></ul></div>`
         : s.groups.map((g, i) => `<div class="panel" data-group><h2>${esc(g.title || s.title)}</h2><div class="fields">${g.fields.map(field).join('')}</div></div>`).join('')}
-      <p class="soft" data-none hidden>Nothing here needs your attention. Turn on “Show every setting” to see the rest.</p></section>`).join('')}
-      <p class="panel quiet" data-nohit hidden>No setting matches.</p>
-      <div class="savebar" hidden><span class="grow" role="status"></span><button type="button" data-undo>Undo changes</button><button type="submit" class="primary">Save</button></div></form></div>`;
+      <p class="soft" data-none hidden>Advanced settings only</p></section>`).join('')}
+      <p class="panel quiet" data-nohit hidden>No matches</p>
+      <div class="savebar" hidden><span class="grow" role="status"></span><button type="button" data-undo>Discard changes</button><button type="submit" class="primary">Save</button></div></form></div>`;
   for (const f of FIELDS.filter(f => f.type === 'secret')) $('#' + fid(f.key), root)?.setAttribute('aria-labelledby', fid(f.key) + '-name');
   baseline = JSON.stringify(collect());
   wire(); invite(); arrange();
@@ -254,6 +255,7 @@ const arrange = () => {
     sec.hidden = q ? !any : sec.dataset.section !== cur;
     $('[data-none]', sec).hidden = !!q || any;
     if (!sec.hidden) hits++;
+    if (!sec.hidden && $('[data-check]', sec)) runCheck();
   }
   $('[data-nohit]', root).hidden = !q || hits > 0;
   $$('[data-sec]', root).forEach(a => !q && a.dataset.sec === cur ? a.setAttribute('aria-current', 'true') : a.removeAttribute('aria-current'));
@@ -277,7 +279,7 @@ const wire = () => {
       const r = await api('PUT', '/api/config', { config: collect(), clear_secrets: removed() });
       state = r; cleared = new Set();
       await rebuild();
-      toast(r.restart_required.length ? 'Saved. Restart Media Ripper to apply the settings marked “restart to apply”.' : 'Saved.');
+      toast(r.restart_required.length ? 'Saved. Restart required.' : 'Saved');
     });
   };
   $('[data-undo]', root).onclick = async () => { cleared = new Set(); await rebuild(); };
@@ -285,13 +287,13 @@ const wire = () => {
   $('[data-all]', root).onchange = e => { all = e.target.checked; try { localStorage.setItem('mr-settings-advanced', all ? '1' : '0'); } catch { /* private window */ } arrange(); };
   // Choosing a section ends the search.
   $$('[data-sec]', root).forEach(a => a.addEventListener('click', () => { $('nav input[type=search]', root).value = ''; section = a.dataset.sec; arrange(); }));
-  $$('[data-clear]', root).forEach(b => b.onclick = () => { const i = el(b.dataset.clear); cleared.add(b.dataset.clear); i.value = ''; i.placeholder = 'Removed when you save'; b.remove(); bar(); });
+  $$('[data-clear]', root).forEach(b => b.onclick = () => { const i = el(b.dataset.clear); cleared.add(b.dataset.clear); i.value = ''; i.placeholder = 'Will be removed on save'; b.remove(); bar(); });
   $$('[data-test]', root).forEach(b => b.onclick = async () => {
     const kind = b.dataset.test, out = b.nextElementSibling;
     b.disabled = true; out.className = 'small soft'; out.textContent = 'Connecting…';
     try {
       const r = await post(`/api/arr/${kind}/test`, { url: el(`arr.${kind}.url`).value, api_key: el(`arr.${kind}.api_key`).value });
-      out.className = 'small good'; out.textContent = `Connected, version ${r.version}`;
+      out.className = 'small good'; out.textContent = `Connected (${r.version})`;
       const fill = (key, list) => { $('#' + fid(key) + '-list', root).innerHTML = list.map(x => `<option value="${esc(x)}">`).join(''); };
       fill(`arr.${kind}.root_folder`, r.root_folders); fill(`arr.${kind}.quality_profile`, r.quality_profiles);
       const folder = el(`arr.${kind}.root_folder`);
@@ -301,42 +303,62 @@ const wire = () => {
   });
   $('[data-sheet-test]', root).onclick = async e => {
     const b = e.currentTarget, out = b.nextElementSibling;
-    if (removed().includes('sheet.url')) { out.className = 'small care'; out.textContent = 'Paste a link first.'; return; }
+    if (removed().includes('sheet.url')) { out.className = 'small care'; out.textContent = 'Enter a link.'; return; }
     b.disabled = true; out.className = 'small soft'; out.textContent = 'Reading…';
     try {
       const r = await post('/api/checklist/test', { url: el('sheet.url').value, tab: el('sheet.tab').value });
-      out.className = 'small good'; out.textContent = `Found ${plural(r.rows, 'disc')}, ${r.ripped} ticked${r.colours ? '' : '. This link has no cell colours, so 4K, Blu-ray and DVD cannot be told apart. Publish it as Microsoft Excel (.xlsx) for that'}.`;
+      out.className = 'small good'; out.textContent = `${plural(r.rows, 'disc')}, ${r.ripped} checked off${r.colours ? '' : '. No cell colours, so disc formats are unknown. Publish as Microsoft Excel (.xlsx).'}`;
     } catch (x) { out.className = 'small bad'; out.textContent = x.message; }
     b.disabled = false;
   };
   $('[data-notify]', root).onclick = async e => {
     const b = e.currentTarget, out = b.nextElementSibling;
-    if (dirty()) { out.className = 'small care'; out.textContent = 'Save your changes first.'; return; }
+    if (dirty()) { out.className = 'small care'; out.textContent = 'Save changes first.'; return; }
     b.disabled = true; out.className = 'small soft'; out.textContent = 'Sending…';
-    try { await post('/api/notify/test'); out.className = 'small good'; out.textContent = 'Sent.'; } catch (x) { out.className = 'small bad'; out.textContent = x.message; }
+    try { await post('/api/notify/test'); out.className = 'small good'; out.textContent = 'Sent'; } catch (x) { out.className = 'small bad'; out.textContent = x.message; }
     b.disabled = false;
   };
   const pw = n => $(`[data-pw="${n}"]`, root);
   pw('save').onclick = () => during(pw('save'), 'Changing…', async () => {
     await post('/api/auth/password', { current: pw('old').value, password: pw('new').value });
     pw('old').value = pw('new').value = '';
-    toast('Password changed. Other browsers are signed out.');
+    toast('Password changed. Other sessions signed out.');
   });
   $('[data-token="new"]', root).onclick = async e => {
     const b = e.currentTarget;
-    if (state.secrets['auth.api_token_hash'] && !await ask('Replace the token?', 'Anything that uses the old one stops working.', 'Replace token', true)) return;
-    during(b, '', async () => { const r = await post('/api/auth/token'); state.secrets['auth.api_token_hash'] = true; $('[data-token="value"]', root).textContent = r.token; toast('Copy the token now. It is not shown again.'); });
+    if (state.secrets['auth.api_token_hash'] && !await ask('Replace token?', 'The old token will stop working.', 'Replace token', true)) return;
+    during(b, '', async () => { const r = await post('/api/auth/token'); state.secrets['auth.api_token_hash'] = true; $('[data-token="value"]', root).textContent = r.token; toast('Copy the token now. It will not be shown again.'); });
   };
   const revoke = $('[data-token="revoke"]', root);
   if (revoke) revoke.onclick = async () => {
-    if (!await ask('Revoke the token?', 'Anything that uses it stops working.', 'Revoke token', true)) return;
-    during(revoke, '', async () => { await api('DELETE', '/api/auth/token'); state.secrets['auth.api_token_hash'] = false; revoke.remove(); toast('Token revoked.'); });
+    if (!await ask('Revoke token?', 'Clients using it will lose access.', 'Revoke', true)) return;
+    during(revoke, '', async () => { await api('DELETE', '/api/auth/token'); state.secrets['auth.api_token_hash'] = false; revoke.remove(); toast('Token revoked'); });
   };
-  const check = $('[data-check]', root);
-  check.onclick = () => during(check, 'Checking…', async () => {
-    const words = { ok: 'Works', warn: 'Look at', bad: 'Broken', off: 'Off', later: 'Not now' };
-    $('.checks', root).innerHTML = (await get('/api/setup-check')).map(c => `<li><b class="${esc(c.state)}">${words[c.state]}</b><b>${esc(c.name)}</b><span>${esc(c.detail)}</span></li>`).join('');
-  });
+  $('[data-check]', root).onclick = () => { checked = null; runCheck(); };
+};
+
+// ---- the setup check ----
+
+// Where the settings behind each line are.
+const ABOUT = [[/^MakeMKV/, 'MakeMKV'], [/^(Drives|\/dev)/, 'Drives'], [/folder|Multi-disc/, 'Library'], [/^Radarr/, 'Radarr'], [/^Sonarr/, 'Sonarr'], [/sheet|list/i, 'Google Sheet'], [/^(Identifying|Metadata|TheDiscDB|Title card)/, 'Metadata'], [/^(Notif|Discord)/, 'Notifications']];
+const WORDS = { ok: 'OK', warn: 'Warning', bad: 'Error', off: 'Off', later: 'Skipped' };
+let checked = null, checking = false;
+const runCheck = async () => {
+  if (checking || checked === root) return;
+  checking = true;
+  const btn = $('[data-check]', root), say = $('[data-verdict]', root), mine = checked = root;
+  btn.disabled = true;
+  say.textContent = 'Checking…';
+  try {
+    const list = await get('/api/setup-check'), n = st => list.filter(c => c.state === st).length, bad = n('bad'), warn = n('warn');
+    say.textContent = [bad && plural(bad, 'error'), warn && plural(warn, 'warning')].filter(Boolean).join(', ') || 'All checks passed';
+    $('[data-checked]', mine).textContent = `Last run ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+    $('.checks', mine).innerHTML = list.map(c => {
+      const to = ABOUT.find(([test]) => test.test(c.name))?.[1];
+      return `<li><b class="${esc(c.state)}">${WORDS[c.state] || esc(c.state)}</b><b>${esc(c.name)}</b><span>${esc(cap(c.detail))}</span>${to ? `<a href="#/settings/${slug(to)}" aria-label="Settings of ${esc(c.name)}">Settings</a>` : ''}</li>`;
+    }).join('');
+  } catch (e) { say.textContent = `Check failed: ${e.message}`; }
+  btn.disabled = false; checking = false;
 };
 
 // ---- coming and going ----
@@ -349,7 +371,7 @@ export const enter = async (view, sec, changed) => {
     return;
   }
   if (root && view.contains(root)) { arrange(); return; }
-  view.innerHTML = '<p class="soft">Loading the settings…</p>';
+  view.innerHTML = '<p class="soft">Loading…</p>';
   try {
     await load();
     if (!location.hash.startsWith('#/settings')) return;

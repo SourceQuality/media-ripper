@@ -240,7 +240,7 @@ func TestEjectAtTheEndSaysHowItWent(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(ready) != 1 || !strings.Contains(ready[0].Summary, "failed and the tray is open") {
+	if len(ready) != 1 || !strings.Contains(ready[0].Summary, " failed.") {
 		t.Fatalf("ready = %+v", ready)
 	}
 }
@@ -279,7 +279,7 @@ func TestExpiringRipWarnsOnce(t *testing.T) {
 	e.m.warnExpiringRips(context.Background(), warned, late)
 	mu.Lock()
 	defer mu.Unlock()
-	if len(events) != 1 || events[0].Type != "expiring" || !strings.Contains(events[0].Summary, "never reached the library") {
+	if len(events) != 1 || events[0].Type != "expiring" || !strings.Contains(events[0].Summary, "Not copied to the library") {
 		t.Fatalf("events = %+v", events)
 	}
 }

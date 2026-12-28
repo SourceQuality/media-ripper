@@ -50,19 +50,19 @@ func (m *Manager) rippedFile(id string, titleID int) (o Output, uhd, held bool, 
 	if !held {
 		var ok bool
 		if j, ok = m.Record(id); !ok {
-			return o, false, false, errors.New("no such disc")
+			return o, false, false, errors.New("disc not found")
 		}
 	}
 	o = outputOf(j, titleID)
 	if o.Path == "" {
-		return o, false, held, errors.New("this title has no file yet; previews are made from the ripped file")
+		return o, false, held, errors.New("title not ripped yet")
 	}
 	st, err := os.Stat(o.Path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && o.Import == "imported":
-		return o, false, held, errors.New("the file was imported and is no longer in the staging folder; play it in your library")
+		return o, false, held, errors.New("file already moved to the library")
 	case err != nil:
-		return o, false, held, fmt.Errorf("the ripped file cannot be read: %w", err)
+		return o, false, held, fmt.Errorf("cannot read file: %w", err)
 	case !st.Mode().IsRegular():
 		return o, false, held, fmt.Errorf("%s is not a file", o.Path)
 	}
@@ -109,7 +109,7 @@ func fileInput(path string) string { return "file:" + path }
 
 // fileThumbnail is a still from a ripped file, kept while the disc waits
 // to be checked.
-func (m *Manager) fileThumbnail(ctx context.Context, id string, titleID int) ([]byte, error) {
+func (m *Manager) fileThumbnail(ctx context.Context, id string, titleID, place int) ([]byte, error) {
 	if err := m.PicturesAvailable(); err != nil {
 		return nil, err
 	}
@@ -129,18 +129,18 @@ func (m *Manager) fileThumbnail(ctx context.Context, id string, titleID int) ([]
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	if b, err := os.ReadFile(m.thumbFile(id, titleID)); err == nil {
+	if b, err := os.ReadFile(m.thumbFile(id, titleID, place)); err == nil {
 		return b, nil // made while this waited
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	jpg, err := still(func(args ...string) *exec.Cmd { return m.ffmpegCmd(ctx, args...) }, lowPriority, stillWidth,
-		"-ss", seconds(o.Duration/3), "-i", fileInput(o.Path))
+		"-ss", seconds(time.Duration(float64(o.Duration)*stillPlaces[place])), "-i", fileInput(o.Path))
 	if err != nil {
 		return nil, err
 	}
 	if held {
-		m.keepStill(id, titleID, jpg)
+		m.keepStill(id, titleID, place, jpg)
 	}
 	return jpg, nil
 }
@@ -167,7 +167,7 @@ func (m *Manager) filePreview(ctx context.Context, id string, titleID int, start
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-wait.C:
-		return fmt.Errorf("%d previews are playing already; close one first", maxPlaying)
+		return fmt.Errorf("limit of %d previews reached, close one first", maxPlaying)
 	}
 	return stream(ctx, m.ffmpegCmd(ctx, streamArgs(uhd, "-ss", seconds(start), "-i", fileInput(o.Path))...), lowPriority, w)
 }
@@ -191,7 +191,7 @@ func (m *Manager) readFiles(ctx context.Context, id string) (context.Context, fu
 		m.fileReads[id] = r
 	}
 	if r.held > 0 {
-		return nil, nil, errors.New("its files are being moved right now")
+		return nil, nil, errors.New("files are being moved")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	r.reads[&cancel] = true

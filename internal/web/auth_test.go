@@ -66,6 +66,14 @@ func TestSignInFlow(t *testing.T) {
 	if code, _, _ := c.do("GET", "/login.html", ""); code != 200 {
 		t.Fatalf("login page: %d", code)
 	}
+	for _, p := range []string{"/app/display.js", "/app/lib.js", "/fonts/science-gothic-latin.woff2", "/fonts/atkinson-hyperlegible-next-latin.woff2"} {
+		if code, _, _ := c.do("GET", p, ""); code != 200 {
+			t.Fatalf("%s before signing in: %d", p, code)
+		}
+	}
+	if code, _, _ := c.do("GET", "/app/main.js", ""); code == 200 {
+		t.Fatal("the app itself without signing in")
+	}
 	if code, _, _ := c.do("POST", "/api/auth/setup", `{"username":"jack","password":"short"}`); code != 400 {
 		t.Fatalf("short password accepted: %d", code)
 	}

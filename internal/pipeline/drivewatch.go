@@ -70,14 +70,14 @@ func (r *runner) watchDrive(ctx context.Context, d drive.Drive) {
 			}
 			if !announced && time.Since(lostAt) >= driveLostAfter {
 				announced = true
-				r.notifyDrive(ctx, "drive_lost", fmt.Sprintf("`%s` has not answered since %s. It may need replugging.", r.path, lostAt.Format("15:04:05 MST")))
+				r.notifyDrive(ctx, "drive_lost", fmt.Sprintf("`%s` not responding since %s. Check cable and power.", r.path, lostAt.Format("15:04:05 MST")))
 			}
 			continue
 		}
 		if !lostAt.IsZero() {
 			r.log.Info("drive is back", "after", time.Since(lostAt).Round(time.Second).String())
 			if announced {
-				r.notifyDrive(ctx, "drive_back", fmt.Sprintf("`%s` answers again.", r.path))
+				r.notifyDrive(ctx, "drive_back", fmt.Sprintf("`%s` is available again.", r.path))
 			}
 			lostAt, announced = time.Time{}, false
 		}
@@ -164,7 +164,7 @@ func (r *runner) retryEject(ctx context.Context, d drive.Drive, st drive.Status)
 		return true
 	}
 	job.set(func(j *Job) { j.Ejected = true })
-	job.logf("ejected after the drive came back")
+	job.logf("ejected after the drive reconnected")
 	r.log.Info("ejected on retry", "job", job.ID)
 	job.rt.notifier.Send(context.WithoutCancel(ctx), r.m.readyEvent(job))
 	return true
@@ -176,13 +176,13 @@ func (m *Manager) readyEvent(job *Job) notify.Event {
 	ev := m.event(job, "ready")
 	switch snap.Stage {
 	case StageFailed:
-		ev.Summary = fmt.Sprintf("**%s** failed and the tray is open.", displayTitleSnap(snap))
+		ev.Summary = fmt.Sprintf("**%s** failed.", displayTitleSnap(snap))
 	case StageSkipped:
-		ev.Summary = fmt.Sprintf("**%s** was skipped and the tray is open.", displayTitleSnap(snap))
+		ev.Summary = fmt.Sprintf("**%s** skipped.", displayTitleSnap(snap))
 	case StageDone, StageReview, StageCancelled:
-		ev.Summary = fmt.Sprintf("**%s** is finished and the tray is open.", displayTitleSnap(snap))
+		ev.Summary = fmt.Sprintf("**%s** finished.", displayTitleSnap(snap))
 		if line := m.partLine(snap); line != "" && snap.Stage == StageDone {
-			ev.Summary = fmt.Sprintf("**%s** is ripped and the tray is open. %s", displayTitleSnap(snap), line)
+			ev.Summary = fmt.Sprintf("**%s** ripped. %s", displayTitleSnap(snap), line)
 		}
 	}
 	return ev
@@ -222,7 +222,7 @@ func (m *Manager) pauseForDrive(ctx context.Context, d drive.Drive, job *Job) bo
 	}
 	m.mu.Unlock()
 	if n > maxDriveRetries {
-		msg := fmt.Sprintf("the drive dropped out %d times on this disc, so it was given up on: %s", maxDriveRetries+1, s.Error)
+		msg := fmt.Sprintf("drive disconnected %d times: %s", maxDriveRetries+1, s.Error)
 		job.logf("%s", msg)
 		job.set(func(j *Job) { j.Error = msg })
 		return false
@@ -236,12 +236,12 @@ func (m *Manager) pauseForDrive(ctx context.Context, d drive.Drive, job *Job) bo
 	m.log.Warn("drive dropped; the job runs again when the disc is back", "drive", job.Drive, "job", job.ID, "try", n, "err", s.Error)
 	job.logf("the drive dropped (%s); running again when it is back, try %d of %d", s.Error, n, maxDriveRetries)
 	job.set(func(j *Job) {
-		j.Stage, j.Message, j.Error, j.FinishedAt, j.Elapsed = StageRipping, "waiting for the drive to come back", "", time.Time{}, ""
+		j.Stage, j.Message, j.Error, j.FinishedAt, j.Elapsed = StageRipping, "waiting for drive", "", time.Time{}, ""
 		j.retryDisc = true
 	})
 	m.forget(job) // the next attempt carries on under the same id
 	ev := m.event(job, "interrupted")
-	ev.Summary = "⏸ The drive reset. This disc carries on by itself when the drive is back."
+	ev.Summary = "⏸ Drive disconnected. Resumes when it reconnects."
 	job.rt.notifier.Send(context.WithoutCancel(ctx), ev)
 	_ = d.Lock(false)
 	return true

@@ -102,13 +102,13 @@ func TestButtonPressIsAcknowledgedHandledAndShown(t *testing.T) {
 	}
 	// The press shows at once and the buttons go, so it cannot run twice.
 	ack := r.bodies[0]["data"].(map[string]any)
-	if c, _ := ack["components"].([]any); c == nil || len(c) != 0 || !strings.Contains(ack["content"].(string), "Working") {
+	if c, _ := ack["components"].([]any); c == nil || len(c) != 0 || !strings.Contains(ack["content"].(string), "Processing") {
 		t.Fatalf("acknowledge data = %v", ack)
 	}
 	if calls[1] != "PATCH /webhooks/123456789012345678/tok1/messages/@original auth=Bot bot-token" {
 		t.Fatalf("edit = %s", calls[1])
 	}
-	if c := r.bodies[1]["content"]; c != "Imported 8 episodes — jack" {
+	if c := r.bodies[1]["content"]; c != "Imported 8 episodes (jack)" {
 		t.Fatalf("edited content = %v", c)
 	}
 	if got.CustomID != "mr:approve:job1" || got.UserID != "u1" {
@@ -169,7 +169,7 @@ func TestButtonOpensForm(t *testing.T) {
 			if in.CustomID != "mr:title:movie:j1" {
 				return nil
 			}
-			return &Modal{CustomID: "mr:titlesearch:movie:j1", Title: "Find the movie", Inputs: []TextInput{{ID: "q", Label: "Movie title", Value: "Friends", Required: true}}}
+			return &Modal{CustomID: "mr:titlesearch:movie:j1", Title: "Search movies", Inputs: []TextInput{{ID: "q", Label: "Movie title", Value: "Friends", Required: true}}}
 		}}
 	b.answer(context.Background(), Interaction{Type: 3, ID: "i", Token: "tok", CustomID: "mr:title:movie:j1", UserName: "jack"})
 	if handled || len(rec.calls) != 1 || rec.bodies[0]["type"] != float64(9) {
@@ -223,7 +223,7 @@ func TestMenuPickHandled(t *testing.T) {
 	if len(got.Values) != 1 || got.Values[0] != "movie:500" {
 		t.Fatalf("values = %v", got.Values)
 	}
-	if len(rec.calls) != 2 || rec.bodies[0]["type"] != float64(7) || rec.bodies[1]["content"] != "✏️ Imported — jack" {
+	if len(rec.calls) != 2 || rec.bodies[0]["type"] != float64(7) || rec.bodies[1]["content"] != "✏️ Imported (jack)" {
 		t.Fatalf("calls = %v bodies = %v", rec.calls, rec.bodies)
 	}
 }

@@ -76,10 +76,10 @@ func progressLines(s Job) ([]string, string) {
 		case ok && o.Import == "imported":
 			state = "✅ " + label + " · imported"
 		case ok:
-			state = "✅ " + label + " · delivered"
+			state = "✅ " + label + " · copied"
 		default:
 			if a, live := firstActivity(acts, item); live {
-				verb := map[string]string{"rip": "ripping", "remux": "remuxing", "copy": "copying"}[a.Kind]
+				verb := map[string]string{"rip": "ripping", "remux": "processing", "copy": "copying"}[a.Kind]
 				parts := []string{verb}
 				if a.Percent >= 0 {
 					parts[0] = fmt.Sprintf("%s %d%%", verb, int(a.Percent))
@@ -132,26 +132,26 @@ func progressSummary(s Job) string {
 	case StageRipping:
 		for _, a := range s.Activities {
 			if a.Kind == "backup" {
-				return fmt.Sprintf("Backing up the whole disc · %d of %d delivered", done, total)
+				return fmt.Sprintf("Backing up disc · %d of %d copied", done, total)
 			}
 		}
-		return fmt.Sprintf("Ripping %d of %d · %d delivered", max(s.Current, 1), total, done)
+		return fmt.Sprintf("Ripping %d of %d · %d copied", max(s.Current, 1), total, done)
 	case StagePostProcess, StageDelivering:
 		for _, a := range s.Activities {
 			if a.Kind == "join" {
-				return fmt.Sprintf("Putting the film's discs together · %d%%", int(max(a.Percent, 0)))
+				return fmt.Sprintf("Joining discs · %d%%", int(max(a.Percent, 0)))
 			}
 		}
-		return fmt.Sprintf("Disc ripped, tray open · copying to the library · %d of %d delivered", done, total)
+		return fmt.Sprintf("Copying to library · %d of %d copied", done, total)
 	case StageHandoff:
-		return "Importing into Radarr/Sonarr"
+		return "Importing to Radarr/Sonarr"
 	case StageDone:
 		if s.Part.waiting() {
-			return fmt.Sprintf("Disc %d of %d is kept until the others are ripped", s.Part.Number, s.Part.Total)
+			return fmt.Sprintf("Disc %d of %d ripped", s.Part.Number, s.Part.Total)
 		}
-		return fmt.Sprintf("Done · %d of %d delivered in %s", done, total, s.Elapsed)
+		return fmt.Sprintf("Done · %d of %d copied in %s", done, total, s.Elapsed)
 	case StageReview:
-		return "Waiting for review in the web UI"
+		return "Needs review"
 	case StageFailed:
 		return "Failed: " + s.Error
 	case StageCancelled:

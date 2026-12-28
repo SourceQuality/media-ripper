@@ -74,6 +74,9 @@ type Config struct {
 	EnvOverrides []string `yaml:"-" json:"-"`
 
 	Drives []string `yaml:"drives" json:"drives"`
+	// DriveNames is what a person calls each drive, by device path
+	// ("/dev/sr0" = "Top drive").
+	DriveNames map[string]string `yaml:"drive_names" json:"drive_names"`
 	// Mode is what happens when a disc goes in: auto rips it; manual scans
 	// it and waits for a person to label its titles (with previews).
 	Mode         string   `yaml:"mode" json:"mode"`

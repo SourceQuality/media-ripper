@@ -35,7 +35,7 @@ var liveWindows = []int64{8 << 20, 32 << 20, 64 << 20}
 
 // ErrNoPicture means the file being written cannot be shown; the rip itself
 // is not affected.
-var ErrNoPicture = errors.New("no picture can be made of this title while it is being ripped")
+var ErrNoPicture = errors.New("no live picture available")
 
 // LivePicture is a recent frame of the title being ripped.
 type LivePicture struct {
@@ -74,7 +74,7 @@ func (j *Job) watchRip(dir string, title int) (done func()) {
 func (m *Manager) LivePicture(ctx context.Context, id string) (p LivePicture, ok bool, err error) {
 	job := m.recentJob(id)
 	if job == nil {
-		return p, false, errors.New("no such job")
+		return p, false, errors.New("disc not found")
 	}
 	if err := m.PicturesAvailable(); err != nil {
 		return p, false, err

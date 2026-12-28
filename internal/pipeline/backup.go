@@ -30,7 +30,7 @@ func (m *Manager) backupDisc(ctx context.Context, job *Job) error {
 		total += f.Size
 	}
 	job.mu.Unlock()
-	job.setStage(StageRipping, "backing up the disc")
+	job.setStage(StageRipping, "backing up disc")
 	job.logf("full-disc backup to %s", dest)
 	var rate meter
 	saving := false

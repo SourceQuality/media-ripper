@@ -36,7 +36,7 @@ type workbook struct{ files map[string]*zip.File }
 func (w workbook) decode(name string, v any) error {
 	f, ok := w.files[strings.TrimPrefix(name, "/")]
 	if !ok {
-		return fmt.Errorf("the workbook has no %s", name)
+		return fmt.Errorf("workbook has no %s", name)
 	}
 	rc, err := f.Open()
 	if err != nil {
@@ -46,9 +46,9 @@ func (w workbook) decode(name string, v any) error {
 	lr := &io.LimitedReader{R: rc, N: maxPart}
 	if err := xml.NewDecoder(lr).Decode(v); err != nil {
 		if lr.N <= 0 {
-			return errors.New("the workbook is too large")
+			return errors.New("workbook too large")
 		}
-		return fmt.Errorf("the workbook cannot be read (%s): %w", name, err)
+		return fmt.Errorf("cannot read workbook (%s): %w", name, err)
 	}
 	return nil
 }
@@ -74,7 +74,7 @@ func (r richText) String() string {
 func parseWorkbook(data []byte, want string, oneTab bool) (Sheet, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
-		return Sheet{}, fmt.Errorf("the workbook cannot be opened: %w", err)
+		return Sheet{}, fmt.Errorf("cannot open workbook: %w", err)
 	}
 	w := workbook{files: map[string]*zip.File{}}
 	for _, f := range zr.File {
@@ -101,7 +101,7 @@ func parseWorkbook(data []byte, want string, oneTab bool) (Sheet, error) {
 		at = 0
 	}
 	if at < 0 {
-		return Sheet{}, fmt.Errorf("there is no tab called %q; the link shows: %s", want, strings.Join(names, ", "))
+		return Sheet{}, fmt.Errorf("tab %q not found, available: %s", want, strings.Join(names, ", "))
 	}
 	var rels struct {
 		List []struct {
@@ -121,7 +121,7 @@ func parseWorkbook(data []byte, want string, oneTab bool) (Sheet, error) {
 		}
 	}
 	if file == "" {
-		return Sheet{}, errors.New("the workbook does not say where the tab is")
+		return Sheet{}, errors.New("tab not found in workbook")
 	}
 	var shared struct {
 		Items []richText `xml:"si"`
@@ -250,7 +250,7 @@ func parseCSV(data []byte, name string) (Sheet, error) {
 			break
 		}
 		if err != nil {
-			return Sheet{}, fmt.Errorf("the list cannot be read: %w", err)
+			return Sheet{}, fmt.Errorf("cannot read list: %w", err)
 		}
 		l := line{number: n}
 		for i := range min(len(rec), columns) {
@@ -291,9 +291,9 @@ func list(tab string, lines []line, colours bool) (Sheet, error) {
 	}
 	switch {
 	case len(s.Rows) == 0:
-		return Sheet{}, fmt.Errorf("the tab %q has no titles in its second column", tab)
+		return Sheet{}, fmt.Errorf("tab %q has no titles in column 2", tab)
 	case marks*2 < len(s.Rows):
-		return Sheet{}, fmt.Errorf("the tab %q does not look like the ripping list: the first column should be a tick box, X or ?, the second the title and the third the year", tab)
+		return Sheet{}, fmt.Errorf("tab %q has the wrong layout, expected columns: checkbox (or X, ?), title, year", tab)
 	}
 	return s, nil
 }

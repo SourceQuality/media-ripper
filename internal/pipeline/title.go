@@ -43,7 +43,7 @@ import (
 // titleMu runs one correction at a time.
 var titleMu sync.Mutex
 
-var errTVImported = errors.New("this disc's episodes are already in Sonarr; correct them there (Wanted or the series' Manual Import). media-ripper changes an imported TV disc only to a movie")
+var errTVImported = errors.New("episodes are already imported, change them in Sonarr")
 
 // validEdit checks a correction before anything is done with it.
 func validEdit(e *ReviewEdit) error {
@@ -101,13 +101,13 @@ func (m *Manager) CorrectTitle(ctx context.Context, id string, e ReviewEdit) (Jo
 	}
 	s, ok := m.Record(id)
 	if !ok {
-		return Job{}, "", errors.New("no such job")
+		return Job{}, "", errors.New("disc not found")
 	}
 	if err := m.titleProblem(s); err != nil {
 		return Job{}, "", err
 	}
 	if s.Stage == StageReview {
-		return Job{}, "", errors.New("it is held for review; correct it there")
+		return Job{}, "", errors.New("disc needs review, change the title there")
 	}
 	return m.correctDone(ctx, s, e)
 }
@@ -137,30 +137,30 @@ func (m *Manager) correctRunning(job *Job, e ReviewEdit) (Job, string, error) {
 				if err := m.saveMatch(s, plan, e, true); err != nil {
 					return Job{}, "", err
 				}
-				job.logf("a person changed the title to %s, which needs %s; ripping the disc again", editLabel(e), strings.Join(missing, ", "))
+				job.logf("title changed to %s, ripping %s", editLabel(e), strings.Join(missing, ", "))
 				m.ripAgain(r, job)
-				return s, fmt.Sprintf("Ripping it again as %s (it needs %s); titles already ripped are reused", editLabel(e), strings.Join(missing, ", ")), nil
+				return s, fmt.Sprintf("Changed to %s. Ripping missing titles: %s", editLabel(e), strings.Join(missing, ", ")), nil
 			}
 		}
 	}
 	var msg string
 	job.set(func(j *Job) {
 		if j.titleFixed {
-			err = errors.New("it is being imported right now; correct it once that is done")
+			err = errors.New("import in progress, try again when it finishes")
 			return
 		}
 		c := e
 		j.titleChange, j.PendingTitle = &c, editLabel(e)
-		msg = fmt.Sprintf("Will be imported as %s once the copying is done", editLabel(e))
+		msg = fmt.Sprintf("Will be imported as %s", editLabel(e))
 		if len(missing) > 0 {
 			// Applied at the end, where it is remembered and the disc asked for.
-			msg = fmt.Sprintf("Saved as %s, but it needs %s, which this rip does not take and the disc is already out: when this copy is done, put the disc back in and it is ripped as %s (this copy is not imported)", editLabel(e), strings.Join(missing, ", "), editLabel(e))
+			msg = fmt.Sprintf("Saved as %s. Not imported, missing: %s. Reinsert the disc after copying finishes", editLabel(e), strings.Join(missing, ", "))
 		}
 	})
 	if err != nil {
 		return Job{}, "", err
 	}
-	job.logf("a person changed the title to %s; it is applied once the copying is done", editLabel(e))
+	job.logf("title changed to %s, applied after copying", editLabel(e))
 	return job.Snapshot(), msg, nil
 }
 
@@ -180,7 +180,7 @@ func (m *Manager) correctReview(ctx context.Context, snap Job, e ReviewEdit) (Jo
 			}
 			_ = m.deps.Store.DeleteReview(snap.ID)
 			m.forgetStills(snap.ID)
-			return snap, fmt.Sprintf("Saved as %s, but it needs %s, which were not ripped: put the disc back in and it is ripped as %s. The files held for review stay in staging; nothing was imported", editLabel(e), strings.Join(missing, ", "), editLabel(e)), nil
+			return snap, fmt.Sprintf("Saved as %s. Not imported, missing: %s. Reinsert the disc to rip them", editLabel(e), strings.Join(missing, ", ")), nil
 		}
 		j, err := m.approveReview(ctx, snap.ID, func(job *Job) error { setPlan(job, plan, e); return nil })
 		if err != nil {
@@ -204,7 +204,7 @@ func (m *Manager) correctDone(ctx context.Context, s Job, e ReviewEdit) (Job, st
 	}
 	imported := len(importedOutputs(s)) > 0
 	if e.Part > 0 && (imported || s.Part != nil && s.Part.State == partJoined) {
-		return Job{}, "", errors.New("it is already finished as a whole movie, so it cannot be joined with another disc now; delete that movie file, then rip the disc again as part of the film")
+		return Job{}, "", errors.New("already imported as a complete movie, delete the file and rip the disc again to join it")
 	}
 	if plan != nil {
 		if missing := plan.missing(stagedTitles(s)); len(missing) > 0 || imported {
@@ -212,9 +212,9 @@ func (m *Manager) correctDone(ctx context.Context, s Job, e ReviewEdit) (Job, st
 				return Job{}, "", err
 			}
 			_ = m.deps.Store.DropFilmPart(s.ID, "") // no part of that film after all
-			msg := fmt.Sprintf("Saved as %s. Put the disc back in: it is ripped again as %s", editLabel(e), editLabel(e))
+			msg := fmt.Sprintf("Saved as %s. Reinsert the disc to rip it again", editLabel(e))
 			if len(missing) > 0 {
-				msg += " (it needs " + strings.Join(missing, ", ") + ", which were not ripped)"
+				msg += " (missing: " + strings.Join(missing, ", ") + ")"
 			}
 			if imported {
 				msg += ". " + m.releaseWrongEntry(ctx, s)
@@ -230,17 +230,17 @@ func (m *Manager) correctDone(ctx context.Context, s Job, e ReviewEdit) (Job, st
 		return Job{}, "", errTVImported
 	}
 	if len(mainOutputs(s.Outputs)) > 1 {
-		return Job{}, "", errors.New("it went to Radarr as more than one file; correct it in Radarr")
+		return Job{}, "", errors.New("imported as multiple files, change it in Radarr")
 	}
 	return m.moveImportedMovie(ctx, s, e)
 }
 
 func importedMessage(j Job, e ReviewEdit) string {
 	if j.Part.waiting() && len(j.Warnings) == 0 {
-		return fmt.Sprintf("Kept as disc %d of %d of %s. Put in the next disc; the film is finished once every disc is ripped", j.Part.Number, j.Part.Total, editLabel(e))
+		return fmt.Sprintf("Saved as disc %d of %d of %s. Insert the next disc.", j.Part.Number, j.Part.Total, editLabel(e))
 	}
 	if len(j.Warnings) > 0 {
-		return fmt.Sprintf("Changed to %s, with warnings: %s", editLabel(e), strings.Join(j.Warnings, "; "))
+		return fmt.Sprintf("Changed to %s. Warnings: %s", editLabel(e), strings.Join(j.Warnings, "; "))
 	}
 	return "Imported as " + editLabel(e)
 }
@@ -275,18 +275,18 @@ func stagedTitles(s Job) map[int]bool {
 func (m *Manager) titleProblem(s Job) error {
 	rt := m.rt.Load()
 	if rt.radarr == nil && rt.sonarr == nil {
-		return errors.New("Radarr and Sonarr are not set up, so there is nothing to search")
+		return errors.New("Radarr and Sonarr are not configured")
 	}
 	if s.Contribute || s.DryRun {
-		return errors.New("this disc was not ripped")
+		return errors.New("disc was not ripped")
 	}
 	switch s.Stage {
 	case StageDone:
 		if len(mainOutputs(s.Outputs)) == 0 {
-			return errors.New("nothing was delivered")
+			return errors.New("no files were copied")
 		}
 	case StageFailed, StageCancelled, StageSkipped:
-		return fmt.Errorf("the disc was %s, so there is nothing to correct", s.Stage)
+		return fmt.Errorf("nothing to change, disc was %s", s.Stage)
 	}
 	return nil
 }
@@ -320,15 +320,15 @@ func (m *Manager) planSwitch(s Job, e ReviewEdit) (*titlePlan, error) {
 	}
 	disc := m.discOf(s)
 	if disc == nil || len(disc.Titles) == 0 {
-		return nil, errors.New("the disc's titles are not known, so they cannot be chosen again; correct it in the web page's review instead")
+		return nil, errors.New("title list missing, change it on the review page")
 	}
 	id := correctedIdentity(s, e)
 	sel, err := selector.Select(disc, id, m.selectOptions(m.Config(), id))
 	if err != nil || sel == nil || len(sel.Picks) == 0 {
-		return nil, fmt.Errorf("no title on the disc fits a %s", kindName(e.Kind))
+		return nil, fmt.Errorf("no matching %s title on the disc", kindName(e.Kind))
 	}
 	for i := range sel.Picks {
-		sel.Picks[i].Reason = fmt.Sprintf("chosen as a %s by a person: %s", kindName(e.Kind), sel.Picks[i].Reason)
+		sel.Picks[i].Reason = fmt.Sprintf("set as %s manually: %s", kindName(e.Kind), sel.Picks[i].Reason)
 	}
 	return &titlePlan{id: id, sel: sel}, nil
 }
@@ -400,7 +400,7 @@ func (m *Manager) selectOptions(cfg *config.Config, id *metadata.Identity) selec
 // be ripped again when it goes back in.
 func (m *Manager) saveMatch(s Job, p *titlePlan, e ReviewEdit, rerip bool) error {
 	if s.Fingerprint == "" {
-		return errors.New("the disc has no fingerprint to remember it by")
+		return errors.New("disc has no fingerprint")
 	}
 	fixed := Job{Identity: p.id, Selection: p.sel, Part: s.Part}
 	applyPart(&fixed, e)
@@ -487,17 +487,17 @@ func (m *Manager) releaseWrongEntry(ctx context.Context, s Job) string {
 	}
 	item, ok, err := client.InLibrary(ctx, arr.Item{TMDBID: s.Identity.TMDBID, TVDBID: s.Identity.TVDBID})
 	if err != nil || !ok {
-		return fmt.Sprintf("%s's %s was not found, so nothing was changed there", app, s.Identity.Title)
+		return fmt.Sprintf("%[2]s not found in %[1]s", app, s.Identity.Title)
 	}
 	leave := func(why string) string {
-		return fmt.Sprintf("%s's %s was left alone (%s); remove it there if it is wrong", app, item.Title, why)
+		return fmt.Sprintf("%[2]s kept in %[1]s (%[3]s)", app, item.Title, why)
 	}
 	if item.Monitored {
-		return leave("it is monitored")
+		return leave("monitored")
 	}
 	held, err := client.Holds(ctx, item.ID)
 	if err != nil {
-		return leave("its files could not be listed")
+		return leave("could not list its files")
 	}
 	ours := map[int64]bool{}
 	for _, o := range s.Outputs {
@@ -505,14 +505,14 @@ func (m *Manager) releaseWrongEntry(ctx context.Context, s Job) string {
 	}
 	for size := range held {
 		if !ours[size] {
-			return leave("it holds files from elsewhere")
+			return leave("has other files")
 		}
 	}
 	if err := client.Remove(ctx, item.ID); err != nil {
 		return leave(err.Error())
 	}
 	m.log.Info("removed a wrongly identified entry", "app", app, "title", item.Title, "job", s.ID)
-	return fmt.Sprintf("%s was removed from %s; its files stay in %s", item.Title, app, item.Path)
+	return fmt.Sprintf("%s removed from %s, files kept in %s", item.Title, app, item.Path)
 }
 
 // fillEpisodes completes a correction that keeps the kind and only names
@@ -599,7 +599,7 @@ func (m *Manager) applyTitleChange(job *Job) bool {
 				return true
 			}
 			job.set(func(j *Job) { j.reripLeft = true })
-			job.warn(fmt.Sprintf("not imported: the title was changed to %s, which needs %s that were not ripped; put the disc back in to rip it again (these files stay in staging)", editLabel(*e), strings.Join(missing, ", ")))
+			job.warn(fmt.Sprintf("not imported: changed to %s, missing %s. Reinsert the disc to rip them", editLabel(*e), strings.Join(missing, ", ")))
 			return false
 		}
 		setPlan(job, plan, *e)
@@ -620,7 +620,7 @@ func (m *Manager) applyTitleChange(job *Job) bool {
 		job.warn(fmt.Sprintf("title not changed to %s: %v", editLabel(*e), err))
 		return true
 	}
-	job.logf("title changed to %s by a person", editLabel(*e))
+	job.logf("title changed to %s manually", editLabel(*e))
 	s := job.Snapshot()
 	if err := m.deps.Store.SetDiscMatch(s.Fingerprint, matchOf(s)); err != nil {
 		m.log.Warn("remember match", "err", err)
@@ -674,7 +674,7 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 	if err := m.restage(job, false); err != nil {
 		return Job{}, "", err
 	}
-	job.logf("title changed to %s by a person", editLabel(e))
+	job.logf("title changed to %s manually", editLabel(e))
 	m.settle(ctx, job)
 	out := job.Snapshot()
 	if err := m.deps.Store.SetDiscMatch(out.Fingerprint, matchOf(out)); err != nil {
@@ -691,7 +691,7 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 	m.refreshRecent(out)
 	rt.notifier.Send(context.WithoutCancel(ctx), m.doneEvent(job))
 	if importFailed(out) {
-		return out, "", fmt.Errorf("changed to %s, but the import failed: %s", editLabel(e), strings.Join(out.Warnings, "; "))
+		return out, "", fmt.Errorf("changed to %s, import failed: %s", editLabel(e), strings.Join(out.Warnings, "; "))
 	}
 	return out, importedMessage(out, e), nil
 }
@@ -706,38 +706,38 @@ func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit) (J
 	rt := m.rt.Load()
 	client := rt.radarr
 	if client == nil {
-		return Job{}, "", errors.New("Radarr is not set up")
+		return Job{}, "", errors.New("Radarr is not configured")
 	}
 	out := mainOutputs(s.Outputs)[0]
 	if s.Identity.TMDBID == 0 {
-		return Job{}, "", errors.New("media-ripper does not know which Radarr movie it went to; correct it in Radarr")
+		return Job{}, "", errors.New("Radarr movie unknown, change it in Radarr")
 	}
 	if e.TMDBID > 0 && e.TMDBID == s.Identity.TMDBID {
-		return Job{}, "", errors.New("that is the title it already has")
+		return Job{}, "", errors.New("title is unchanged")
 	}
 	leave := func(why string) (Job, string, error) {
-		return Job{}, "", fmt.Errorf("%s, so nothing was moved; correct it in Radarr", why)
+		return Job{}, "", fmt.Errorf("not moved: %s. Change it in Radarr", why)
 	}
 	old, ok, err := client.InLibrary(ctx, arr.Item{TMDBID: s.Identity.TMDBID})
 	if err != nil {
 		return Job{}, "", err
 	}
 	if !ok {
-		return leave(fmt.Sprintf("Radarr no longer has %s", s.Identity.Title))
+		return leave(fmt.Sprintf("%s is not in Radarr", s.Identity.Title))
 	}
 	if old.Monitored {
-		return leave(fmt.Sprintf("Radarr's %s is monitored, so it may not be only this disc's", old.Title))
+		return leave(fmt.Sprintf("%s is monitored in Radarr", old.Title))
 	}
 	files, err := client.MovieFiles(ctx, old.ID)
 	if err != nil {
 		return Job{}, "", err
 	}
 	if len(files) != 1 || files[0].Size != out.Size {
-		return leave(fmt.Sprintf("Radarr's %s holds other files than this disc's", old.Title))
+		return leave(fmt.Sprintf("%s has other files in Radarr", old.Title))
 	}
 	folder, err := client.ListFolder(ctx, old.Path)
 	if err != nil {
-		return leave(fmt.Sprintf("Radarr could not show what is in %s (%v)", old.Path, err))
+		return leave(fmt.Sprintf("Radarr could not list %s (%v)", old.Path, err))
 	}
 	extras := map[string]bool{}
 	for _, o := range s.Outputs {
@@ -747,11 +747,11 @@ func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit) (J
 	}
 	for _, d := range folder.Dirs {
 		if !extras[d] {
-			return leave(fmt.Sprintf("%s holds a folder %q that is not this disc's", old.Path, d))
+			return leave(fmt.Sprintf("%s has another folder %q", old.Path, d))
 		}
 	}
 	if len(folder.Files) != 1 || folder.Files[0].Size != out.Size {
-		return leave(fmt.Sprintf("%s holds other files than this disc's", old.Path))
+		return leave(fmt.Sprintf("%s has other files", old.Path))
 	}
 
 	job := new(Job)
@@ -765,7 +765,7 @@ func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit) (J
 			if f, err := client.MovieFiles(ctx, have.ID); err != nil {
 				return Job{}, "", err
 			} else if len(f) > 0 {
-				return leave(fmt.Sprintf("Radarr already has a file for %s", have.Title))
+				return leave(fmt.Sprintf("%s already has a file in Radarr", have.Title))
 			}
 		}
 	}
@@ -774,28 +774,28 @@ func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit) (J
 		return Job{}, "", err
 	}
 	if target.ID == old.ID {
-		return Job{}, "", errors.New("that is the title it already has")
+		return Job{}, "", errors.New("title is unchanged")
 	}
 	if err := client.Remove(ctx, old.ID); err != nil {
 		return Job{}, "", err
 	}
-	job.logf("removed %s from Radarr (its file stays) to move the file to %s", old.Title, target.Title)
+	job.logf("removed %s from Radarr (file kept) to move it to %s", old.Title, target.Title)
 	_, err = client.ImportInto(ctx, old.Path, target.ID, out.Size, arr.ImportOptions{Wait: rt.cfg.Arr.ImportTimeout.D(), Quality: importQuality(arr.Radarr, s)})
 	if err == nil {
 		var held map[string]bool
 		held, err = confirmHeld(ctx, client, target.ID, []Output{out})
 		if err == nil && !held[out.Path] {
-			err = errors.New("Radarr did not keep it (see its log)")
+			err = errors.New("rejected by Radarr, see its log")
 		}
 	}
 	if err != nil {
-		why := fmt.Sprintf("Radarr did not move the file to %s: %v", target.Title, err)
+		why := fmt.Sprintf("moving to %s in Radarr failed: %v", target.Title, err)
 		if rerr := m.restoreMovie(ctx, client, old); rerr != nil {
-			job.logf("%s; putting %s back failed too: %v", why, old.Title, rerr)
-			return Job{}, "", fmt.Errorf("%s. Putting %s back failed too (%v): its file is still in %s; add it in Radarr", why, old.Title, rerr, old.Path)
+			job.logf("%s; restoring %s failed: %v", why, old.Title, rerr)
+			return Job{}, "", fmt.Errorf("%s. Restoring %s failed (%v). File is in %s, add it in Radarr", why, old.Title, rerr, old.Path)
 		}
-		job.logf("%s; %s was put back", why, old.Title)
-		return Job{}, "", fmt.Errorf("%s; %s was put back as it was", why, old.Title)
+		job.logf("%s; %s restored", why, old.Title)
+		return Job{}, "", fmt.Errorf("%s. %s was restored", why, old.Title)
 	}
 	if fresh, ok, err := client.InLibrary(ctx, target); err == nil && ok {
 		target = fresh
@@ -805,7 +805,7 @@ func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit) (J
 		j.Identity = newID
 		j.Catalog, j.CatalogMatched, j.CatalogCompared = "", 0, 0
 	})
-	job.logf("moved to %s in Radarr by a person", target.Title)
+	job.logf("moved to %s in Radarr", target.Title)
 	done := job.Snapshot()
 	if err := m.deps.Store.SetDiscMatch(done.Fingerprint, matchOf(done)); err != nil {
 		m.log.Warn("remember match", "err", err)
@@ -885,7 +885,7 @@ func (m *Manager) moveExtras(job *Job, client *arr.Client, old, target arr.Item)
 	})
 	removeEmptyTree(from)
 	if len(left) > 0 {
-		job.warn(fmt.Sprintf("radarr: extras left in %s: %s", old.Path, strings.Join(left, ", ")))
+		job.warn(fmt.Sprintf("radarr: extras kept in %s: %s", old.Path, strings.Join(left, ", ")))
 	}
 }
 
@@ -909,7 +909,7 @@ func titleButtonArg(arg string) (metadata.Kind, string, bool) {
 	return metadata.Kind(kind), id, true
 }
 
-// DiscordModal answers "It's a movie" / "It's a TV show" with a search form
+// DiscordModal answers "Set as movie" / "Set as TV show" with a search form
 // for that kind, or nil when the disc's title cannot be corrected
 // (DiscordAction then says why).
 func (m *Manager) DiscordModal(customID string) *discordbot.Modal {
@@ -933,13 +933,13 @@ func (m *Manager) DiscordModal(customID string) *discordbot.Modal {
 			season = strconv.Itoa(s.Identity.Season)
 		}
 	}
-	md := &discordbot.Modal{CustomID: "mr:titlesearch:" + arg, Title: "Find the movie", Inputs: []discordbot.TextInput{
-		{ID: "q", Label: "Movie title to search for", Value: q, Required: true},
+	md := &discordbot.Modal{CustomID: "mr:titlesearch:" + arg, Title: "Search movies", Inputs: []discordbot.TextInput{
+		{ID: "q", Label: "Movie title", Value: q, Required: true},
 	}}
 	if kind == metadata.KindTV {
-		md.Title = "Find the TV show"
+		md.Title = "Search TV shows"
 		md.Inputs = []discordbot.TextInput{
-			{ID: "q", Label: "TV show to search for", Value: q, Required: true},
+			{ID: "q", Label: "Show title", Value: q, Required: true},
 			{ID: "season", Label: "Season", Value: season, Required: true},
 		}
 	}
@@ -959,22 +959,22 @@ func (m *Manager) searchable(kind metadata.Kind) bool {
 func (m *Manager) titleUnavailable(arg string) string {
 	kind, id, ok := titleButtonArg(arg)
 	if !ok {
-		return "Unknown button"
+		return "Unknown action"
 	}
 	s, ok := m.titleJob(id)
 	if !ok {
-		return "That disc is no longer known"
+		return "Disc not found"
 	}
 	if err := m.titleProblem(s); err != nil {
-		return "Can't change the title: " + err.Error()
+		return "Change failed: " + err.Error()
 	}
 	if !m.searchable(kind) {
 		if kind == metadata.KindTV {
-			return "Can't make it a TV show: Sonarr is not set up"
+			return "Sonarr is not configured"
 		}
-		return "Can't make it a movie: Radarr is not set up"
+		return "Radarr is not configured"
 	}
-	return "Press the button again to open the search"
+	return "Press the button again to search"
 }
 
 // DiscordSearch answers the search form with a menu of matches from the
@@ -982,25 +982,25 @@ func (m *Manager) titleUnavailable(arg string) string {
 func (m *Manager) DiscordSearch(ctx context.Context, customID string, fields map[string]string) discordbot.Menu {
 	arg, ok := strings.CutPrefix(customID, "mr:titlesearch:")
 	if !ok {
-		return discordbot.Menu{Content: "Unknown form"}
+		return discordbot.Menu{Content: "Unknown action"}
 	}
 	kind, id, ok := titleButtonArg(arg)
 	if !ok {
-		return discordbot.Menu{Content: "Unknown form"}
+		return discordbot.Menu{Content: "Unknown action"}
 	}
 	s, ok := m.titleJob(id)
 	if !ok {
-		return discordbot.Menu{Content: "That disc is no longer known"}
+		return discordbot.Menu{Content: "Disc not found"}
 	}
 	q := strings.TrimSpace(fields["q"])
 	if q == "" {
-		return discordbot.Menu{Content: "Type a title to search for"}
+		return discordbot.Menu{Content: "Enter a title"}
 	}
 	season := 0
 	if kind == metadata.KindTV {
 		season, _ = strconv.Atoi(strings.TrimSpace(fields["season"]))
 		if season <= 0 {
-			return discordbot.Menu{Content: "Type the season as a number, e.g. 1, and search again."}
+			return discordbot.Menu{Content: "Season must be a number."}
 		}
 	}
 	res, err := m.Lookup(ctx, kind, q)
@@ -1027,13 +1027,13 @@ func (m *Manager) DiscordSearch(ctx context.Context, customID string, fields map
 		opts = append(opts, discordbot.Option{Label: label, Value: fmt.Sprintf("%s:%d", kind, n)})
 	}
 	if len(opts) == 0 {
-		return discordbot.Menu{Content: fmt.Sprintf("No %s found for “%s”. Press the button again to search for something else.", kindName(kind), q)}
+		return discordbot.Menu{Content: fmt.Sprintf("No %s results for “%s”", kindName(kind), q)}
 	}
-	content := fmt.Sprintf("Which %s is **%s**?", kindName(kind), displayTitleSnap(s))
+	content := fmt.Sprintf("Select the %s for **%s**", kindName(kind), displayTitleSnap(s))
 	if kind == metadata.KindTV {
-		content += fmt.Sprintf(" It goes in as season %d, episodes in playback order from where that season stopped; set them one by one on the web page if that is wrong.", season)
+		content += fmt.Sprintf(" Season %d, episodes numbered from the last ripped disc.", season)
 	}
-	return discordbot.Menu{Content: content, CustomID: fmt.Sprintf("mr:titlepick:%s:%d", id, season), Placeholder: "The right " + kindName(kind), Options: opts}
+	return discordbot.Menu{Content: content, CustomID: fmt.Sprintf("mr:titlepick:%s:%d", id, season), Placeholder: "Select " + kindName(kind), Options: opts}
 }
 
 // discordPickTitle applies the title picked from DiscordSearch's menu.
@@ -1041,14 +1041,14 @@ func (m *Manager) DiscordSearch(ctx context.Context, customID string, fields map
 func (m *Manager) discordPickTitle(ctx context.Context, arg, value string) string {
 	i := strings.LastIndex(arg, ":")
 	if i < 0 {
-		return "Unknown menu"
+		return "Unknown action"
 	}
 	id := arg[:i]
 	season, _ := strconv.Atoi(arg[i+1:])
 	kind, num, ok := strings.Cut(value, ":")
 	n, err := strconv.Atoi(num)
 	if !ok || err != nil || n <= 0 {
-		return "Unknown choice"
+		return "Unknown action"
 	}
 	e := ReviewEdit{Kind: metadata.Kind(kind)}
 	term := "tmdb:" + num
@@ -1057,7 +1057,7 @@ func (m *Manager) discordPickTitle(ctx context.Context, arg, value string) strin
 	}
 	res, err := m.Lookup(ctx, e.Kind, term)
 	if err != nil {
-		return "Could not change the title: " + err.Error()
+		return "Change failed: " + err.Error()
 	}
 	for _, r := range res {
 		if (e.Kind == metadata.KindMovie && r.TMDBID == n) || (e.Kind == metadata.KindTV && r.TVDBID == n) {
@@ -1066,11 +1066,11 @@ func (m *Manager) discordPickTitle(ctx context.Context, arg, value string) strin
 		}
 	}
 	if e.Title == "" {
-		return "Could not change the title: the search no longer finds it"
+		return "Change failed: title not found"
 	}
 	_, msg, err := m.CorrectTitle(ctx, id, e)
 	if err != nil {
-		return "Could not change the title: " + err.Error()
+		return "Change failed: " + err.Error()
 	}
 	return "✏️ " + msg
 }

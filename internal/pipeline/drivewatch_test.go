@@ -127,7 +127,7 @@ func TestDriveDropRunsTheJobAgain(t *testing.T) {
 	}
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if d := e.m.Snapshot().Drives[0]; d.Job != nil && d.Job.Message == "waiting for the drive to come back" {
+		if d := e.m.Snapshot().Drives[0]; d.Job != nil && d.Job.Message == "waiting for drive" {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -174,7 +174,7 @@ func TestDriveDropGivesUpAfterTheLimit(t *testing.T) {
 	go e.m.Run(ctx)
 	e.drv.insert("fp-friends-1", "FRIENDS_S1_D1")
 	j, _ := e.m.Record(e.waitDone(t).ID) // once the failure is final
-	if j.Stage != StageFailed || !strings.Contains(j.Error, "given up") {
+	if j.Stage != StageFailed || !strings.Contains(j.Error, "disconnected 4 times") {
 		t.Fatalf("stage %s err %q", j.Stage, j.Error)
 	}
 	l.wait(t, "failed")
@@ -229,13 +229,13 @@ func TestOneCopyAtATime(t *testing.T) {
 	e.drv.insert("fp-matrix", "THE_MATRIX")
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if d := e.m.Snapshot().Drives; len(d) > 0 && d[0].Job != nil && d[0].Job.Message == "waiting for another copy to finish" {
+		if d := e.m.Snapshot().Drives; len(d) > 0 && d[0].Job != nil && d[0].Job.Message == "waiting to copy" {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	d := e.m.Snapshot().Drives[0]
-	if d.Job == nil || d.Job.Message != "waiting for another copy to finish" {
+	if d.Job == nil || d.Job.Message != "waiting to copy" {
 		t.Fatalf("job = %+v", d.Job)
 	}
 	<-e.m.deliverSlot
@@ -254,7 +254,7 @@ func TestWaitingForACopyCanBeCancelled(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	var id string
 	for time.Now().Before(deadline) && id == "" {
-		if d := e.m.Snapshot().Drives; len(d) > 0 && d[0].Job != nil && d[0].Job.Message == "waiting for another copy to finish" {
+		if d := e.m.Snapshot().Drives; len(d) > 0 && d[0].Job != nil && d[0].Job.Message == "waiting to copy" {
 			id = d[0].Job.ID
 		}
 		time.Sleep(5 * time.Millisecond)

@@ -9,6 +9,11 @@
 drives: []
 #  - /dev/sr0
 
+# What you call each drive, shown on the page. Helps with two of them.
+drive_names: {}
+#  /dev/sr0: Top drive
+#  /dev/sr1: Bottom drive
+
 # What happens when a disc goes in. auto: it is ripped straight away.
 # manual: it is scanned, then waits in the drive for you to label its
 # titles in the web UI (with previews), and you choose to rip it, keep it
