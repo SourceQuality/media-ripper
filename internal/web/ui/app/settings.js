@@ -103,11 +103,12 @@ const SECTIONS = [
   { title: 'Notifications', groups: [
     { title: 'Discord', fields: [
       S('notify.discord.application_id', 'Application ID', 'text', { basic: 1, hint: 'discord.com/developers, General Information' }),
-      S('discord.invite', 'Bot invite', 'invite', { basic: 1, hint: 'Permissions: view channels, send messages, embed links' }),
+      S('discord.invite', 'Bot invite', 'invite', { basic: 1, hint: 'Permissions: view channels, send messages, embed links, attach files' }),
       S('notify.discord.bot_token', 'Bot token', 'secret', { basic: 1, hint: 'discord.com/developers, Bot' }),
       S('notify.discord.channel_id', 'Channel ID', 'text', { basic: 1, hint: 'Developer Mode: right-click the channel, Copy Channel ID' }),
       S('discord.test', 'Test', 'notify-test', { basic: 1, hint: 'Sends to all configured targets' }),
       S('notify.discord.buttons', 'Message buttons', 'bool', { hint: 'Import, discard, cancel, eject, change title' }),
+      S('notify.discord.panel', 'LCD panel', 'bool', { hint: 'Player display in messages. Requires Attach Files permission' }),
       S('notify.discord.allowed_users', 'Allowed users', 'lines', { hint: 'User IDs, one per line. Blank: everyone in the channel' }),
       S('notify.discord.owner_channel_id', 'Admin channel ID', 'text', { hint: 'Errors and technical details go here instead of the main channel' }),
       S('notify.discord.webhook_url', 'Webhook URL (instead of a bot)', 'secret', { wide: 1 }), S('notify.discord.owner_webhook_url', 'Admin webhook URL', 'secret', { wide: 1 }),
@@ -268,7 +269,7 @@ const arrange = () => {
 
 const invite = () => {
   const id = el('notify.discord.application_id').value.trim(), a = el('discord.invite');
-  if (id) a.href = `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(id)}&scope=bot&permissions=19456`; else a.removeAttribute('href');
+  if (id) a.href = `https://discord.com/oauth2/authorize?client_id=${encodeURIComponent(id)}&scope=bot&permissions=52224`; else a.removeAttribute('href');
   a.setAttribute('aria-disabled', String(!id));
 };
 

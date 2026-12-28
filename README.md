@@ -144,6 +144,11 @@ or `owner_webhook_url`: technical events and failure details go there, and
 the main channel gets plain messages like "Insert next disc" and
 "Reinsert the disc to retry". The JSON webhook and ntfy still get every event.
 
+**The LCD panel** of the web UI is in the Discord messages too, updated every
+30 seconds while a disc runs. The bot needs the "Attach Files" permission for
+it: open the invite link in Settings again, or allow it in the channel. Turn
+it off with `notify.discord.panel: false`.
+
 **A wrong title** is fixed from the disc's Discord message (**Set as movie**
 or **Set as TV show**, then pick it from Radarr's or Sonarr's search) or with
 **Change title** in the web UI, which has the same switch. It

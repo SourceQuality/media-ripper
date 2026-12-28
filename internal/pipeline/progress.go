@@ -9,8 +9,9 @@ import (
 )
 
 // progressEvery is how often the live Discord message is edited: well
-// inside Discord's rate limits, often enough to follow a rip.
-var progressEvery = 15 * time.Second
+// inside Discord's rate limits, often enough to follow a rip. Each edit
+// uploads the display again.
+var progressEvery = 30 * time.Second
 
 // liveProgress keeps the disc's "Ripping" message up to date until stop is
 // closed. Updates that would say nothing new are not sent.

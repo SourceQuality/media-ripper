@@ -279,6 +279,9 @@ notify:
     # the channel.
     buttons: true
     allowed_users: []
+    # The player's display in the messages, as a picture. The bot needs the
+    # "Attach Files" permission; without it messages go without the picture.
+    panel: true
 
 updates:
   # Look for a newer release on GitHub twice a day.

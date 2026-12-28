@@ -253,9 +253,9 @@ func (m *Manager) build(cfg *config.Config) *runtime {
 	if rt.notifier == nil {
 		rt.notifier = &notify.Notifier{WebhookURL: cfg.Notify.WebhookURL, NtfyURL: cfg.Notify.NtfyURL, NtfyToken: cfg.Notify.NtfyToken, Logger: m.log,
 			Discord: &notify.Discord{BotToken: cfg.Notify.Discord.BotToken, ChannelID: cfg.Notify.Discord.ChannelID, WebhookURL: cfg.Notify.Discord.WebhookURL,
-				Buttons: cfg.Notify.Discord.Buttons, Live: m.live},
+				Buttons: cfg.Notify.Discord.Buttons, Panel: cfg.Notify.Discord.Panel, Logger: m.log, Live: m.live},
 			Owner: &notify.Discord{BotToken: cfg.Notify.Discord.BotToken, ChannelID: cfg.Notify.Discord.OwnerChannelID, WebhookURL: cfg.Notify.Discord.OwnerWebhookURL,
-				Buttons: cfg.Notify.Discord.Buttons}}
+				Buttons: cfg.Notify.Discord.Buttons, Panel: cfg.Notify.Discord.Panel, Logger: m.log}}
 	}
 	return rt
 }
@@ -1776,7 +1776,7 @@ func (m *Manager) event(job *Job, typ string) notify.Event {
 	if typ == "started" || typ == "done" || typ == "part" || typ == "review" {
 		ev.TitleFixable = m.titleProblem(s) == nil
 	}
-	ev.Match = verification(s)
+	ev.Match, ev.Panel = verification(s), display(s)
 	if s.Selection != nil {
 		for _, p := range s.Selection.Picks {
 			switch {
