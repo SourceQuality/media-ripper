@@ -116,7 +116,7 @@ func TestLibraryFileCutOff(t *testing.T) {
 		t.Fatalf("kept: %v", err)
 	}
 	r, err = e.m.ReplaceLibrary(ctx, "film")
-	if err != nil || r.Outputs[0].Import != "imported" || exists(lib) {
+	if err != nil || r.Outputs[0].Import != "imported" || exists(lib) || !r.Outputs[0].Library[0].CutOff {
 		t.Fatalf("replaced: %v %+v", err, r.Outputs)
 	}
 }
@@ -266,7 +266,7 @@ func TestStagedFileKeptForCutOffOne(t *testing.T) {
 	e.bluray(t, e.failed(t, "film", id, "not imported: http 503", "Wrong Movie (2000)/a.mkv", 1000))
 	e.check(t, ImportCheck{Missing: 1})
 	r, err := e.m.RetryImport(ctx, "film")
-	if err != nil || !onlyHeld(r) || !r.Outputs[0].Library[0].CutOff || !exists(staged) {
+	if err != nil || !onlyHeld(r) || !r.Outputs[0].Library[0].CutOff || r.Outputs[0].Library[0].OnDisk != 400 || !exists(staged) {
 		t.Fatalf("retried: %v %+v", err, r.Outputs)
 	}
 	if _, err := e.m.KeepLibrary(ctx, "film"); err == nil || !exists(staged) {

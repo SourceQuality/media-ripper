@@ -191,7 +191,7 @@ export const importFailed = j => j.stage === 'done' && (j.outputs || []).some(o 
 export const held = o => !o.extra && !!o.library?.length && !o.replace && /^not imported/.test(o.import || '');
 export const kept = o => o.import === 'library file kept';
 // What the library has in a file's place, or had.
-export const libraryText = o => o.library.map(f => [f.quality, fmtBytes(f.size), f.cut_off && 'incomplete'].filter(Boolean).join(', ')).join(' and ') + (o.library_lacks?.length ? `, no ${listWords(o.library_lacks)}` : '');
+export const libraryText = o => o.library.map(f => [f.quality, fmtBytes(f.on_disk || f.size), f.cut_off && 'incomplete'].filter(Boolean).join(', ')).join(' and ') + (o.library_lacks?.length ? `, no ${listWords(o.library_lacks)}` : '');
 // The titles that wait for a choice, or whose replacement failed.
 export const contested = j => (j.outputs || []).filter(o => !o.extra && o.library?.length && /^not imported/.test(o.import || ''));
 // The library's file can stay in place of the rip.

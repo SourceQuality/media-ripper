@@ -191,6 +191,9 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 				o.hold(client.Kind, library[name], have.Lacks)
 				o.Quality = have.Quality
 			} else if library[name] != nil {
+				if o.shown(res.Replaced[name]) {
+					library[name] = o.Library // it may say more, such as that a file is cut off
+				}
 				o.Library, o.Quality, o.Lacks, o.Replace = library[name], opts.Qualities[name], nil, true
 			} else if _, no := res.Rejected[name]; err == nil && !no && slices.Contains(send, o.Path) {
 				o.Library, o.Quality, o.Lacks, o.Replace = nil, "", nil, false

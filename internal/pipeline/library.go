@@ -1,11 +1,13 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -30,6 +32,9 @@ type AppFile struct {
 	// checked for that, as this machine does not see it.
 	CutOff bool `json:"cut_off,omitempty"`
 	Unread bool `json:"unread,omitempty"`
+	// OnDisk is a cut-off file's size on the disk. The app's record may
+	// still give another.
+	OnDisk int64 `json:"on_disk,omitempty"`
 }
 
 // libraryKept marks a file that was given up for the library's.
@@ -95,8 +100,12 @@ func libraryFiles(list []arr.File) []AppFile {
 func lookedAt(client *arr.Client, list []arr.File) []AppFile {
 	out := libraryFiles(list)
 	for i, f := range out {
-		cut, err := mkv.CutOff(client.LocalPath(f.Path))
+		at := client.LocalPath(f.Path)
+		cut, err := mkv.CutOff(at)
 		out[i].CutOff, out[i].Unread = cut, err != nil
+		if info, err := os.Stat(at); cut && err == nil {
+			out[i].OnDisk = info.Size()
+		}
 	}
 	return out
 }
@@ -123,7 +132,7 @@ func describeLibrary(list []AppFile) string {
 	}
 	var parts []string
 	for _, f := range list {
-		what := gb(f.Size)
+		what := gb(cmp.Or(f.OnDisk, f.Size))
 		if f.Quality != "" {
 			what = f.Quality + ", " + what
 		}
