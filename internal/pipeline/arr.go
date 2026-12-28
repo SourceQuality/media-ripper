@@ -165,6 +165,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 		}
 	}
 	res := arr.ImportResult{Rejected: map[string][]string{}, Held: map[string]arr.InPlace{}, ItemID: item.ID}
+	looks := &libraryLooks{m: m}
 	if len(send) == 0 {
 		job.logf("%s already has every file", client.Kind)
 	} else {
@@ -180,7 +181,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 		// still be at work on them, or not answer when asked how it went.
 		library := map[string][]AppFile{}
 		for name, have := range res.Held {
-			library[name], _ = m.lookedAt(client, have.Files)
+			library[name], _ = looks.at(client, have.Files)
 		}
 		for name, gone := range res.Replaced {
 			library[name] = libraryFiles(gone)
@@ -241,7 +242,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 			}
 		}
 	}
-	found, err := m.foundInPlace(ctx, job, client, itemID, func(o Output) bool {
+	found, err := foundInPlace(ctx, job, client, itemID, looks, func(o Output) bool {
 		return slices.ContainsFunc(expect, func(e Output) bool { return e.Path == o.Path }) && !held[o.Path]
 	})
 	if err != nil {
@@ -307,7 +308,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 // names. An import that was interrupted leaves the first part of a file: the
 // app does not list it until the next import fails on it, and gives no reason
 // for that.
-func (m *Manager) foundInPlace(ctx context.Context, job *Job, client *arr.Client, itemID int, refused func(Output) bool) (map[string]bool, error) {
+func foundInPlace(ctx context.Context, job *Job, client *arr.Client, itemID int, looks *libraryLooks, refused func(Output) bool) (map[string]bool, error) {
 	s, found := job.Snapshot(), map[string]bool{}
 	if !slices.ContainsFunc(mainOutputs(s.Outputs), refused) {
 		return found, nil
@@ -323,7 +324,7 @@ func (m *Manager) foundInPlace(ctx context.Context, job *Job, client *arr.Client
 	now := map[string]Output{}
 	for _, o := range mainOutputs(s.Outputs) {
 		if files, lacks := t.inPlaceOf(s, o); refused(o) && len(files) > 0 && !(o.Replace && o.shown(files)) {
-			library, _ := m.lookedAt(client, files)
+			library, _ := looks.at(client, files)
 			o.hold(client.Kind, library, lacks)
 			o.Quality = importQuality(client.Kind, s, o)
 			now[o.Path], found[filepath.Base(o.Path)] = o, true

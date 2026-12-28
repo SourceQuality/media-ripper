@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -33,8 +34,9 @@ type ImportCheck struct {
 	InLibrary  int `json:"in_library"` // the app has another file in their place
 	Incomplete int `json:"incomplete"` // the app has only a part of a file
 	Missing    int `json:"missing"`    // not there
-	Unknown    int `json:"unknown"`    // not checked: Error says why
-	// Error is why the first of the unknown ones was not checked.
+	Unread     int `json:"unread"`     // the app has a file that can't be read here
+	Unknown    int `json:"unknown"`    // an app or the library did not answer
+	// Error is why the first of the last two was not checked.
 	Error string `json:"error,omitempty"`
 }
 
@@ -227,7 +229,11 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 	}
 	rt, lib := m.rt.Load(), newAppFiles()
 	unknown := func(err error) {
-		res.Unknown++
+		if errors.Is(err, errUnreadable) {
+			res.Unread++
+		} else {
+			res.Unknown++
+		}
 		if res.Error == "" {
 			res.Error = err.Error()
 		}
@@ -239,7 +245,7 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 	}
 	hits := map[string]hit{}
 	lost := map[string]arr.Kind{} // the app is no longer at work on them
-	cut := &cutOffFiles{m: m, rips: map[string]map[string]cutOffRip{}}
+	cut := &cutOffFiles{looks: libraryLooks{m: m}, rips: map[string]map[string]cutOffRip{}}
 	defer func() {
 		m.importsCutOff(ctx, cut.rips)
 		m.importsLost(ctx, lost)
@@ -267,7 +273,7 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 		}
 		h.item = t.item
 		left, other, part := 0, 0, 0 // not there; of these, another file or a part of it is
-		var away error
+		var unsure error
 		for _, o := range mainOutputs(s.Outputs) {
 			if o.settled() {
 				continue
@@ -280,11 +286,6 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 				h.found[o.Path] = o.Size
 			} else {
 				left++
-				if o.libraryCutOff() {
-					part++
-				} else if o.contested() {
-					other++
-				}
 			}
 		}
 		if err != nil {
@@ -297,20 +298,27 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 					lost[s.ID] = client.Kind
 				}
 				for _, o := range mainOutputs(s.Outputs) {
-					if _, ok := h.found[o.Path]; !ok && !o.settled() && away == nil {
-						var ok bool
-						if ok, away = cut.look(ctx, client, t, s, o); ok {
-							part++
-						}
+					if _, ok := h.found[o.Path]; ok || o.settled() {
+						continue
+					}
+					have, err := cut.look(ctx, client, t, s, o)
+					if err != nil && (unsure == nil || errors.Is(unsure, errUnreadable)) {
+						unsure = err
+					}
+					switch have {
+					case haveOther:
+						other++
+					case havePart:
+						part++
 					}
 				}
 			}
 		}
 		switch {
-		case away != nil:
-			unknown(away)
-		case part > 0:
+		case part > 0 && (unsure == nil || errors.Is(unsure, errUnreadable)):
 			res.Incomplete++
+		case unsure != nil:
+			unknown(unsure)
 		case left > 0 && other == left:
 			res.InLibrary++
 		case left > 0:
@@ -334,13 +342,19 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 		if err != nil {
 			return res, err
 		}
+		counted := map[string]bool{}
 		for _, c := range staged {
 			if ctx.Err() != nil {
 				return res, ctx.Err()
 			}
-			if part, err := m.stagedForPart(ctx, lib, cut, c); err != nil {
+			part, err := m.stagedForPart(ctx, lib, cut, c)
+			if err == nil && !part || counted[c.job.ID] {
+				continue
+			}
+			counted[c.job.ID] = true
+			if err != nil {
 				unknown(err)
-			} else if part {
+			} else {
 				res.Incomplete++
 			}
 		}
@@ -390,55 +404,75 @@ func (m *Manager) stagedForPart(ctx context.Context, lib *appFiles, cut *cutOffF
 	if _, ok, err := lib.find(ctx, c.client, t, c.job, c.out); err != nil || ok {
 		return false, err
 	}
-	return cut.look(ctx, c.client, t, c.job, c.out)
+	have, err := cut.look(ctx, c.client, t, c.job, c.out)
+	return have == havePart, err
 }
 
-// cutOffFiles are discs' files that the library has only the first part of, by
-// disc and path. Once the library does not answer it is not asked again.
+// cutOffFiles are discs' files that the library has only the first part of, or
+// that wait for a choice between other files than are on record, by disc and
+// path.
 type cutOffFiles struct {
-	m    *Manager
-	rips map[string]map[string]cutOffRip
-	away error
+	looks libraryLooks
+	rips  map[string]map[string]cutOffRip
 }
 
 type cutOffRip struct {
 	was  string // its Import before
-	held Output // held for a person to have the library's replaced
+	held Output // held for a person to choose
 }
 
-// look adds a file if the app has a cut-off one in its place, and reports
-// that. One that waits for a choice is brought up to date when the library's
-// file could not be read before.
-func (c *cutOffFiles) look(ctx context.Context, client *arr.Client, t *heldTitle, s Job, o Output) (bool, error) {
-	if len(t.files) == 0 || o.Replace || len(o.Lacks) > 0 || o.libraryCutOff() || t.loadEpisodes(ctx, client) != nil {
-		return false, nil
+// What the library has in a file's place.
+type have int
+
+const (
+	haveNone have = iota
+	haveOther
+	havePart // a cut-off one
+)
+
+// look reports what the app has in a file's place, and adds the file if that
+// is a cut-off one. One that waits for a choice is brought up to date with
+// what the library has now.
+func (c *cutOffFiles) look(ctx context.Context, client *arr.Client, t *heldTitle, s Job, o Output) (have, error) {
+	if len(t.files) == 0 {
+		return haveNone, nil
+	}
+	if err := t.loadEpisodes(ctx, client); err != nil {
+		return haveNone, err
 	}
 	files, lacks := t.inPlaceOf(s, o)
-	if len(files) == 0 || c.away != nil {
-		return false, c.away
+	switch {
+	case len(files) == 0:
+		return haveNone, nil
+	case o.Replace && o.libraryCutOff(): // the choice is made
+		return havePart, nil
+	case o.Replace:
+		return haveOther, nil
 	}
-	var library []AppFile
-	library, c.away = c.m.lookedAt(client, files)
-	cut := slices.ContainsFunc(library, cutOffFile)
-	isUnread := func(f AppFile) bool { return f.Unread }
-	read := o.held() && o.shown(files) && slices.ContainsFunc(o.Library, isUnread) && !slices.ContainsFunc(library, isUnread)
-	if !cut && !read {
-		if n := slices.IndexFunc(library, isUnread); c.away == nil && (Output{Size: o.Size, Library: library}).unsure() {
-			return false, fmt.Errorf("cannot read %s", client.LocalPath(library[n].Path))
-		}
-		return false, c.away
-	}
+	library, away := c.looks.at(client, files)
 	if s.DiscType == "" && hasBlurayTitles(s) {
 		s.DiscType = "Blu-ray disc"
 	}
-	rip := cutOffRip{was: o.Import, held: o}
-	rip.held.hold(client.Kind, library, lacks)
-	rip.held.Quality = importQuality(client.Kind, s, o)
-	if c.rips[s.ID] == nil {
-		c.rips[s.ID] = map[string]cutOffRip{}
+	now := o
+	now.hold(client.Kind, library, lacks)
+	now.Quality = importQuality(client.Kind, s, o)
+	is := haveOther
+	if now.libraryCutOff() {
+		is = havePart
+	} else if !o.held() {
+		is = haveNone // the import failed for something else
 	}
-	c.rips[s.ID][o.Path] = rip
-	return cut, c.away
+	n := slices.IndexFunc(library, func(f AppFile) bool { return f.Unread })
+	if away == nil && (is == havePart || o.held() && (n < 0 || !o.shown(files))) && !reflect.DeepEqual(now, o) {
+		if c.rips[s.ID] == nil {
+			c.rips[s.ID] = map[string]cutOffRip{}
+		}
+		c.rips[s.ID][o.Path] = cutOffRip{was: o.Import, held: now}
+	}
+	if away == nil && is != havePart && now.unsure() {
+		return is, fmt.Errorf("%w %s", errUnreadable, client.LocalPath(library[n].Path))
+	}
+	return is, away
 }
 
 // importsCutOff records them.
@@ -633,9 +667,9 @@ func (m *Manager) watchImportChecks(ctx context.Context) {
 		case err != nil:
 			m.log.Warn("check failed imports", "err", err)
 		case res != ImportCheck{}:
-			m.log.Info("failed imports checked", "imported", res.Imported, "in library", res.InLibrary, "incomplete", res.Incomplete, "missing", res.Missing, "unknown", res.Unknown, "why", res.Error)
+			m.log.Info("failed imports checked", "imported", res.Imported, "in library", res.InLibrary, "incomplete", res.Incomplete, "missing", res.Missing, "unread", res.Unread, "unknown", res.Unknown, "why", res.Error)
 		}
-		if err == nil && res.Unknown == 0 { // else an app was away: all of them again
+		if err == nil && res.Unknown == 0 { // else something was away: all of them again
 			all = false
 		}
 		m.findStaged()
@@ -790,7 +824,8 @@ func (m *Manager) DeleteStaged(ctx context.Context) (DeleteResult, error) {
 // it: a library inside the staging folder has no other copy.
 func (m *Manager) inStaging(client *arr.Client, f arr.File, o Output) bool {
 	remote := strings.TrimRight(client.RemotePath(filepath.ToSlash(m.stagingRoot())), `/\`)
-	return samePath(client, f.Path, o.Path) || strings.HasPrefix(f.Path, remote+"/") || strings.HasPrefix(f.Path, remote+`\`)
+	n := len(remote)
+	return samePath(client, f.Path, o.Path) || len(f.Path) > n && strings.EqualFold(f.Path[:n], remote) && (f.Path[n] == '/' || f.Path[n] == '\\')
 }
 
 func (m *Manager) deleteStaged(ctx context.Context, lib *appFiles, c stagedCopy) error {

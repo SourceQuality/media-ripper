@@ -167,8 +167,8 @@ const actions = {
   'retry-import': b => during(b, 'Importing…', async () => { sayImported(await post(jobURL(b.dataset.id, '/retry-import'))); reload(); }),
   library: b => during(b, '', async () => chooseFile(await get(jobURL(b.dataset.id)), sayImported, reload)),
   'check-imports': b => during(b, 'Checking…', async () => {
-    const r = await untilDone('POST', '/api/imports/check'), said = [r.imported && `${r.imported} imported`, r.in_library && `${r.in_library} already in library`, r.incomplete && `${r.incomplete} incomplete in library`, r.missing && `${r.missing} not found`, r.unknown && `${r.unknown} not checked: ${r.error}`].filter(Boolean);
-    toast(said.join(', ') || 'Nothing to check', r.unknown > 0);
+    const r = await untilDone('POST', '/api/imports/check'), unsure = r.unread + r.unknown, said = [r.imported && `${r.imported} imported`, r.in_library && `${r.in_library} already in library`, r.incomplete && `${r.incomplete} incomplete in library`, r.missing && `${r.missing} not found`, unsure > 0 && `${unsure} not checked: ${r.error}`].filter(Boolean);
+    toast(said.join(', ') || 'Nothing to check', unsure > 0);
     reload();
   }),
   'delete-staged': async b => {

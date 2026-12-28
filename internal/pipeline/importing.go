@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sourcequality/media-ripper/internal/arr"
@@ -267,7 +268,8 @@ func (r *runner) keepLast(job *Job) {
 }
 
 // samePath reports whether a file as the app lists it is the very file that
-// this machine knows as local: a library made of the staging folder.
+// this machine knows as local: a library made of the staging folder. An app on
+// Windows may spell it in another case.
 func samePath(client *arr.Client, remote, local string) bool {
-	return filepath.Clean(client.LocalPath(remote)) == filepath.Clean(local) || remote == client.RemotePath(filepath.ToSlash(local))
+	return strings.EqualFold(filepath.Clean(client.LocalPath(remote)), filepath.Clean(local)) || strings.EqualFold(remote, client.RemotePath(filepath.ToSlash(local)))
 }

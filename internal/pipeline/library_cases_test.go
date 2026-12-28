@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sourcequality/media-ripper/internal/arr"
 	"github.com/sourcequality/media-ripper/internal/config"
 	"github.com/sourcequality/media-ripper/internal/makemkv"
 	"github.com/sourcequality/media-ripper/internal/metadata"
@@ -433,7 +434,7 @@ func TestLibraryFileNotChecked(t *testing.T) {
 		t.Fatalf("held: %v %+v", err, r.Outputs)
 	}
 	staged := r.Outputs[0].Path
-	e.check(t, ImportCheck{Unknown: 1, Error: "cannot read " + filepath.Join(e.out, "nowhere", strings.TrimPrefix(lib, app.root))})
+	e.check(t, ImportCheck{Unread: 1, Error: "cannot read " + filepath.Join(e.out, "nowhere", strings.TrimPrefix(lib, app.root))})
 	if _, err := e.keep(ctx, "film"); err == nil || err.Error() != "could not check whether Radarr's file is complete, nothing deleted" || !exists(staged) {
 		t.Fatalf("kept: %v", err)
 	}
@@ -502,6 +503,146 @@ func TestChoiceFromAnOldDialog(t *testing.T) {
 	}
 	if r, err := e.replace(ctx, "film"); err != nil || r.Outputs[0].Import != "imported" || exists(lib) {
 		t.Fatalf("replaced: %v %+v", err, r.Outputs)
+	}
+}
+
+// A rip that the dialog did not offer to delete stays, also when the library's
+// file turns out to be whole by the time of the choice.
+func TestKeepOnlyWhatWasOffered(t *testing.T) {
+	for what, step := range map[string]func(t *testing.T, e *env, app *fakeApp, lib string, away func(bool)){
+		"not checked": func(t *testing.T, e *env, app *fakeApp, lib string, away func(bool)) { away(false) },
+		"checked since": func(t *testing.T, e *env, app *fakeApp, lib string, away func(bool)) {
+			away(false)
+			e.check(t, ImportCheck{InLibrary: 1})
+		},
+		"incomplete": nil,
+	} {
+		t.Run(what, func(t *testing.T) {
+			e, app, it, _ := season(t, "copy", "E01", "E02")
+			ctx := context.Background()
+			lib := app.hasFile(t, it, "Friends S01E01 Remux.mkv", "Bluray-1080p Remux", 700)
+			app.hasFile(t, it, "Friends S01E02 Remux.mkv", "Bluray-1080p Remux", 5000)
+			away := func(yes bool) {
+				e.cfg.Arr.Sonarr.PathMap = nil
+				if yes {
+					e.cfg.Arr.Sonarr.PathMap = map[string]string{filepath.Join(e.out, "nowhere"): app.root}
+				}
+				e.set(t)
+			}
+			if away(step != nil); step == nil {
+				cutMKV(t, lib, 1000, 700)
+			}
+			r, err := e.m.RetryImport(ctx, "disc")
+			if err != nil || !onlyHeld(r) || r.Outputs[0].keepable() || !r.Outputs[1].keepable() {
+				t.Fatalf("held: %v %+v", err, r.Outputs)
+			}
+			dialog := e.shown("disc")
+			if step != nil {
+				step(t, e, app, lib, away)
+			} else {
+				write(t, lib, 700)
+			}
+			if _, err := e.m.KeepLibrary(ctx, "disc", dialog); !errors.Is(err, errChoiceChanged) || !exists(r.Outputs[0].Path) || !exists(r.Outputs[1].Path) {
+				t.Fatalf("kept: %v", err)
+			}
+			if got, _ := e.m.Record("disc"); !onlyHeld(got) || !got.Outputs[0].keepable() {
+				t.Fatalf("not shown: %+v", got.Outputs)
+			}
+			if r, err := e.keep(ctx, "disc"); err != nil || r.Outputs[0].Import != libraryKept || r.Outputs[1].Import != libraryKept {
+				t.Fatalf("chosen again: %v %+v", err, r.Outputs)
+			}
+		})
+	}
+}
+
+// The check goes by what the library has now, not by what a disc waits for.
+func TestCheckImportsAfterLibraryChanged(t *testing.T) {
+	e, app := twoFilms(t)
+	it := app.add(1, true)
+	lib := app.hasFile(t, it, "remux.mkv", "Remux-1080p", 1)
+	cutMKV(t, lib, 1000, 400)
+	e.bluray(t, e.failed(t, "film", film("Wrong Movie", 2000, 1), guessedWEB, "Wrong Movie (2000)/a.mkv", 1000))
+	e.check(t, ImportCheck{Incomplete: 1})
+	if err := os.Remove(lib); err != nil {
+		t.Fatal(err)
+	}
+	e.check(t, ImportCheck{Missing: 1})
+	app.hasFile(t, it, "whole.mkv", "Remux-1080p", 9000)
+	e.check(t, ImportCheck{InLibrary: 1})
+	if got, _ := e.m.Record("film"); !onlyHeld(got) || got.Outputs[0].Library[0].Size != 9000 || !got.Outputs[0].keepable() || !reflect.DeepEqual(got.Warnings, []string{"radarr already has Remux-1080p, 0.0 GB"}) {
+		t.Fatalf("%+v %q", got.Outputs, got.Warnings)
+	}
+}
+
+// A file that can't be read does not hide a cut-off one beside it.
+func TestCutOffFileBesideUnreadable(t *testing.T) {
+	e, app, it, j := season(t, "move", "E01", "E02")
+	j.Outputs[0].Import, j.Outputs[1].Import = "not imported: disk full", "not imported: disk full"
+	if err := e.st.AppendHistory(historyRecord(j)); err != nil {
+		t.Fatal(err)
+	}
+	no := app.hasFile(t, it, "Friends S01E01 Remux.mkv", "Bluray-1080p Remux", 1)
+	if err := os.WriteFile(no, make([]byte, 5000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app.set(func() { app.listed = map[string]int64{no: 900} })
+	cutMKV(t, app.hasFile(t, it, "Friends S01E02 Remux.mkv", "Bluray-1080p Remux", 1), 2000, 400)
+	e.check(t, ImportCheck{Incomplete: 1})
+	if got, _ := e.m.Record("disc"); got.Outputs[0].held() || !got.Outputs[1].held() || !got.Outputs[1].Library[0].CutOff {
+		t.Fatalf("%+v", got.Outputs)
+	}
+}
+
+// One disc is one, however many staged copies are left of it.
+func TestStagedCopiesCountedByDisc(t *testing.T) {
+	e, app, _, j := season(t, "move", "E01", "E02", "E03")
+	for i := range j.Outputs {
+		j.Outputs[i].Import = "imported"
+	}
+	if err := e.st.AppendHistory(historyRecord(j)); err != nil {
+		t.Fatal(err)
+	}
+	app.set(func() { app.down = true })
+	e.check(t, ImportCheck{Unknown: 1, Error: "sonarr"})
+}
+
+// Many files do not each wait for a share that hangs.
+func TestLibraryAskedOnceWhileItHangs(t *testing.T) {
+	e, app := twoFilms(t)
+	lib := app.hasFile(t, app.add(1, true), "a.mkv", "Remux-1080p", 1000)
+	e.hang(t, app, lib)
+	client := e.m.rt.Load().radarr
+	looks := &libraryLooks{m: e.m}
+	files := []arr.File{{ID: 1, Path: lib, Size: 1000}, {ID: 2, Path: lib, Size: 1000}}
+	if got, err := looks.at(client, files); !errors.Is(err, errLibraryAway) || !got[0].Unread || !got[1].Unread {
+		t.Fatalf("%+v %v", got, err)
+	}
+	libraryCheckWait = time.Hour
+	answers(t, "a library that is away", func() {
+		if got, err := looks.at(client, files); !errors.Is(err, errLibraryAway) || !got[0].Unread {
+			t.Errorf("%+v %v", got, err)
+		}
+	})
+}
+
+// An app on Windows may spell the staging folder in another case. Its file is
+// the staged one all the same.
+func TestStagingFolderSpelledOtherwise(t *testing.T) {
+	e, _ := twoFilms(t)
+	client := &arr.Client{Kind: arr.Radarr, Cfg: config.ArrApp{PathMap: map[string]string{e.out: `D:\Media`}}}
+	staged := Output{Path: filepath.Join(e.out, "_incoming", "Film", "a.mkv")}
+	for path, want := range map[string]bool{
+		`D:\Media\_incoming\Film\a.mkv`:  true,
+		`d:\media\_INCOMING\film\b.mkv`:  true,
+		`D:\Media\_incoming2\Film\a.mkv`: false,
+		`D:\Media\Movies\Film\a.mkv`:     false,
+	} {
+		if got := e.m.inStaging(client, arr.File{Path: path}, staged); got != want {
+			t.Errorf("%s: %v", path, got)
+		}
+	}
+	if !samePath(client, `d:\media\_INCOMING\film\A.mkv`, staged.Path) {
+		t.Error("not the same file")
 	}
 }
 
