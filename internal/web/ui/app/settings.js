@@ -1,6 +1,6 @@
 // Every setting, in plain groups, with search. The form stays in memory
 // while other pages are open, so unsaved changes are not lost.
-import { $, $$, esc, api, get, post, toast, ask, during, plural, cap } from './lib.js';
+import { $, $$, esc, api, get, post, toast, ask, during, plural, cap, canInstall, updateState } from './lib.js';
 
 const S = (key, label, type, more = {}) => ({ key, label, type, ...more });
 const app = (kind, name) => [
@@ -146,12 +146,14 @@ const SECTIONS = [
     ] },
   ] },
   { title: 'Updates and logging', groups: [{ fields: [
-    S('updates.check', 'Check for updates', 'bool'), S('updates.repo', 'GitHub repository', 'text'), S('updates.token', 'GitHub token', 'secret', { hint: 'Required for a private repository. Read access only' }),
+    S('updates.version', 'Version', 'update', { basic: 1, wide: 1 }),
+    S('updates.check', 'Check for updates', 'bool', { basic: 1 }), S('updates.auto', 'Install updates automatically', 'bool', { basic: 1, hint: 'When no disc is in a drive' }),
+    S('updates.repo', 'GitHub repository', 'text'), S('updates.token', 'GitHub token', 'secret', { hint: 'Required for a private repository. Read access only' }),
     S('log.level', 'Log level', 'select', { options: [['debug', 'Debug'], ['info', 'Info'], ['warn', 'Warning'], ['error', 'Error']] }), S('log.format', 'Log format', 'select', { options: [['text', 'Text'], ['json', 'JSON']] }),
   ] }] },
 ];
 const FIELDS = SECTIONS.flatMap(s => s.groups.flatMap(g => g.fields));
-const CONTROLS = new Set(['app-test', 'sheet-test', 'invite', 'notify-test', 'password', 'token', 'tls']);
+const CONTROLS = new Set(['app-test', 'sheet-test', 'invite', 'notify-test', 'password', 'token', 'tls', 'update']);
 
 const slug = t => t.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 const fid = key => 'f-' + key.replace(/\./g, '-');
@@ -178,6 +180,7 @@ const control = (f, v, locked) => {
     case 'sheet-test': return '<span class="actions"><button type="button" data-sheet-test>Test</button><span role="status" class="small"></span></span>';
     case 'invite': return `<a class="btn" ${at} target="_blank" rel="noopener">Invite bot</a>`;
     case 'notify-test': return '<span class="actions"><button type="button" data-notify>Send test</button><span role="status" class="small"></span></span>';
+    case 'update': return '<span class="actions" data-update><span></span><button type="button">Check now</button><button type="button" class="you" hidden>Install</button><span role="status" class="small"></span></span>';
     case 'tls': return state.tls ? `<span class="small">${state.tls.mode === 'auto' ? 'Self-signed' : 'Custom'}, expires ${esc(new Date(state.tls.expires).toLocaleDateString())}. SHA-256 fingerprint:<br><code>${esc(state.tls.fingerprint)}</code></span>` : '<span class="soft">HTTPS is off</span>';
     case 'password': return '<span class="actions"><input type="password" data-pw="old" placeholder="Current password" aria-label="Current password" autocomplete="current-password"><input type="password" data-pw="new" placeholder="New password (8+ characters)" aria-label="New password" autocomplete="new-password"><button type="button" data-pw="save">Change password</button></span>';
     case 'token': { const is = state.secrets['auth.api_token_hash']; return `<span class="actions"><button type="button" data-token="new">${is ? 'Replace token' : 'Create token'}</button>${is ? '<button type="button" data-token="revoke">Revoke token</button>' : ''}</span><code data-token="value"></code>`; }
@@ -270,6 +273,19 @@ const invite = () => {
 const load = async () => { state = await get('/api/config'); cleared = new Set(); };
 const rebuild = async parent => { const at = root?.parentNode || parent; const old = root; build(); if (at) old ? old.replaceWith(root) : at.append(root); tell(); };
 
+// showUpdate keeps the version row current; none is what to say without an update.
+let status = {};
+export const showUpdate = (s, none) => {
+  status = s;
+  const row = root && $('[data-update]', root), u = s.update;
+  if (!row) return;
+  const [version, state] = $$('span', row), install = $$('button', row)[1];
+  version.textContent = s.version || '';
+  install.hidden = !canInstall(u);
+  if (u || none || state.dataset.tag) state.textContent = u ? [`${u.tag} available`, updateState(u)].filter(Boolean).join('. ') : none || '';
+  state.className = u?.error ? 'small bad' : 'small'; state.dataset.tag = u?.tag || '';
+};
+
 const wire = () => {
   const form = $('form', root);
   form.oninput = () => { invite(); bar(); };
@@ -318,6 +334,10 @@ const wire = () => {
     try { await post('/api/notify/test'); out.className = 'small good'; out.textContent = 'Sent'; } catch (x) { out.className = 'small bad'; out.textContent = x.message; }
     b.disabled = false;
   };
+  const [look, install] = $$('[data-update] button', root);
+  look.onclick = () => during(look, 'Checking…', async () => { status.update = await post('/api/update/check'); showUpdate(status, 'Up to date'); });
+  install.onclick = () => during(install, '', async () => { status.update = await post('/api/update/install'); showUpdate(status); });
+  showUpdate(status);
   const pw = n => $(`[data-pw="${n}"]`, root);
   pw('save').onclick = () => during(pw('save'), 'Changing…', async () => {
     await post('/api/auth/password', { current: pw('old').value, password: pw('new').value });

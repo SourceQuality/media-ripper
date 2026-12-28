@@ -34,14 +34,14 @@ func TestBusy(t *testing.T) {
 	e.waitBusy(t, "")
 
 	e.drv.insert("fp-matrix", "THE_MATRIX")
-	e.waitBusy(t, "disc in progress")
+	e.waitBusy(t, "rip in progress")
 	e.waitDone(t)
 	e.waitEject(t, 1)
 	e.waitBusy(t, "")
 
 	// A disc nobody took out would be ripped again after a restart.
 	e.drv.insert("fp-other", "THE_MATRIX")
-	e.waitBusy(t, "disc in progress")
+	e.waitBusy(t, "rip in progress")
 	if err := e.m.Cancel(e.m.Snapshot().Drives[0].Job.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestBusy(t *testing.T) {
 	if err := e.m.NextDisc("/dev/fake0", "label"); err != nil {
 		t.Fatal(err)
 	}
-	e.waitBusy(t, "choice made for the next disc")
+	e.waitBusy(t, "next disc mode set")
 	if err := e.m.NextDisc("/dev/fake0", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestBusy(t *testing.T) {
 	e.waitBusy(t, "")
 
 	done := e.m.Begin()
-	e.waitBusy(t, "working")
+	e.waitBusy(t, "task running")
 	done()
 	reviewMu.Lock()
 	e.waitBusy(t, "importing")

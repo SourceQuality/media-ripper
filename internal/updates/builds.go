@@ -131,21 +131,11 @@ var errNotOurs = errors.New("belongs to another user")
 
 // verify checks that a build is the file that was downloaded.
 func (d Dir) verify(b Build) error {
-	for _, p := range []string{d.Path, d.file(b)} {
-		st, err := os.Lstat(p)
-		if err != nil {
-			return err
-		}
-		sys, ok := st.Sys().(*syscall.Stat_t)
-		if !ok || int(sys.Uid) != os.Geteuid() {
-			return fmt.Errorf("%s %w", p, errNotOurs)
-		}
-		if st.Mode().Perm()&0o022 != 0 {
-			return fmt.Errorf("%s can be changed by other users", p)
-		}
-		if p != d.Path && !st.Mode().IsRegular() {
-			return fmt.Errorf("%s is not a file", p)
-		}
+	if err := ours(d.Path, os.ModeDir); err != nil {
+		return err
+	}
+	if err := ours(d.file(b), 0); err != nil {
+		return err
 	}
 	sum, err := fileSum(d.file(b))
 	if err != nil {
@@ -153,6 +143,25 @@ func (d Dir) verify(b Build) error {
 	}
 	if sum != b.SHA256 {
 		return fmt.Errorf("%s is damaged", d.file(b))
+	}
+	return nil
+}
+
+// ours checks that nobody else can change path, which has to be of the type
+// given.
+func ours(path string, typ os.FileMode) error {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if st.Mode().Type() != typ {
+		return fmt.Errorf("%s has the wrong file type", path)
+	}
+	if sys, ok := st.Sys().(*syscall.Stat_t); !ok || int(sys.Uid) != os.Geteuid() {
+		return fmt.Errorf("%s %w", path, errNotOurs)
+	}
+	if st.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s can be changed by other users", path)
 	}
 	return nil
 }

@@ -144,6 +144,12 @@ export const during = async (btn, label, fn) => {
   }
 };
 
+// ---- updates ----
+
+export const canInstall = u => !!u?.can_install && (u.state === 'available' || (u.state === 'waiting' && !u.busy));
+export const updateState = u => u.state === 'downloading' ? 'Downloading…' : u.state === 'restarting' ? 'Restarting…'
+  : u.state === 'waiting' ? (u.busy ? `Waiting: ${u.busy}` : 'Installing soon') : u.error ? `Update failed: ${u.error}` : '';
+
 // ---- jobs ----
 
 export const terminal = s => ['done', 'failed', 'skipped', 'cancelled', 'review'].includes(s);

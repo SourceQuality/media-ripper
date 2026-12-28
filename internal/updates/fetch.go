@@ -69,6 +69,9 @@ func (w *Watcher) fetch(ctx context.Context, r *Release) (Build, error) {
 	if err := os.MkdirAll(w.Dir.Path, 0o700); err != nil {
 		return Build{}, err
 	}
+	if err := ours(w.Dir.Path, os.ModeDir); err != nil {
+		return Build{}, err
+	}
 	if w.Dir.verify(b) != nil { // not there yet from before a restart
 		if err := w.download(ctx, r, b); err != nil {
 			return Build{}, fmt.Errorf("download: %w", err)

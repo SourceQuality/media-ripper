@@ -60,9 +60,9 @@ func TestUpdateEndpoints(t *testing.T) {
 	s := &Server{Manager: m}
 	counted := s.count(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { busy = m.Busy() }))
 	for req, want := range map[string]string{
-		"POST /api/jobs/x/cancel":  "working",
-		"PUT /api/config":          "working",
-		"GET /api/jobs/x/logs.zip": "working",
+		"POST /api/jobs/x/cancel":  "task running",
+		"PUT /api/config":          "task running",
+		"GET /api/jobs/x/logs.zip": "task running",
 		"GET /api/status":          "",
 		"POST /api/update/install": "",
 	} {

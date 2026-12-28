@@ -127,10 +127,10 @@ func TestUpdatesByItself(t *testing.T) {
 	quickly(t)
 	g, d := github(t, "v1.1.0"), testDir(t)
 	w := watch(t, g, d, "v1.0.0")
-	w.setBusy("disc in progress")
+	w.setBusy("rip in progress")
 	w.start(t)
 	s := w.waitStatus(t, "waiting for the rip", func(s *Status) bool { return s != nil && s.State == Waiting })
-	if s.Busy != "disc in progress" || !s.Auto || !s.CanInstall || s.Tag != "v1.1.0" {
+	if s.Busy != "rip in progress" || !s.Auto || !s.CanInstall || s.Tag != "v1.1.0" {
 		t.Fatalf("status %+v", s)
 	}
 	w.stays(t, "a disc is in progress")
@@ -343,6 +343,21 @@ func TestOnlyShownWithoutARestart(t *testing.T) {
 	}
 	if g.downloads.Load() != 0 {
 		t.Fatal("downloaded")
+	}
+}
+
+func TestSharedDirectoryIsNotUsed(t *testing.T) {
+	g, d := github(t, "v1.1.0"), testDir(t)
+	if err := os.Chmod(d.Path, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	w := watch(t, g, d, "v1.0.0")
+	r, err := w.Latest(context.Background(), w.Settings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.fetch(context.Background(), r); err == nil || g.downloads.Load() != 0 {
+		t.Fatalf("%v, downloaded %d times", err, g.downloads.Load())
 	}
 }
 

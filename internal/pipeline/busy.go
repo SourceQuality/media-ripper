@@ -46,9 +46,9 @@ func (m *Manager) Busy() string {
 	reviewMu.Unlock()
 	switch {
 	case reading:
-		return "reading files"
+		return "loading previews"
 	case m.asked.Load() > 0:
-		return "working"
+		return "task running"
 	}
 	return ""
 }
@@ -56,9 +56,9 @@ func (m *Manager) Busy() string {
 func (r *runner) busy() string {
 	if !r.idle() {
 		if job := r.current().Snapshot(); job.Stage == StageLabelling {
-			return "disc waiting for labels"
+			return "labels needed"
 		}
-		return "disc in progress"
+		return "rip in progress"
 	}
 	r.mu.Lock()
 	opened, lost, inside, next := r.drv != nil, r.lastErr != "", r.lastState == drive.DiscOK, r.next
@@ -76,7 +76,7 @@ func (r *runner) busy() string {
 		// It would be taken for one that was just put in.
 		return "disc in drive"
 	case next != "":
-		return "choice made for the next disc"
+		return "next disc mode set"
 	}
 	return ""
 }

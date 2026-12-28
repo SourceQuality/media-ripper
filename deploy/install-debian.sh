@@ -56,7 +56,9 @@ fi
 if [ -x "$HERE/bin/media-ripper" ]; then
   install -m 0755 "$HERE/bin/media-ripper" "$PREFIX/bin/media-ripper"
 elif command -v go >/dev/null 2>&1; then
-  (cd "$HERE" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$PREFIX/bin/media-ripper" ./cmd/media-ripper)
+  # The version decides which releases are updates.
+  version="$(git -c safe.directory="$HERE" -C "$HERE" describe --tags --always 2>/dev/null || echo dev)"
+  (cd "$HERE" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$PREFIX/bin/media-ripper" ./cmd/media-ripper)
 else
   echo "no prebuilt bin/media-ripper and no Go toolchain; run 'make build' first" >&2
   exit 1

@@ -55,7 +55,8 @@ type Status struct {
 
 var (
 	checkEvery = 12 * time.Hour
-	// retryAfter is when a check or a download that failed is tried again.
+	// retryAfter is when a check or a download that failed is tried again; a
+	// download then waits twice as long every time, up to checkEvery.
 	retryAfter = time.Hour
 	busyEvery  = 10 * time.Second
 	// quietFor is how long nothing must have been going on before an update
@@ -152,7 +153,7 @@ func (w *Watcher) Install() error {
 	case r == nil:
 		return errors.New("no newer version")
 	case !w.canInstall():
-		return errors.New("updates cannot be installed here")
+		return errors.New("updates cannot be installed on this system")
 	}
 	if err := r.installable(); err != nil {
 		return err
@@ -190,7 +191,8 @@ func (w *Watcher) Run(ctx context.Context) {
 	var (
 		checked            Settings // what the last check went by
 		nextCheck, nextTry time.Time
-		ready              Build     // what was downloaded
+		ready              Build // what was downloaded
+		again              = retryAfter
 		quiet              time.Time // since when nothing has been going on
 	)
 	for {
@@ -215,10 +217,11 @@ func (w *Watcher) Run(ctx context.Context) {
 				}
 				if err != nil {
 					w.fail(r, err)
-					nextTry = now.Add(retryAfter)
+					nextTry = now.Add(min(again, checkEvery))
+					again = min(2*again, checkEvery)
 				} else {
 					w.log().Info("update downloaded", "version", r.Tag)
-					ready, pause = b, 0
+					ready, pause, again = b, 0, retryAfter
 				}
 			}
 			pause = min(pause, max(0, time.Until(nextTry)), busyEvery)
@@ -315,12 +318,15 @@ func (w *Watcher) install(r *Release, b Build) bool {
 }
 
 // errNotVisible is GitHub's 404 for a private repository without a token.
-var errNotVisible = errors.New("repository not visible: private without a token, or no releases")
+var errNotVisible = errors.New("repository not found, private or without releases")
 
 // Check looks for a newer release now.
 func (w *Watcher) Check(ctx context.Context) error {
 	if !w.Settings().Check {
-		return errors.New("checking for updates is off")
+		return errors.New("update check is off")
+	}
+	if _, ok := parse(w.Current); !ok {
+		return fmt.Errorf("build %q has no version number", w.Current)
 	}
 	return w.check(ctx)
 }
