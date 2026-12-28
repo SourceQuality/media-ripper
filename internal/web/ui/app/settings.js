@@ -117,6 +117,7 @@ const SECTIONS = [
   ] },
   { title: 'MakeMKV', groups: [{ fields: [
     S('makemkv.key', 'Registration key', 'secret', { basic: 1, hint: 'Your own key, or the current beta key from the MakeMKV forum' }),
+    S('makemkv.check_key', 'Tell me before a beta key runs out', 'bool', { basic: 1, hint: 'Looks up its last day on the MakeMKV forum, once a day' }),
     S('makemkv.min_length', 'Ignore titles shorter than (seconds)', 'number'), S('makemkv.retries', 'Tries after a read error', 'number'),
     S('makemkv.timeout', 'Give up a title after', 'duration'), S('makemkv.scan_timeout', 'Give up a scan after', 'duration'),
     S('makemkv.binary', 'MakeMKV program', 'text'), S('makemkv.settings_dir', 'Its settings folder', 'text', { hint: 'Leave empty for ~/.MakeMKV' }),

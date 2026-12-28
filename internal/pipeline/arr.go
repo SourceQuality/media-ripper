@@ -39,6 +39,7 @@ func (m *Manager) arrHandoff(ctx context.Context, job *Job) {
 	if client == nil || len(s.Outputs) == 0 {
 		return
 	}
+	defer m.holdFiles(job.ID)()
 	if len(mainOutputs(s.Outputs)) == 0 {
 		// Only extras: they go next to what is already in the library.
 		if item, err := m.ensureInLibrary(ctx, job, client, s.Identity); err == nil {

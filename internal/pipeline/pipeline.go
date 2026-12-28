@@ -56,8 +56,8 @@ type Deps struct {
 	DiscFiles func(device string) ([]udf.File, error)
 	// FFmpeg is the ffmpeg binary for previews (tests use a fake).
 	FFmpeg string
-	// HTTPClient sends to TheDiscDB and reads the Google Sheet (tests point
-	// it at a fake).
+	// HTTPClient sends to TheDiscDB and TMDB, fetches episode pictures and
+	// reads the Google Sheet (tests point it at a fake).
 	HTTPClient *http.Client
 	// ReadDisc lists a disc's files and reads the contents of those want
 	// accepts, up to limit bytes (tests replace the reader).
@@ -94,6 +94,7 @@ type Manager struct {
 	recent  []*Job
 	started time.Time
 	storage storageMonitor
+	beta    betaKeyMonitor
 	// runCtx is Run's context: once it is done the service is stopping,
 	// and jobs ending then are paused, not cancelled.
 	runCtx context.Context
@@ -122,6 +123,15 @@ type Manager struct {
 	// those running when labelling ends.
 	discRead sync.Mutex
 	previews map[*context.CancelFunc]bool
+	// fileReads are the previews reading ripped files, by job; stillSlot
+	// and playSlots limit them. liveMaking lets one live picture be made
+	// at a time.
+	fileReads  map[string]*fileReads
+	stillSlot  chan struct{}
+	playSlots  chan struct{}
+	liveMaking chan struct{}
+	// guides are the seasons looked up lately, for their pictures.
+	guides guideCache
 	// joining are the films whose discs are being put together.
 	joining map[string]bool
 	// checklist is a person's own list of discs, as last read.
@@ -142,7 +152,9 @@ func New(deps Deps) *Manager {
 	if deps.Port == nil {
 		deps.Port = drive.Port
 	}
-	m := &Manager{deps: deps, log: deps.Logger, started: time.Now(), deliverSlot: make(chan struct{}, 1)}
+	m := &Manager{deps: deps, log: deps.Logger, started: time.Now(), deliverSlot: make(chan struct{}, 1),
+		fileReads: map[string]*fileReads{}, stillSlot: make(chan struct{}, 1), playSlots: make(chan struct{}, maxPlaying), liveMaking: make(chan struct{}, 1)}
+	m.beta.wake = make(chan struct{}, 1)
 	m.live = &notify.LiveMessages{File: filepath.Join(deps.Config.StateDir(), "discord-messages.json")}
 	m.SetConfig(deps.Config)
 	return m
@@ -159,11 +171,14 @@ func (m *Manager) SetConfig(cfg *config.Config) []string {
 		restart = prev.cfg.NeedsRestart(cfg)
 	}
 	m.rt.Store(m.build(cfg))
+	m.guides.forget() // another Sonarr or TMDB key may know more
 	if cfg.MakeMKV.WriteSettings {
 		if err := makemkv.WriteSettings(cfg.MakeMKV.SettingsDir, cfg.MakeMKV.Key, makemkv.SelectionString(cfg.Selection.Languages)); err != nil {
 			m.log.Warn("write makemkv settings", "err", err)
 		}
 	}
+	m.lookAtKey(cfg)
+	m.wakeBetaKey()
 	return restart
 }
 
@@ -257,10 +272,11 @@ func (m *Manager) Run(ctx context.Context) error {
 	m.runCtx = ctx
 	m.mu.Unlock()
 	m.cleanWorkspace()
+	m.cleanStills()
 
 	var wg sync.WaitGroup
 	m.resumeFilmSets()
-	wg.Add(7)
+	wg.Add(8)
 	go func() {
 		defer wg.Done()
 		<-ctx.Done()
@@ -281,6 +297,10 @@ func (m *Manager) Run(ctx context.Context) error {
 	go func() {
 		defer wg.Done()
 		m.watchStorage(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		m.watchBetaKey(ctx)
 	}()
 	go func() {
 		defer wg.Done()
@@ -1019,7 +1039,7 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 	log := m.log.With("drive", job.Drive, "job", job.ID)
 	workDir := workDir(cfg, job)
 
-	_ = os.RemoveAll(filepath.Join(cfg.StateDir(), "previews", filepath.Base(job.ID)))
+	m.forgetStills(job.ID)
 	if m.pausedByShutdown(snap) {
 		m.pauseForRestart(ctx, d, job)
 		return snap.Ejected
@@ -1356,6 +1376,7 @@ func (m *Manager) ripPick(ctx context.Context, job *Job, disc *makemkv.Disc, pic
 	dir := filepath.Join(workDir, fmt.Sprintf("t%02d", pick.Title.ID))
 	// An interrupted earlier attempt may have left a partial file here.
 	_ = os.RemoveAll(dir)
+	defer job.watchRip(dir, pick.Title.ID)()
 	var lastErr error
 	for attempt := 0; attempt <= cfg.MakeMKV.Retries; attempt++ {
 		if attempt > 0 {

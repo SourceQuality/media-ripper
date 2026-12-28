@@ -7,6 +7,7 @@ import * as checklist from './checklist.js';
 import * as discPage from './disc.js';
 import * as settings from './settings.js';
 import { openTitle } from './identity.js';
+import { watchLive } from './pictures.js';
 
 const view = $('#view');
 // What the server said last. all: running discs, then the saved history.
@@ -76,6 +77,7 @@ const refresh = async force => {
   }
   running = false;
   draw(); chrome();
+  if (s.status?.pictures) watchLive(page.name === 'now' && !document.hidden ? s.status.drives.map(d => d.job).filter(Boolean) : [], draw);
   if (again) { again = false; refresh(true); return; }
   timer = setTimeout(refresh, document.hidden ? 10000 : 2000);
 };
@@ -175,7 +177,7 @@ document.addEventListener('submit', e => {
   during($('button:not([type])', f), 'Saving…', async () => { await post('/api/series/next', { series: f.dataset.series, season: +f.dataset.n, next }); toast(`The next disc starts with episode ${next}.`); reload(); });
 });
 // A still that cannot be made says so instead of showing a broken picture.
-document.addEventListener('error', e => { if (e.target.matches?.('.thumb img')) e.target.replaceWith('No still'); }, true);
+document.addEventListener('error', e => { if (e.target.matches?.('.thumb img')) e.target.replaceWith(e.target.closest('[data-official]') ? 'No picture' : 'No still'); }, true);
 
 window.addEventListener('hashchange', go);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });

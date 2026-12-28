@@ -97,6 +97,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/jobs/{id}/labels", s.submitLabels)
 	mux.HandleFunc("GET /api/jobs/{id}/titles/{title}/thumb", s.titleThumb)
 	mux.HandleFunc("GET /api/jobs/{id}/titles/{title}/preview", s.titlePreview)
+	mux.HandleFunc("GET /api/jobs/{id}/live", s.livePicture)
+	mux.HandleFunc("GET /api/episodes", s.episodes)
+	mux.HandleFunc("GET /api/episodes/picture", s.episodePicture)
 	mux.HandleFunc("POST /api/jobs/{id}/makemkv-log/send", s.makemkvLogSend)
 	mux.HandleFunc("GET /api/jobs/{id}/contribution", s.contribution)
 	mux.HandleFunc("GET /api/auth/status", s.authStatus)
@@ -153,18 +156,20 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		reviews = append(reviews, j.ID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":   s.Version,
-		"started":   snap.Started,
-		"now":       time.Now(),
-		"drives":    snap.Drives,
-		"recent":    snap.Recent,
-		"reviews":   reviews,
-		"film_sets": s.Manager.FilmSets(),
-		"previews":  s.Manager.PreviewsAvailable() == nil,
-		"mode":      s.Manager.Config().Mode,
-		"finishing": snap.Finishing,
-		"storage":   snap.Storage,
-		"update":    s.Updates.Available(),
+		"version":     s.Version,
+		"started":     snap.Started,
+		"now":         time.Now(),
+		"drives":      snap.Drives,
+		"recent":      snap.Recent,
+		"reviews":     reviews,
+		"film_sets":   s.Manager.FilmSets(),
+		"previews":    s.Manager.PreviewsAvailable() == nil,
+		"pictures":    s.Manager.PicturesAvailable() == nil,
+		"mode":        s.Manager.Config().Mode,
+		"finishing":   snap.Finishing,
+		"storage":     snap.Storage,
+		"makemkv_key": s.Manager.BetaKey(),
+		"update":      s.Updates.Available(),
 	})
 }
 
@@ -690,7 +695,8 @@ func titleID(r *http.Request) (int, bool) {
 	return n, err == nil
 }
 
-// titleThumb is a still from a title of a disc being labelled.
+// titleThumb is a still from a title: of the disc while it is being
+// labelled, of the ripped file afterwards.
 func (s *Server) titleThumb(w http.ResponseWriter, r *http.Request) {
 	t, ok := titleID(r)
 	if !ok {
@@ -707,8 +713,67 @@ func (s *Server) titleThumb(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(b)
 }
 
-// titlePreview streams a title of a disc being labelled from ?start=
-// seconds, converted live for the browser.
+// livePicture is a recent frame of the title a job is ripping. X-Next says
+// in how many seconds there can be a new one. There is none (204) before
+// MakeMKV starts writing.
+func (s *Server) livePicture(w http.ResponseWriter, r *http.Request) {
+	p, ok, err := s.Manager.LivePicture(r.Context(), r.PathValue("id"))
+	w.Header().Set("Cache-Control", "no-store")
+	if !p.Next.IsZero() {
+		w.Header().Set("X-Next", strconv.Itoa(1+int(max(time.Until(p.Next), 0).Seconds())))
+	}
+	switch {
+	case err != nil:
+		writeErr(w, http.StatusNotFound, err)
+	case !ok:
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("X-Title", strconv.Itoa(p.Title))
+		w.Header().Set("X-Position", strconv.Itoa(int(p.At.Seconds())))
+		_, _ = w.Write(p.JPEG)
+	}
+}
+
+func seasonRef(r *http.Request) pipeline.SeasonRef {
+	n := func(name string) int {
+		v, _ := strconv.Atoi(r.URL.Query().Get(name))
+		return max(v, 0)
+	}
+	return pipeline.SeasonRef{TMDBID: n("tmdb_id"), TVDBID: n("tvdb_id"), Season: n("season")}
+}
+
+// episodes lists the episodes of a season (?tvdb_id= or ?tmdb_id=, and
+// ?season=) and which have an official picture.
+func (s *Server) episodes(w http.ResponseWriter, r *http.Request) {
+	g, err := s.Manager.Guide(r.Context(), seasonRef(r))
+	switch no := pipeline.NoGuide(""); {
+	case errors.As(err, &no):
+		writeErr(w, http.StatusNotFound, err)
+	case err != nil:
+		writeErr(w, http.StatusBadGateway, err)
+	default:
+		writeJSON(w, http.StatusOK, g)
+	}
+}
+
+// episodePicture passes on the official picture of an episode.
+func (s *Server) episodePicture(w http.ResponseWriter, r *http.Request) {
+	ep, _ := strconv.Atoi(r.URL.Query().Get("episode"))
+	img, kind, err := s.Manager.EpisodePicture(r.Context(), seasonRef(r), ep)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	w.Header().Set("Content-Type", kind)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	_, _ = w.Write(img)
+}
+
+// titlePreview streams a title from ?start= seconds, converted live for the
+// browser: from the disc while it is being labelled, from the ripped file
+// afterwards.
 func (s *Server) titlePreview(w http.ResponseWriter, r *http.Request) {
 	t, ok := titleID(r)
 	if !ok {
@@ -718,7 +783,7 @@ func (s *Server) titlePreview(w http.ResponseWriter, r *http.Request) {
 	start, _ := strconv.Atoi(r.URL.Query().Get("start"))
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Cache-Control", "no-store")
-	// The first bytes come once ffmpeg has opened the disc; errors before
+	// The first bytes come once ffmpeg has opened the title; errors before
 	// that are reported as JSON.
 	pw := &previewWriter{w: w}
 	if err := s.Manager.Preview(r.Context(), r.PathValue("id"), t, time.Duration(max(start, 0))*time.Second, pw); err != nil && !pw.started {
@@ -731,6 +796,11 @@ func (s *Server) titlePreview(w http.ResponseWriter, r *http.Request) {
 type previewWriter struct {
 	w       http.ResponseWriter
 	started bool
+}
+
+// SetWriteDeadline frees a write that waits for a browser that is paused.
+func (p *previewWriter) SetWriteDeadline(t time.Time) error {
+	return http.NewResponseController(p.w).SetWriteDeadline(t)
 }
 
 func (p *previewWriter) Write(b []byte) (int, error) {

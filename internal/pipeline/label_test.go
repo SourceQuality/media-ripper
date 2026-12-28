@@ -251,8 +251,9 @@ func TestDecisionStopsPreview(t *testing.T) {
 	if d := e.waitDone(t); d.Stage != StageDone || time.Since(start) > 20*time.Second {
 		t.Fatalf("rip after the preview: %s in %s", d.Stage, time.Since(start))
 	}
-	// And no new preview starts once the decision is made.
-	if err := e.m.Preview(context.Background(), j.ID, 0, 0, &bytes.Buffer{}); err == nil {
+	// And no new preview of the disc starts once the decision is made: only
+	// what was ripped can be played.
+	if err := e.m.Preview(context.Background(), j.ID, 2, 0, &bytes.Buffer{}); err == nil {
 		t.Fatal("preview after the decision")
 	}
 }

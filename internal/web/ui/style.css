@@ -111,6 +111,8 @@ label.check { display: inline-flex; gap: .55rem; align-items: center; min-height
 .drive > * { margin: 0; }
 .drive .where { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; }
 .drive .body > * + * { margin-top: .8rem; }
+.drive.has-live { grid-template-columns: 11.5rem minmax(0, 1fr) minmax(0, 20rem); }
+.live figcaption { margin-top: .35rem; }
 .drive.idle { grid-template-columns: 6rem minmax(0, 1fr); align-items: center; }
 .drive.idle .disc.big { --size: 6rem; }
 .now { display: flex; flex-wrap: wrap; gap: .1rem 1.25rem; align-items: baseline; }
@@ -184,11 +186,18 @@ pre { margin: 0; font: .85rem/1.55 var(--code); white-space: pre-wrap; overflow-
 .split { padding: .5rem 1rem; border-radius: .5rem; background: var(--sunk); display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: center; }
 .split input[type=number] { width: 4.2rem; margin: 0 .3rem; }
 .keep-list { list-style: none; padding: 0; }
-.keep-list li { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; align-items: center; padding: .4rem 0; border-top: 1px solid var(--line); }
+.keep-list li { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; padding: 1rem 0; border-top: 1px solid var(--line); }
+.keep-list .fields { flex: 1 1 18rem; display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; align-items: center; align-content: start; }
 .label-list { list-style: none; padding: 0; }
 .label-list li { display: grid; grid-template-columns: 11rem minmax(0, 1fr) minmax(0, 1.4fr) auto; gap: .5rem 1.25rem; align-items: start; padding: 1rem 0; border-top: 1px solid var(--line); }
-.label-list .thumb { display: grid; place-items: center; width: 11rem; aspect-ratio: 16/9; border-radius: .4rem; background: var(--blank); color: var(--soft); font-size: .85rem; overflow: hidden; }
-.label-list .thumb img { width: 100%; height: 100%; object-fit: cover; }
+.label-list .shots { flex-direction: column; }
+/* contain: black bars and all, so that two pictures can be compared. */
+.thumb { display: grid; grid-template: 100% / 100%; place-items: center; width: 100%; aspect-ratio: 16/9; border-radius: .4rem; background: var(--blank); color: var(--soft); font-size: .85rem; text-align: center; overflow: hidden; }
+.thumb img { width: 100%; height: 100%; object-fit: contain; background: #000; }
+.shots { display: flex; gap: .75rem; min-width: 0; }
+.shots figure { margin: 0; width: 11rem; min-width: 0; }
+.shots figcaption { margin-top: .25rem; font-size: .85rem; line-height: 1.35; color: var(--soft); overflow-wrap: anywhere; }
+.shots figcaption button { min-height: 2rem; padding: .1rem 0; font-size: .9rem; }
 .label-list .what { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .label-list .what input[type=text] { flex: 1 1 12rem; }
 .label-list .what input[type=number] { width: 4.2rem; }
@@ -245,7 +254,9 @@ dialog video { width: 100%; max-height: 70dvh; background: #000; border-radius: 
 
 @media (max-width: 60rem) {
   .label-list li { grid-template-columns: 8rem minmax(0, 1fr); }
-  .label-list .thumb { width: 8rem; }
+  .label-list .shots figure { width: 8rem; }
+  .drive.has-live { grid-template-columns: 11.5rem minmax(0, 1fr); }
+  .drive .live { grid-column: 1 / -1; max-width: 30rem; }
   .label-list .what { grid-column: 1 / -1; }
 }
 @media (max-width: 46rem) {
@@ -257,7 +268,7 @@ dialog video { width: 100%; max-height: 70dvh; background: #000; border-radius: 
   main { padding: 1.1rem 1rem 2rem; }
   h1 { font-size: 1.4rem; }
   .panel { padding: 1.1rem; }
-  .drive { grid-template-columns: 6rem minmax(0, 1fr); gap: 1rem; }
+  .drive, .drive.has-live { grid-template-columns: 6rem minmax(0, 1fr); gap: 1rem; }
   .drive .disc.big { --size: 6rem; }
   .drive.idle { grid-template-columns: 4rem minmax(0, 1fr); }
   .drive.idle .disc.big { --size: 4rem; }

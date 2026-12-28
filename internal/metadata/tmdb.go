@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -22,6 +23,8 @@ type TMDB struct {
 	Client   *http.Client
 	Logger   *slog.Logger
 }
+
+var errNotFound = errors.New("tmdb: not found")
 
 // NewTMDB builds a client with sane timeouts.
 func NewTMDB(apiKey, language string, timeout time.Duration) *TMDB {
@@ -65,7 +68,55 @@ type tmdbSeason struct {
 		EpisodeNumber int    `json:"episode_number"`
 		Name          string `json:"name"`
 		Runtime       int    `json:"runtime"`
+		StillPath     string `json:"still_path"`
 	} `json:"episodes"`
+}
+
+// tmdbStills is where the pictures of episodes are, 300 pixels wide.
+const tmdbStills = "https://image.tmdb.org/t/p/w300"
+
+func (s tmdbSeason) list() []Episode {
+	var out []Episode
+	for _, e := range s.Episodes {
+		ep := Episode{Number: e.EpisodeNumber, Title: e.Name, Runtime: time.Duration(e.Runtime) * time.Minute}
+		if strings.HasPrefix(e.StillPath, "/") {
+			ep.Picture = tmdbStills + e.StillPath
+		}
+		out = append(out, ep)
+	}
+	return out
+}
+
+func (t *TMDB) season(ctx context.Context, id, season int) ([]Episode, error) {
+	var s tmdbSeason
+	err := t.get(ctx, "/tv/"+strconv.Itoa(id)+"/season/"+strconv.Itoa(season), nil, &s)
+	return s.list(), err
+}
+
+// Season lists the episodes of a season, with their official pictures; none
+// when TMDB does not know it. A show without a TMDB id is found by its TVDB
+// id.
+func (t *TMDB) Season(ctx context.Context, tmdbID, tvdbID, season int) ([]Episode, error) {
+	if tmdbID == 0 {
+		if tvdbID == 0 {
+			return nil, nil
+		}
+		var found struct {
+			TV []tmdbTV `json:"tv_results"`
+		}
+		if err := t.get(ctx, "/find/"+strconv.Itoa(tvdbID), url.Values{"external_source": {"tvdb_id"}}, &found); err != nil && !errors.Is(err, errNotFound) {
+			return nil, err
+		}
+		if len(found.TV) == 0 {
+			return nil, nil
+		}
+		tmdbID = found.TV[0].ID
+	}
+	eps, err := t.season(ctx, tmdbID, season)
+	if errors.Is(err, errNotFound) {
+		return nil, nil
+	}
+	return eps, err
 }
 
 func (t *TMDB) get(ctx context.Context, path string, q url.Values, out any) error {
@@ -88,7 +139,11 @@ func (t *TMDB) get(ctx context.Context, path string, q url.Values, out any) erro
 	for attempt := 0; attempt < 3; attempt++ {
 		resp, err := t.Client.Do(req)
 		if err != nil {
-			lastErr = err
+			// Without the address, which holds the key.
+			if ue := new(url.Error); errors.As(err, &ue) {
+				err = ue.Err
+			}
+			lastErr = fmt.Errorf("tmdb: %w", err)
 		} else {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 			resp.Body.Close()
@@ -98,7 +153,7 @@ func (t *TMDB) get(ctx context.Context, path string, q url.Values, out any) erro
 			case resp.StatusCode == http.StatusUnauthorized:
 				return fmt.Errorf("tmdb: invalid api key")
 			case resp.StatusCode == http.StatusNotFound:
-				return fmt.Errorf("tmdb: not found")
+				return errNotFound
 			case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 				lastErr = fmt.Errorf("tmdb: http %d", resp.StatusCode)
 			default:
@@ -301,12 +356,10 @@ func (t *TMDB) Identify(ctx context.Context, hint Hint, disc DiscHints) (*Identi
 		if id.Season == 0 {
 			id.Season = 1
 		}
-		var season tmdbSeason
-		if err := t.get(ctx, "/tv/"+strconv.Itoa(best.id)+"/season/"+strconv.Itoa(id.Season), nil, &season); err == nil {
+		if eps, err := t.season(ctx, best.id, id.Season); err == nil {
 			var total time.Duration
 			var n int
-			for _, e := range season.Episodes {
-				ep := Episode{Number: e.EpisodeNumber, Title: e.Name, Runtime: time.Duration(e.Runtime) * time.Minute}
+			for _, ep := range eps {
 				id.Episodes = append(id.Episodes, ep)
 				if ep.Runtime > 0 {
 					total += ep.Runtime

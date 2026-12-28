@@ -179,6 +179,7 @@ func (m *Manager) correctReview(ctx context.Context, snap Job, e ReviewEdit) (Jo
 				return Job{}, "", err
 			}
 			_ = m.deps.Store.DeleteReview(snap.ID)
+			m.forgetStills(snap.ID)
 			return snap, fmt.Sprintf("Saved as %s, but it needs %s, which were not ripped: put the disc back in and it is ripped as %s. The files held for review stay in staging; nothing was imported", editLabel(e), strings.Join(missing, ", "), editLabel(e)), nil
 		}
 		j, err := m.approveReview(ctx, snap.ID, func(job *Job) error { setPlan(job, plan, e); return nil })

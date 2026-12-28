@@ -1,6 +1,7 @@
 // The front page: what needs a person, what each drive is doing, and what
 // just finished.
-import { esc, disc, discFor, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, pickCode, pickName, importFailed, verification, filmName, canRetitle } from './lib.js';
+import { esc, disc, discFor, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, importFailed, verification, filmName, canRetitle } from './lib.js';
+import { liveHTML } from './pictures.js';
 
 const link = j => `#/discs/${encodeURIComponent(j.id)}`;
 const verbs = { rip: 'Ripping', remux: 'Preparing', copy: 'Copying', backup: 'Copying the whole disc', join: 'Joining the discs' };
@@ -42,13 +43,15 @@ export const needs = s => {
   } else if (st?.free_bytes && st.free_bytes < 100e9) {
     add('storage', `Your library has only ${fmtBytes(st.free_bytes)} left`, st.path, '');
   }
+  const key = s.status.makemkv_key;
+  if (key) add('key', key.title, key.detail, `<span class="actions"><a class="btn${key.newer ? ' primary' : ''}" href="${esc(key.url)}" target="_blank" rel="noopener">${key.newer ? 'Get the new key' : 'Look at the forum'}</a>${key.in_settings ? '<a class="btn" href="#/settings/makemkv">Enter a key</a>' : ''}</span>`);
   return out;
 };
 
 // One line per title that stays put while its state moves on.
 const titleLines = j => {
   const picks = picksOf(j), movie = isMovie(j);
-  const outs = Object.fromEntries((j.outputs || []).map(o => [o.title_id, o]));
+  const outs = outputsOf(j);
   const acts = Object.fromEntries((j.activities || []).map(a => [`${a.kind}:${a.item}`, a]));
   const items = new Set();
   const lines = picks.map((p, i) => ({ p, i })).sort((a, b) => (a.p.season || 0) - (b.p.season || 0) || (a.p.episode || 0) - (b.p.episode || 0) || a.i - b.i).map(({ p, i }) => {
@@ -81,8 +84,8 @@ const eta = j => {
 };
 
 const jobPanel = (d, j, detached) => {
-  const share = shareOf(j), busy = share === null && j.stage !== 'labelling';
-  return `<section class="panel drive" data-key="${esc(detached ? j.id : d.path)}">
+  const share = shareOf(j), busy = share === null && j.stage !== 'labelling', live = detached ? '' : liveHTML(j);
+  return `<section class="panel drive${live ? ' has-live' : ''}" data-key="${esc(detached ? j.id : d.path)}">
     <p class="where soft small"><span>${esc(d.model || d.path)}${d.model ? ` (${esc(d.path)})` : ''}</span><span>${detached || j.ejected ? 'The disc is out; the rest happens without it' : ''}</span></p>
     ${disc((share ?? 0) / 100, 'active', 'big' + (busy ? ' busy' : ''))}
     <div class="body">
@@ -98,6 +101,7 @@ const jobPanel = (d, j, detached) => {
         ${detached ? '' : `<button class="danger" data-do="cancel" data-id="${esc(j.id)}" data-name="${esc(heading(j))}">Cancel</button>`}
       </div>
     </div>
+    ${live}
     ${j.contribute || j.stage === 'labelling' ? '' : `<div class="rest" style="grid-column:1/-1">${titleLines(j)}</div>`}
   </section>`;
 };

@@ -10,6 +10,9 @@ type Episode struct {
 	Number  int           `json:"number"`
 	Title   string        `json:"title"`
 	Runtime time.Duration `json:"runtime,omitempty"`
+	// Picture is the address of its official picture. It is looked up when
+	// it is wanted, not saved with a disc.
+	Picture string `json:"-"`
 }
 
 // Identity is what the pipeline learned about the disc.
