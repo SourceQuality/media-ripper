@@ -306,3 +306,42 @@ func TestJobIDsAreUnique(t *testing.T) {
 		seen[id] = true
 	}
 }
+
+// Half of a long cut can be as long as the listed, shorter cut: such a disc
+// is held, not imported as the whole film. Once a person has said it is disc
+// 1 of 2, disc 2 is taken for the other half.
+func TestHalfAsLongAsTheListedCut(t *testing.T) {
+	d1, d2 := halfInfo("LONG_FILM_DISC_1", "2:10:30"), halfInfo("LONG_FILM_DISC_2", "2:36:30")
+	id := longFilm()
+	id.Runtime = 158 * time.Minute
+	for _, first := range []struct{ info, label string }{{d2, "LONG_FILM_DISC_2"}, {halfInfo("LONG_FILM_D2", "2:36:30"), "LONG_FILM_D2"}} {
+		e, _ := filmEnv(t, first.info, id)
+		ctx, cancel := context.WithCancel(context.Background())
+		go e.m.Run(ctx)
+		j := e.rip(t, "fp-2", first.info, first.label)
+		if j.Stage != StageReview || len(filesUnder(filepath.Join(e.out, "radarr"))) != 0 {
+			t.Fatalf("%s: stage=%s, want review", first.label, j.Stage)
+		}
+		if first.label == "LONG_FILM_DISC_2" {
+			edit := ReviewEdit{Kind: metadata.KindMovie, Title: "Long Film", Year: 2001, TMDBID: 120, Part: 2, Parts: 2}
+			if _, _, err := e.m.CorrectTitle(ctx, j.ID, edit); err != nil {
+				t.Fatal(err)
+			}
+			last := e.rip(t, "fp-1", d1, "LONG_FILM_DISC_1")
+			// Whole, but far from the listed length: a person looks once more.
+			if last.Stage != StageReview || last.Part == nil || last.Part.State != partJoined || last.Outputs[0].Duration != 287*time.Minute {
+				t.Fatalf("other half: stage=%s part=%+v outputs=%+v", last.Stage, last.Part, last.Outputs)
+			}
+		}
+		cancel()
+	}
+}
+
+func TestNumberedDisc(t *testing.T) {
+	for label, want := range map[string]bool{"FILM_DISC_2": true, "FILM_DISC2": true, "FILM_D1": true, "FILM DISK 1": true, "FILM_BD2_WS": true,
+		"FILM": false, "KILL_BILL_VOL_1": false, "DUNE_PART_2": false, "FILM_3D": false, "D9": true, "FILM_DVD": false, "APOLLO_13": false} {
+		if got := numberedDisc(Job{Label: label, Identity: longFilm()}); got != want {
+			t.Errorf("%s: %v", label, got)
+		}
+	}
+}

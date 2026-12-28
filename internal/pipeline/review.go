@@ -47,6 +47,9 @@ func needsReview(s Job, rt *runtime) bool {
 		d := s.Selection.Picks[0].Title.Duration
 		if s.Part != nil && s.Part.State == partJoined {
 			d = mainOutputs(s.Outputs)[0].Duration // every disc's part
+		} else if numberedDisc(s) {
+			// Half of a long cut can be as long as the listed, shorter one.
+			return true
 		}
 		d -= s.Identity.Runtime
 		if d < 0 {
