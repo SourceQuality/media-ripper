@@ -196,7 +196,8 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"storage":          snap.Storage,
 		"makemkv_key":      s.Manager.BetaKey(),
 		"update":           s.Updates.Status(),
-		"restart":          s.restartView(r),
+		"restart":          s.restartView(),
+		"next_url":         s.nextURL(r),
 	})
 }
 
@@ -313,6 +314,9 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	restart := s.Manager.SetConfig(&next)
 	s.mu.Lock()
 	s.restartRequired = mergeKeys(s.restartRequired, restart)
+	if s.restarting.State == "failed" {
+		s.restarting = restartState{} // it may work now
+	}
 	s.mu.Unlock()
 	if s.Logger != nil {
 		s.Logger.Info("config saved", "file", path, "restart_required", restart)

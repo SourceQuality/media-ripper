@@ -249,7 +249,11 @@ func runDaemon(cfgPath string, self updates.Process) error {
 		close(webDown)
 	} else {
 		srv := &web.Server{Manager: m, Store: st, Version: version, Logger: log, Updates: watcher,
-			Restart:  func(now bool) { log.Info("restarting"); restart(now) },
+			Restart: func(now bool) {
+				log.Info("restarting")
+				watcher.UseReady()
+				restart(now)
+			},
 			CanStart: ready}
 		hs := &http.Server{Addr: cfg.Web.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		ln, err := net.Listen("tcp", cfg.Web.Listen)
@@ -332,6 +336,9 @@ func canStart(path string, running *config.Config) error {
 	if _, err := store.Open(next.StateDir()); err != nil {
 		return fmt.Errorf("workspace: %w", err)
 	}
+	if err := os.MkdirAll(next.RipDir(), 0o775); err != nil {
+		return fmt.Errorf("workspace: %w", err)
+	}
 	if !next.Web.Enabled {
 		return nil
 	}
@@ -340,18 +347,53 @@ func canStart(path string, running *config.Config) error {
 			return fmt.Errorf("certificate: %w", err)
 		}
 	}
-	host, port, err := net.SplitHostPort(next.Web.Listen)
+	now := ""
+	if running.Web.Enabled {
+		now = running.Web.Listen
+	}
+	return canListen(next.Web.Listen, now)
+}
+
+// canListen says why the web UI could not listen on addr once the address it
+// uses now, "" for none, is free again.
+func canListen(addr, now string) error {
+	to, err := net.ResolveTCPAddr("tcp", addr)
 	if err != nil {
 		return err
 	}
-	if _, now, _ := net.SplitHostPort(running.Web.Listen); running.Web.Enabled && now == port {
-		port = "0" // the one in use now is free again by then
+	all := func(ip net.IP) bool { return ip == nil || ip.IsUnspecified() }
+	if cur, err := net.ResolveTCPAddr("tcp", now); err == nil && now != "" && cur.Port == to.Port {
+		switch {
+		case all(cur.IP) || cur.IP.Equal(to.IP):
+			// Nobody else has the port there. Is it an address of this machine?
+			addr = (&net.TCPAddr{IP: to.IP, Zone: to.Zone}).String()
+		case all(to.IP):
+			// This app is in the way of trying.
+			if listeners(to.Port) > 1 {
+				return fmt.Errorf("listen %s: %w", addr, syscall.EADDRINUSE)
+			}
+			return nil
+		}
 	}
-	ln, err := net.Listen("tcp", net.JoinHostPort(host, port))
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
 	return ln.Close()
+}
+
+// listeners counts who listens on a port, on any address.
+func listeners(port int) (n int) {
+	for _, file := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+		data, _ := os.ReadFile(file)
+		for _, line := range strings.Split(string(data), "\n") {
+			// "0: 0100007F:1F90 00000000:0000 0A …", 0A for listening
+			if f := strings.Fields(line); len(f) > 3 && f[3] == "0A" && strings.HasSuffix(f[1], fmt.Sprintf(":%04X", port)) {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 func checkTools(cfg *config.Config, log *slog.Logger) error {

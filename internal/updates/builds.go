@@ -244,6 +244,9 @@ func (d Dir) use(b Build, running string) error {
 		s = state{}
 	}
 	prev := s.Current
+	if prev != nil && *prev == b {
+		return nil // done already
+	}
 	if prev != nil && prev.Version != running {
 		prev = nil // the installed program is running
 	}

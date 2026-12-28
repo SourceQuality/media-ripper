@@ -280,7 +280,11 @@ const rebuild = async parent => { const at = root?.parentNode || parent; const o
 // that is written again loses its selection.
 let status = {};
 const put = (e, text) => { if (e.textContent !== text) e.textContent = text; };
-export const show = s => { status = s; if (root) { showUpdate(); showRestart(); } };
+export const show = s => {
+  if (state && status.started && s.started !== status.started) state.restart_required = [];
+  status = s;
+  if (root) { showUpdate(); showRestart(); }
+};
 
 // showRestart offers the restart that some of the saved settings need.
 const showRestart = () => {
@@ -291,9 +295,14 @@ const showRestart = () => {
   go.hidden = r?.state === 'restarting';
   if (!('busy' in go.dataset)) put(go, waiting ? 'Restart now' : 'Restart');
 };
-const after = { 'rip in progress': 'It resumes after the restart. The current title starts over.', 'disc in drive': 'The disc is read again after the restart.' };
+const after = busy => {
+  if (busy === 'disc in drive') return 'The disc is read again after the restart.';
+  if (busy !== 'rip in progress' && busy !== 'copying') return '';
+  if (!state.config.output.resume || state.restart_required.includes('workspace')) return 'Unfinished titles will be lost.';
+  return 'It resumes after the restart.' + (busy === 'copying' ? '' : ' The current title starts over.');
+};
 const whenBusy = busy => new Promise(done => {
-  const d = dialog(`<h2>Restart now?</h2><p>${esc(cap(busy))}. ${after[busy] || ''}</p>
+  const d = dialog(`<h2>Restart now?</h2><p>${esc(cap(busy))}. ${after(busy)}</p>
     <div class="actions end"><button data-close>Cancel</button><button data-pick="wait">Restart when idle</button><button class="primary" data-pick="now">Restart now</button></div>`, 'ask');
   let pick = null;
   $$('[data-pick]', d).forEach(b => b.onclick = () => { pick = { [b.dataset.pick]: true }; d.close(); });
@@ -307,6 +316,7 @@ const restart = async () => {
     r = await post('/api/restart', pick);
   }
   status.restart = r;
+  status.next_url = r.next_url || status.next_url;
 };
 
 // showUpdate keeps the version row current; none is what to say without an update.
@@ -328,7 +338,7 @@ const wire = () => {
       const r = await api('PUT', '/api/config', { config: collect(), clear_secrets: removed() });
       state = r; cleared = new Set();
       await rebuild();
-      toast(r.restart_required.length ? 'Saved. Restart required.' : 'Saved');
+      toast('Saved');
     });
   };
   $('[data-undo]', root).onclick = async () => { cleared = new Set(); await rebuild(); };
@@ -372,8 +382,10 @@ const wire = () => {
   install.onclick = () => during(install, '', async () => { const u = await post('/api/update/install'); status.update = u; showUpdate(); });
   showUpdate();
   const [cancel, go] = $$('[data-restart] button', root);
-  go.onclick = async () => { await during(go, '', restart); showRestart(); };
-  cancel.onclick = async () => { await during(cancel, '', async () => { const r = await api('DELETE', '/api/restart'); status.restart = r; }); showRestart(); };
+  // The button that was pressed may be gone afterwards; the keyboard stays here.
+  const press = (b, fn) => async () => { await during(b, '', fn); showRestart(); if (document.activeElement === document.body) [go, cancel].find(x => !x.hidden)?.focus(); };
+  go.onclick = press(go, restart);
+  cancel.onclick = press(cancel, async () => { const r = await api('DELETE', '/api/restart'); status.restart = r; });
   showRestart();
   const pw = n => $(`[data-pw="${n}"]`, root);
   pw('save').onclick = () => during(pw('save'), 'Changing…', async () => {

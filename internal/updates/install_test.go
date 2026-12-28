@@ -467,6 +467,35 @@ func TestNotWhileSomebodyUsesTheApp(t *testing.T) {
 	w.waitRestart(t)
 }
 
+// An app that restarts for another reason starts the update that waits.
+func TestRestartWhileAnUpdateWaits(t *testing.T) {
+	quickly(t)
+	for _, asked := range []bool{false, true} {
+		g, d := github(t, "v1.1.0"), testDir(t)
+		use(t, d, put(t, d, "v1.0.5"), "v1.0.0")
+		w := watch(t, g, d, "v1.0.5")
+		w.setBusy("rip in progress")
+		w.set.Store(&Settings{Check: true, Auto: !asked, Repo: "o/r"})
+		w.start(t)
+		if asked {
+			w.waitStatus(t, "finding it", func(s *Status) bool { return s != nil })
+			w.UseReady()
+			if got := picked(t, d, "v1.0.0", true); got != "v1.0.5" {
+				t.Fatalf("%s runs, and nobody asked for it", got)
+			}
+			if err := w.Install(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w.waitStatus(t, "waiting", func(s *Status) bool { return s != nil && s.State == Waiting })
+		w.UseReady()
+		w.UseReady() // as when both restart at the same time
+		if s, err := d.load(); err != nil || s.Current.Version != "v1.1.0" || s.Previous == nil || s.Previous.Version != "v1.0.5" {
+			t.Fatalf("asked %v: %+v, %v", asked, s, err)
+		}
+	}
+}
+
 func TestErrorsLeaveOutTheSignedAddress(t *testing.T) {
 	g := github(t, "v1.1.0")
 	to := httptest.NewServer(http.RedirectHandler("http://127.0.0.1:1/file?sig=SECRET", http.StatusFound))

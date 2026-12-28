@@ -98,6 +98,7 @@ type Watcher struct {
 	latest *Release
 	warned bool
 	wanted string // the id of the release a person asked for
+	ready  Build  // the update that is downloaded
 	state  string
 	busy   string
 	err    error
@@ -201,7 +202,6 @@ func (w *Watcher) Run(ctx context.Context) {
 	var (
 		checked            Settings // what the last check went by
 		nextCheck, nextTry time.Time
-		ready              Build // what was downloaded
 		again              = retryAfter
 		quiet              time.Time // since when nothing has been going on
 	)
@@ -218,7 +218,7 @@ func (w *Watcher) Run(ctx context.Context) {
 			w.set("", "", nil)
 			quiet = time.Time{}
 			pause = min(pause, busyEvery) // the settings may change
-		} else if ready != r.build() {
+		} else if ready := w.downloaded(); ready != r.build() {
 			if !now.Before(nextTry) {
 				w.set(Downloading, "", nil)
 				b, err := w.fetch(ctx, r)
@@ -231,7 +231,8 @@ func (w *Watcher) Run(ctx context.Context) {
 					again = min(2*again, checkEvery)
 				} else {
 					w.log().Info("update downloaded", "version", r.Tag)
-					ready, pause, again = b, 0, retryAfter
+					w.setDownloaded(b)
+					pause, again = 0, retryAfter
 				}
 			}
 			pause = min(pause, max(0, time.Until(nextTry)), busyEvery)
@@ -246,7 +247,8 @@ func (w *Watcher) Run(ctx context.Context) {
 				if w.install(r, ready) {
 					return
 				}
-				ready, nextTry = Build{}, now.Add(retryAfter)
+				w.setDownloaded(Build{})
+				nextTry = now.Add(retryAfter)
 			} else {
 				w.set(Waiting, "", nil)
 			}
@@ -309,6 +311,30 @@ func (w *Watcher) unused(now time.Time) time.Duration {
 		return quietFor
 	}
 	return now.Sub(w.Used())
+}
+
+func (w *Watcher) downloaded() Build {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.ready
+}
+
+func (w *Watcher) setDownloaded(b Build) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.ready = b
+}
+
+// UseReady is for a restart that has another reason: it switches to the
+// update that waits to be installed, if it is downloaded.
+func (w *Watcher) UseReady() {
+	r := w.due()
+	if r == nil || w.downloaded() != r.build() {
+		return
+	}
+	if err := w.Dir.use(r.build(), w.Current); err != nil {
+		w.log().Error("update not used", "version", r.Tag, "err", err)
+	}
 }
 
 func (w *Watcher) set(state, busy string, err error) {

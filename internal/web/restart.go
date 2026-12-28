@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -19,8 +20,8 @@ type restartState struct {
 	State string `json:"state"`
 	Busy  string `json:"busy,omitempty"`
 	Error string `json:"error,omitempty"`
-	// URL is where the web page is after the restart, if that changes.
-	URL string `json:"url,omitempty"`
+	// NextURL is where the web page is after the restart, if that changes.
+	NextURL string `json:"next_url,omitempty"`
 }
 
 var restartEvery = 2 * time.Second // tests
@@ -61,7 +62,9 @@ func (s *Server) restart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, restartState{State: "busy", Busy: busy})
 		return
 	}
-	writeJSON(w, http.StatusAccepted, s.restartLocked(r))
+	view := s.restarting
+	view.NextURL = s.nextURL(r)
+	writeJSON(w, http.StatusAccepted, view)
 }
 
 // cancelRestart ends the waiting for a restart.
@@ -71,7 +74,7 @@ func (s *Server) cancelRestart(w http.ResponseWriter, r *http.Request) {
 	if s.restarting.State != "restarting" {
 		s.restarting = restartState{}
 	}
-	writeJSON(w, http.StatusOK, s.restartLocked(r))
+	writeJSON(w, http.StatusOK, s.restartLocked())
 }
 
 // restartWhenIdle restarts once nothing is going on, unless that is called
@@ -114,23 +117,23 @@ func (s *Server) canStart() error {
 }
 
 // restartLocked is the restart that was asked for, nil for none.
-func (s *Server) restartLocked(r *http.Request) *restartState {
+func (s *Server) restartLocked() *restartState {
 	if s.restarting.State == "" {
 		return nil
 	}
 	out := s.restarting
-	out.URL = s.nextURL(r)
 	return &out
 }
 
-func (s *Server) restartView(r *http.Request) *restartState {
+func (s *Server) restartView() *restartState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.restartLocked(r)
+	return s.restartLocked()
 }
 
-// nextURL is the address of the web page after a restart, "" when it stays
-// the same or cannot be known, as behind a proxy.
+// nextURL is the address that the saved settings give the web page after the
+// next restart, "" when it stays the same or cannot be known, as behind a
+// proxy.
 func (s *Server) nextURL(r *http.Request) string {
 	local, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
 	if !ok {
@@ -141,9 +144,15 @@ func (s *Server) nextURL(r *http.Request) string {
 		return ""
 	}
 	host, port, err := net.SplitHostPort(r.Host)
+	if err != nil { // browsers leave the usual port out
+		host, port = strings.Trim(r.Host, "[]"), "80"
+		if s.TLS != nil {
+			port = "443"
+		}
+	}
 	cfg := s.Manager.Config()
-	_, next, err2 := net.SplitHostPort(cfg.Web.Listen)
-	if err != nil || err2 != nil || port != runs || !cfg.Web.Enabled {
+	_, next, err := net.SplitHostPort(cfg.Web.Listen)
+	if err != nil || port != runs || !cfg.Web.Enabled {
 		return ""
 	}
 	https := cfg.Web.TLS != "off"

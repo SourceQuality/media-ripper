@@ -1,5 +1,5 @@
 // Starts the page: routes, the loop that keeps it current, and the buttons.
-import { $, $$, api, get, post, jobURL, morph, toast, ask, during, terminal, shareOf, heading } from './lib.js';
+import { $, $$, esc, api, get, post, jobURL, morph, toast, ask, during, terminal, shareOf, heading } from './lib.js';
 import * as now from './now.js';
 import * as discs from './discs.js';
 import * as sets from './sets.js';
@@ -81,8 +81,13 @@ const refresh = async force => {
     if (page.name === 'checklist' && (force || Date.now() - listAt > 60000)) loadList().catch(e => { s.checklistError = e.message; draw(); });
     misses = 0; $('#offline').hidden = true;
   } catch (e) {
-    if (++misses > 1 && s.status?.restart?.url && !editing()) { location.href = s.status.restart.url + location.hash; return; }
-    if (misses > 1) { $('#offline').textContent = `${e.message} Reconnecting…`; $('#offline').hidden = false; }
+    if (++misses > 1) {
+      // Saved settings can give the page another address, from the next restart on.
+      const url = s.status?.next_url;
+      morph($('#offline'), `<span>${esc(e.message)} Reconnecting…</span> ${url ? `<a href="${esc(url + location.hash)}">Open ${esc(url)}</a>` : '<button class="plain" data-do="reload">Reload</button>'}`);
+      $('#offline').hidden = false;
+      if (url && !editing() && await answers(url)) { location.href = url + location.hash; return; }
+    }
   }
   running = false;
   draw(); chrome();
@@ -91,6 +96,7 @@ const refresh = async force => {
   timer = setTimeout(refresh, document.hidden ? 10000 : 2000);
 };
 const reload = () => refresh(true);
+const answers = url => fetch(url, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(2000) }).then(() => true, () => false);
 // After a restart the page is loaded again, but not under a person's hands.
 let started = '';
 const editing = () => settings.dirty() || (page.name === 'discs' && page.id) || sets.unsaved(s)
@@ -156,6 +162,7 @@ const actions = {
     during(b, '', async () => { await post('/api/discs/forget', { fingerprint: b.dataset.fp }); toast('Re-rip allowed'); });
   },
   install: b => during(b, '', async () => { const u = await post('/api/update/install'); s.status.update = u; draw(); }),
+  reload: () => location.reload(),
   filter: b => { discs.view.filter = b.dataset.filter; discs.view.shown = 60; draw(); },
   'season-pick': b => { const f = b.closest('form'); $('input', f).value = b.dataset.ep; sets.view.next[sets.keyOf(f.dataset.series, f.dataset.n)] = +b.dataset.ep; draw(); },
   more: () => { discs.view.shown += 60; draw(); },

@@ -10,6 +10,41 @@ import (
 	"github.com/sourcequality/media-ripper/internal/config"
 )
 
+// The port in use is free again after a restart, but only this app's.
+func TestCanListen(t *testing.T) {
+	own, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer own.Close()
+	now := own.Addr().String()
+	_, port, _ := net.SplitHostPort(now)
+	try := func(addr, now, want string) {
+		t.Helper()
+		if err := canListen(addr, now); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%s instead of %s: %v, want %q", addr, now, err, want)
+		}
+	}
+	try(now, now, "")
+	try(":"+port, now, "")
+	try("0.0.0.0:"+port, now, "")
+	try("127.0.0.2:"+port, now, "")
+	try("192.0.2.1:"+port, now, "assign")
+	try("192.0.2.1:"+port, ":"+port, "assign")
+	try("127.0.0.1:"+port, ":"+port, "")
+	try(now, "", "in use")
+
+	other, err := net.Listen("tcp", "127.0.0.2:"+port)
+	if err != nil {
+		t.Skip(err)
+	}
+	defer other.Close()
+	try(now, now, "")
+	try(":"+port, now, "in use")
+	try("0.0.0.0:"+port, now, "in use")
+	try("127.0.0.2:"+port, now, "in use")
+}
+
 // A restart from the web UI must not end in an app that does not come up.
 func TestCanStart(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -38,6 +73,10 @@ func TestCanStart(t *testing.T) {
 		{"missing certificate", func(c *config.Config) { c.Web.TLS, c.Web.TLSCert, c.Web.TLSKey = "files", "/none.crt", "/none.key" }, "certificate"},
 		{"web UI off", func(c *config.Config) { c.Web.Enabled, c.Web.Listen = false, "192.0.2.1:1" }, ""},
 		{"workspace is a file", func(c *config.Config) { c.Workspace = "/dev/null/x" }, "workspace"},
+		{"no folder for rips", func(c *config.Config) {
+			_ = os.MkdirAll(c.StateDir(), 0o755)
+			_ = os.Symlink("/none/rips", c.RipDir())
+		}, "workspace"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

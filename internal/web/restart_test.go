@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,6 +34,7 @@ type restartTest struct {
 func newRestartTest(t *testing.T) *restartTest {
 	cfg := config.Default()
 	cfg.Output.Path, cfg.Workspace, cfg.Auth.Enabled = t.TempDir(), t.TempDir(), false
+	cfg.Path = filepath.Join(t.TempDir(), "config.yaml")
 	st, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +92,7 @@ func TestRestartWhenIdle(t *testing.T) {
 	if _, st := rt.do("GET", "/api/status?lean=1", ""); st["restart"] != nil {
 		t.Fatalf("status: %v", st["restart"])
 	}
-	if code, r := rt.do("POST", "/api/restart", ""); code != 202 || r["state"] != "restarting" || r["url"] != "https://127.0.0.1:8080/" {
+	if code, r := rt.do("POST", "/api/restart", ""); code != 202 || r["state"] != "restarting" || r["next_url"] != "https://127.0.0.1:8080/" {
 		t.Fatalf("%d %v", code, r)
 	}
 	rt.restarts(true)
@@ -167,6 +170,16 @@ func TestRestartWithSettingsThatDoNotStart(t *testing.T) {
 		}
 	}
 	rt.restarts(false)
+
+	// It may work with other settings.
+	cfg, _ := json.Marshal(map[string]any{"config": rt.m.Config()})
+	if code, r := rt.do("PUT", "/api/config", string(cfg)); code != 200 {
+		t.Fatalf("%d %v", code, r)
+	}
+	_, st := rt.do("GET", "/api/status?lean=1", "")
+	if st["restart"] != nil || st["next_url"] != "https://127.0.0.1:8080/" {
+		t.Fatalf("after a save: %v, %v", st["restart"], st["next_url"])
+	}
 	rt.server.Restart = nil
 	if code, _ := rt.do("POST", "/api/restart", ""); code != 404 {
 		t.Fatal(code)
@@ -179,15 +192,19 @@ func TestAddressAfterRestart(t *testing.T) {
 		enabled     bool
 		runsTLS     bool
 		host, want  string
+		port        int // that it runs on, 0 for 8080
 	}{
-		{"0.0.0.0:8080", "off", true, false, "nas:8080", ""},
-		{":9090", "off", true, false, "nas:8080", "http://nas:9090/"},
-		{":8080", "auto", true, false, "nas:8080", "https://nas:8080/"},
-		{":8080", "off", true, true, "nas:8080", "http://nas:8080/"},
-		{":8443", "files", true, true, "[fd00::1]:8080", "https://[fd00::1]:8443/"},
-		{":9090", "auto", true, true, "rip.example.com", ""}, // a proxy
-		{":9090", "auto", true, true, "nas:443", ""},
-		{":9090", "off", false, false, "nas:8080", ""},
+		{"0.0.0.0:8080", "off", true, false, "nas:8080", "", 0},
+		{":9090", "off", true, false, "nas:8080", "http://nas:9090/", 0},
+		{":8080", "auto", true, false, "nas:8080", "https://nas:8080/", 0},
+		{":8080", "off", true, true, "nas:8080", "http://nas:8080/", 0},
+		{":8443", "files", true, true, "[fd00::1]:8080", "https://[fd00::1]:8443/", 0},
+		{":9090", "auto", true, true, "rip.example.com", "", 0}, // a proxy
+		{":9090", "auto", true, true, "nas:443", "", 0},
+		{":9090", "off", false, false, "nas:8080", "", 0},
+		{":8443", "auto", true, true, "nas", "https://nas:8443/", 443},
+		{":443", "auto", true, false, "[fd00::1]", "https://[fd00::1]:443/", 80},
+		{":80", "off", true, false, "nas", "", 80},
 	} {
 		cfg := config.Default()
 		cfg.Output.Path, cfg.Workspace = t.TempDir(), t.TempDir()
@@ -205,7 +222,7 @@ func TestAddressAfterRestart(t *testing.T) {
 		if got := s.nextURL(r); got != "" {
 			t.Fatalf("without a local address: %q", got)
 		}
-		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(10, 0, 0, 5), Port: 8080}))
+		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(10, 0, 0, 5), Port: cmp.Or(c.port, 8080)}))
 		if got := s.nextURL(r); got != c.want {
 			t.Errorf("%+v: got %q", c, got)
 		}
