@@ -321,7 +321,7 @@ func TestOwnerGetsTheDetails(t *testing.T) {
 		}
 		return out
 	}
-	for _, typ := range []string{"storage", "expiring", "drive_lost", "drive_back"} {
+	for _, typ := range []string{"storage", "expiring", "drive_lost", "drive_back", "makemkv_key"} {
 		if m := send(Event{Type: typ, Title: "x", Summary: "s"}); len(m) != 1 || m["owner"] == "" && typ != "storage" {
 			t.Fatalf("%s went to %v", typ, m)
 		}
@@ -361,5 +361,26 @@ func TestNoOwnerKeepsOneChannel(t *testing.T) {
 	}
 	if d := got.body[0]["embeds"].([]any)[0].(map[string]any)["description"]; d != "exit status 11" {
 		t.Fatalf("failure text changed: %v", d)
+	}
+}
+
+// The notice about MakeMKV's beta key links to the forum post everywhere.
+func TestBetaKeyNoticeLinks(t *testing.T) {
+	const post = "https://forum.example/post"
+	discord, got := discordServer(t, 200)
+	var click, body string
+	ntfy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		click, body = r.Header.Get("Click"), r.Header.Get("Title")+"\n"+string(data)
+	}))
+	defer ntfy.Close()
+	n := &Notifier{NtfyURL: ntfy.URL, Discord: &Discord{BotToken: "tok", ChannelID: "1", apiBase: discord.URL}}
+	n.Send(context.Background(), Event{Type: "makemkv_key", Title: "The key runs out", Summary: "Its last day is near.", URL: post})
+	if click != post || body != "The key runs out\nIts last day is near.\n"+post {
+		t.Fatalf("ntfy: click %q, message %q", click, body)
+	}
+	embed := got.body[0]["embeds"].([]any)[0].(map[string]any)
+	if desc, _ := embed["description"].(string); !strings.Contains(desc, "Its last day is near.") || !strings.Contains(desc, "("+post+")") {
+		t.Fatalf("discord: %v", embed)
 	}
 }

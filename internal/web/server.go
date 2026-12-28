@@ -152,19 +152,20 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		reviews = append(reviews, j.ID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":   s.Version,
-		"started":   snap.Started,
-		"now":       time.Now(),
-		"drives":    snap.Drives,
-		"recent":    snap.Recent,
-		"reviews":   reviews,
-		"film_sets": s.Manager.FilmSets(),
-		"previews":  s.Manager.PreviewsAvailable() == nil,
-		"pictures":  s.Manager.PicturesAvailable() == nil,
-		"mode":      s.Manager.Config().Mode,
-		"finishing": snap.Finishing,
-		"storage":   snap.Storage,
-		"update":    s.Updates.Available(),
+		"version":     s.Version,
+		"started":     snap.Started,
+		"now":         time.Now(),
+		"drives":      snap.Drives,
+		"recent":      snap.Recent,
+		"reviews":     reviews,
+		"film_sets":   s.Manager.FilmSets(),
+		"previews":    s.Manager.PreviewsAvailable() == nil,
+		"pictures":    s.Manager.PicturesAvailable() == nil,
+		"mode":        s.Manager.Config().Mode,
+		"finishing":   snap.Finishing,
+		"storage":     snap.Storage,
+		"makemkv_key": s.Manager.BetaKey(),
+		"update":      s.Updates.Available(),
 	})
 }
 

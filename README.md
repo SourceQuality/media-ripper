@@ -273,6 +273,12 @@ Useful knobs:
   you put that there.
 - `notify.ntfy_url` or `notify.webhook_url` for a push when a disc is done
   or fails.
+- `makemkv.check_key` (on by default) warns before a beta key runs out. While
+  one is in use, its last day is read from the
+  [forum post](https://forum.makemkv.com/forum/viewtopic.php?t=1053) once a
+  day. From a week before, the **Now** page and your notifications say so with
+  a link to the post, and again when the new key is there. If the forum cannot
+  be read, **Setup check** says that.
 
 Secrets can be passed as `MR_TMDB_API_KEY`, `MR_MAKEMKV_KEY` and friends
 instead of being written into the file.
@@ -331,8 +337,9 @@ as a JPEG (204 when there is none), `/api/jobs/{id}/titles/{n}/thumb` and
 `/preview?start=60` a still and a video of a title.
 
 State lives in `workspace/state/`: `history.jsonl`, `discs.json` (ripped
-fingerprints), `series.json` (next episode per season) and `filmsets.json`
-(films waiting for more discs). All plain JSON;
+fingerprints), `series.json` (next episode per season), `filmsets.json`
+(films waiting for more discs) and `beta-keys.json` (when MakeMKV's beta keys
+run out). All plain JSON;
 delete an entry to make the daemon forget it.
 
 ## HTTPS

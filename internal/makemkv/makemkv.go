@@ -336,40 +336,58 @@ func (c *Client) run(ctx context.Context, args []string, onLine func(key string,
 	return lines, nil
 }
 
+// settingsDir is where settings.conf lives: dir, or ~/.MakeMKV when empty.
+func settingsDir(dir string) (string, error) {
+	if dir != "" {
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".MakeMKV"), nil
+}
+
+// readSettings returns the values in a settings.conf as they are written
+// there, quotes included, and the order of their names. A missing file has
+// none.
+func readSettings(path string) (values map[string]string, order []string) {
+	values = map[string]string{}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return values, nil
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		if _, dup := values[k]; !dup {
+			order = append(order, k)
+		}
+		values[k] = strings.TrimSpace(v)
+	}
+	return values, order
+}
+
 // WriteSettings writes ~/.MakeMKV/settings.conf so makemkvcon has its key and
 // track selection without any interactive step. Existing unrelated keys are
 // preserved.
 func WriteSettings(dir, key, selection string) error {
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		dir = filepath.Join(home, ".MakeMKV")
+	dir, err := settingsDir(dir)
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	path := filepath.Join(dir, "settings.conf")
-	existing := map[string]string{}
-	var order []string
-	if data, err := os.ReadFile(path); err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			k, v, ok := strings.Cut(line, "=")
-			if !ok {
-				continue
-			}
-			k = strings.TrimSpace(k)
-			if _, dup := existing[k]; !dup {
-				order = append(order, k)
-			}
-			existing[k] = strings.TrimSpace(v)
-		}
-	}
+	existing, order := readSettings(path)
 	set := func(k, v string) {
 		if _, ok := existing[k]; !ok {
 			order = append(order, k)
