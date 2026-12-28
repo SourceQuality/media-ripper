@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sourcequality/media-ripper/internal/config"
 	"github.com/sourcequality/media-ripper/internal/drive"
 	"github.com/sourcequality/media-ripper/internal/makemkv"
+	"github.com/sourcequality/media-ripper/internal/selector"
 )
 
 // A restart is not a cancel: a job the service stops in the middle is
@@ -24,6 +26,21 @@ import (
 
 // jobFile is a paused job's snapshot, kept in its workspace.
 const jobFile = "job.json"
+
+// readPaused returns the paused job in a workspace.
+func readPaused(dir string) (*Job, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, jobFile))
+	st, ok := readResumeState(dir)
+	if err != nil || !ok || !st.Interrupted {
+		return nil, false
+	}
+	job := &Job{}
+	if json.Unmarshal(data, job) != nil {
+		return nil, false
+	}
+	job.titleChange = st.TitleChange
+	return job, true
+}
 
 // shuttingDown reports whether the service is stopping.
 func (m *Manager) shuttingDown() bool {
@@ -39,7 +56,7 @@ func (m *Manager) pausedByShutdown(s Job) bool {
 	case StageDone, StageReview, StageSkipped:
 		return false
 	}
-	return m.shuttingDown()
+	return !s.cancelled && m.shuttingDown()
 }
 
 // pauseForRestart keeps what a job needs to carry on after the restart:
@@ -59,15 +76,24 @@ func (m *Manager) pauseForRestart(ctx context.Context, d drive.Drive, job *Job) 
 	_ = d.Lock(false)
 }
 
-// savePaused keeps a job in its workspace, if it has got that far.
+// savePaused keeps a job in its workspace, if it has got that far or would
+// not start the same way again.
 func (m *Manager) savePaused(job *Job, snap Job) {
 	cfg, dir := job.rt.cfg, workDir(job.rt.cfg, job)
+	switch {
+	case snap.onlyRead():
+		return
+	case snap.restarting:
+		m.endPause(dir, nil) // its corrected title decides what is ripped
+		return
+	}
 	_, err := os.Stat(filepath.Join(dir, resumeFile))
 	if err != nil {
-		if !snap.Manual || snap.Contribute || snap.Fingerprint == "" || !cfg.Output.Resume {
+		if !snap.Manual && !snap.again || snap.Fingerprint == "" || !cfg.Output.Resume {
 			return
 		}
-		// Nothing is ripped yet, but a person wants to label this disc.
+		// Nothing is ripped yet, but a person asked to label this disc or to
+		// rip it again.
 		if err = os.MkdirAll(dir, 0o775); err == nil {
 			err = openResume(dir, job, true).begin(snap.ID, snap.StartedAt)
 		}
@@ -83,16 +109,178 @@ func (m *Manager) savePaused(job *Job, snap Job) {
 // pausedJob is the job on a disc that was cut short and is to be carried on.
 func pausedJob(cfg *config.Config, fingerprint string) *Job {
 	dir := workDir(cfg, &Job{Fingerprint: fingerprint})
-	data, err := os.ReadFile(filepath.Join(dir, jobFile))
-	st, ok := readResumeState(dir)
-	if err != nil || !ok || !st.Interrupted || !cfg.Output.Resume {
+	job, ok := readPaused(dir)
+	if !ok || !cfg.Output.Resume || job.Fingerprint != fingerprint {
 		return nil
 	}
-	job := &Job{}
-	if json.Unmarshal(data, job) != nil || job.Fingerprint != fingerprint {
-		return nil
+	if st, _ := readResumeState(dir); st.Importing {
+		return nil // it needs no disc (finishEjected)
 	}
 	return job
+}
+
+// selectionBefore is what a job that was cut short took from its disc, nil if
+// the disc's titles are not the same any more.
+func selectionBefore(cut *Job, disc *makemkv.Disc) *selector.Selection {
+	if cut == nil || cut.Selection == nil {
+		return nil
+	}
+	byID := map[int]*makemkv.Title{}
+	for _, t := range disc.Titles {
+		byID[t.ID] = t
+	}
+	sel := *cut.Selection
+	sel.Picks = slices.Clone(sel.Picks)
+	for i, p := range sel.Picks {
+		t := byID[p.Title.ID]
+		if t == nil || absDur(t.Duration-p.Title.Duration) >= 2*time.Second {
+			return nil
+		}
+		sel.Picks[i].Title = t
+	}
+	return &sel
+}
+
+// identifiedBefore takes over what a job that was cut short knew of its disc.
+// Asked again, a lookup can fail, or number the episodes on from another disc.
+func (j *Job) identifiedBefore(disc *makemkv.Disc) *selector.Selection {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	sel := selectionBefore(j.cut, disc)
+	if sel == nil || len(sel.Picks) == 0 || j.cut.Identity == nil || !j.cut.Identity.Identified() {
+		return nil
+	}
+	c := j.cut
+	j.Identity, j.Selection, j.Part = c.Identity, sel, c.Part
+	j.Catalog, j.CatalogMatched, j.CatalogCompared, j.CatalogDisc, j.HashMatched = c.Catalog, c.CatalogMatched, c.CatalogCompared, c.CatalogDisc, c.HashMatched
+	return sel
+}
+
+// onlyRead says a job was started for TheDiscDB, not to rip the disc. It
+// leaves alone what an earlier job on the disc has to carry on.
+func (j *Job) onlyRead() bool { return j.Contribute && !j.Manual }
+
+// begin makes a job its drive's, and the continuation of the one that was cut
+// short on its disc: one page, one history record and one Discord message per
+// disc. It reports false when that one was cancelled a moment ago, or is
+// being copied.
+func (m *Manager) begin(r *runner, job *Job) bool {
+	key := r.key()
+	var left []*Job
+	defer func() { // without the lock
+		for _, j := range left {
+			m.leftBehind(j)
+		}
+	}()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec := m.driveRetries[key]; rec != nil && rec.gaveUp != nil {
+		return false
+	}
+	for _, j := range m.finishing {
+		if j.Fingerprint == job.Fingerprint {
+			return false
+		}
+	}
+	cut, live := job.cut, false
+	recent := make([]*Job, 0, len(m.recent)+1)
+	for _, j := range m.recent {
+		j.mu.Lock()
+		same, waits, over := cut != nil && j.ID == cut.ID, j.retryDisc, j.Stage.Terminal()
+		if same && waits {
+			cut.titleChange = j.titleChange // it may have come since
+		}
+		live = live || same && !waits && !over
+		here := waits && j.driveKeyLocked() == key
+		drop := same && (waits || over) || here && j.Fingerprint == job.Fingerprint
+		if here && !drop {
+			j.retryDisc = false
+			left = append(left, j)
+		}
+		j.mu.Unlock()
+		if !drop {
+			recent = append(recent, j)
+			continue
+		}
+		for _, o := range m.runners {
+			o.mu.Lock()
+			if o.job == j {
+				o.job = nil
+			}
+			o.mu.Unlock()
+		}
+	}
+	m.recent = recent
+	if cut != nil {
+		if !live { // else in another drive, where it waits for its labels
+			job.ID, job.StartedAt = cut.ID, cut.StartedAt
+		}
+		if job.titleChange = cut.titleChange; job.titleChange != nil {
+			job.PendingTitle = editLabel(*job.titleChange)
+		}
+	}
+	r.mu.Lock()
+	r.job = job
+	r.next = "" // once, for this disc
+	r.mu.Unlock()
+	m.rememberLocked(job)
+	return true
+}
+
+// leftBehind ends a job that waited for its drive when another disc is in the
+// drive. Put in again, its own disc carries it on.
+func (m *Manager) leftBehind(job *Job) {
+	snap := job.Snapshot()
+	if snap.moved { // it only waited for labels
+		job.set(func(j *Job) { j.moved, j.removed, j.Ejected = false, true, true })
+		job.setStage(StageSkipped, discRemoved)
+		m.finish(context.Background(), ejectedDrive{path: job.Drive}, job)
+		return
+	}
+	m.savePaused(job, snap) // its title may have been corrected meanwhile
+	if snap.titleChange == nil {
+		m.countEpisodes(snap, true) // the next disc does not get its episodes
+	}
+	job.set(func(j *Job) { j.Error = "Drive disconnected before the rip finished. Reinsert the disc to finish it." })
+	job.setStage(StageFailed, "failed")
+	snap = job.Snapshot()
+	if err := m.deps.Store.AppendHistory(historyRecord(snap)); err != nil {
+		m.log.Warn("write history", "job", job.ID, "err", err)
+	}
+	ev := m.event(job, "failed")
+	ev.Error, ev.Elapsed = snap.Error, snap.Elapsed
+	if lines, summary := progressLines(snap); lines != nil {
+		ev.Items, ev.Summary = lines, summary
+	}
+	job.rt.notifier.Send(context.Background(), ev)
+}
+
+// asked says a job that failed is to start the same way when its disc is put
+// in again: a person has labelled the disc, corrected its title or asked for
+// it to be ripped once more.
+func (j *Job) asked() bool {
+	return j.cut != nil && (j.Manual || j.again || j.titleChange != nil) || j.readFailed && (j.Labelled || j.titleChange != nil)
+}
+
+// endPause leaves nothing to carry on in the workspace of a job that is
+// over. What it has ripped stays for the next one, and a correction to its
+// title for when only the copy failed.
+func (m *Manager) endPause(dir string, title *ReviewEdit) {
+	if err := os.Remove(filepath.Join(dir, jobFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		m.log.Warn("end the pause", "path", dir, "err", err)
+	}
+	st, ok := readResumeState(dir)
+	if !ok || !st.Interrupted && st.TitleChange == title {
+		return
+	}
+	st.Interrupted, st.Importing, st.TitleChange = false, false, title
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err == nil {
+		err = atomicWriteFile(filepath.Join(dir, resumeFile), data)
+	}
+	if err != nil {
+		m.log.Warn("end the pause", "path", dir, "err", err)
+	}
 }
 
 // keepImport keeps a job whose disc is out, so that a crash in the middle of
@@ -124,11 +312,18 @@ func markStopped(dir string, snap Job, importing bool) error {
 	if err := json.Unmarshal(data, &st); err != nil {
 		return err
 	}
-	if st.Interrupted && st.JobID != snap.ID {
-		return nil // still the earlier job's: this one had not taken it over
+	if st.Importing && st.JobID != snap.ID {
+		return nil // the earlier job's import still goes on from here
+	}
+	if c := snap.cut; c != nil && !snap.Labelled {
+		// It had not got to the rip: what the earlier one did still counts.
+		keep := *c
+		keep.Manual, keep.titleChange = snap.Manual, snap.titleChange
+		snap = keep
 	}
 	st.Interrupted, st.Importing = true, st.Importing || importing
-	if st.JobID == "" {
+	st.Updated, st.TitleChange = time.Now(), snap.titleChange
+	if st.JobID == "" { // else what is ripped so far may be another job's
 		st.JobID, st.Started = snap.ID, snap.StartedAt
 	}
 	if data, err = json.MarshalIndent(st, "", "  "); err != nil {
@@ -188,16 +383,12 @@ func (m *Manager) finishEjected(ctx context.Context) {
 	var waiting []pausedRip
 	for _, e := range entries {
 		dir := filepath.Join(cfg.RipDir(), e.Name())
-		data, err := os.ReadFile(filepath.Join(dir, jobFile))
-		if err != nil {
-			continue
-		}
-		var snap Job
-		if json.Unmarshal(data, &snap) != nil || !snap.Ejected || snap.Selection == nil {
+		snap, ok := readPaused(dir)
+		if !ok || !snap.Ejected || snap.Selection == nil {
 			continue // the disc's runner resumes it when the disc is in
 		}
 		if done, err := m.work(snap.ID); err == nil {
-			waiting = append(waiting, pausedRip{snap, dir, done})
+			waiting = append(waiting, pausedRip{*snap, dir, done})
 		}
 	}
 	// The copying is done one after another. The imports go on by themselves:

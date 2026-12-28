@@ -40,14 +40,15 @@ func (r *runner) idle() bool {
 // servedElsewhere reports whether another runner watches a present drive on
 // this runner's port.
 func (m *Manager) servedElsewhere(r *runner) bool {
-	if r.port == "" {
+	port := r.at()
+	if port == "" {
 		return false
 	}
 	m.mu.Lock()
 	others := append([]*runner(nil), m.runners...)
 	m.mu.Unlock()
 	for _, o := range others {
-		if o != r && o.port == r.port && o.present() {
+		if o != r && o.at() == port && o.present() {
 			return true
 		}
 	}
@@ -56,22 +57,23 @@ func (m *Manager) servedElsewhere(r *runner) bool {
 
 // endingElsewhere reports whether this drive's last job still runs under the
 // name the drive had before. It is about to end, and says then what is to
-// become of the disc. One that waits for a person's labels is not.
+// become of the disc.
 func (m *Manager) endingElsewhere(r *runner) bool {
-	if r.port == "" {
+	port := r.at()
+	if port == "" {
 		return false
 	}
 	m.mu.Lock()
 	others := append([]*runner(nil), m.runners...)
 	m.mu.Unlock()
 	for _, o := range others {
-		if o == r || o.port != r.port || o.present() {
+		if o == r || o.at() != port || o.present() {
 			continue
 		}
 		o.mu.Lock()
 		job, busy := o.job, o.busy
 		o.mu.Unlock()
-		if busy && job != nil && job.Snapshot().Stage != StageLabelling {
+		if busy && job != nil {
 			return true
 		}
 	}

@@ -205,7 +205,7 @@ func (m *Manager) NextDisc(path, mode string) error {
 		return errors.New("drive is busy")
 	}
 	r.mu.Lock()
-	r.next, r.forced = mode, mode != ""
+	r.next, r.nextAt, r.forced = mode, time.Now(), mode != ""
 	if mode != "" {
 		r.handled = "" // a disc already in is taken now
 	}

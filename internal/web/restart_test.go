@@ -197,7 +197,7 @@ func TestAddressAfterRestart(t *testing.T) {
 		{"0.0.0.0:8080", "off", true, false, "nas:8080", "", 0},
 		{":9090", "off", true, false, "nas:8080", "http://nas:9090/", 0},
 		{":8080", "auto", true, false, "nas:8080", "https://nas:8080/", 0},
-		{":8080", "off", true, true, "nas:8080", "http://nas:8080/", 0},
+		{":8080", "off", true, true, "nas:8080", "http://nas:8080/?http", 0},
 		{":8443", "files", true, true, "[fd00::1]:8080", "https://[fd00::1]:8443/", 0},
 		{":9090", "auto", true, true, "rip.example.com", "", 0}, // a proxy
 		{":9090", "auto", true, true, "nas:443", "", 0},

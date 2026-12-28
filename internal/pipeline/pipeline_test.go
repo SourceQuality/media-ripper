@@ -102,6 +102,7 @@ for a in "$@"; do
 done
 [ -n "$FAKE_ARGS" ] && echo "$*" >> "$FAKE_ARGS"
 if [ "$cmd" = info ]; then
+  while [ -n "$FAKE_HOLD" ] && [ -e "$FAKE_HOLD" ]; do sleep 0.02; done
   cat "$FAKE_INFO"
   exit 0
 fi
