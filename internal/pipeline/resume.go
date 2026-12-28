@@ -91,14 +91,24 @@ func (r *resume) resumable() bool {
 // delivered returns the earlier delivery of a title if the file is still
 // there at its recorded size.
 func (r *resume) delivered(titleID int) (Output, bool) {
-	r.mu.Lock()
-	t := r.state.Titles[titleID]
-	r.mu.Unlock()
-	if t == nil || t.Delivered == nil {
+	out, ok := r.recorded(titleID)
+	if !ok {
 		return Output{}, false
 	}
-	st, err := os.Stat(t.Delivered.Path)
-	if err != nil || st.Size() != t.Delivered.Size {
+	st, err := os.Stat(out.Path)
+	if err != nil || st.Size() != out.Size {
+		return Output{}, false
+	}
+	return out, true
+}
+
+// recorded is delivered without a look at the library, which can be on a
+// share that does not answer.
+func (r *resume) recorded(titleID int) (Output, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.state.Titles[titleID]
+	if t == nil || t.Delivered == nil {
 		return Output{}, false
 	}
 	return *t.Delivered, true

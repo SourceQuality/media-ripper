@@ -100,6 +100,8 @@ type Manager struct {
 	// runCtx is Run's context: once it is done the service is stopping,
 	// and jobs ending then are paused, not cancelled.
 	runCtx context.Context
+	// until is the same from before Run, for what the web UI starts then.
+	until context.Context
 	// finishing are the jobs that go on without a drive: a paused job being
 	// finished, and every import that a drive does not wait for.
 	finishing []*Job
@@ -276,10 +278,22 @@ func (m *Manager) build(cfg *config.Config) *runtime {
 	return rt
 }
 
+// Until tells the manager, before Run, which context Run will get: the web UI
+// is up earlier, and an import that is started there has to end with it.
+func (m *Manager) Until(ctx context.Context) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.until = ctx
+}
+
 // Run blocks until ctx is cancelled, watching every configured drive.
 func (m *Manager) Run(ctx context.Context) error {
 	m.running.Add(1)
 	defer m.running.Done()
+	if ctx.Err() != nil { // told to stop before the start was over
+		m.waitImports()
+		return ctx.Err()
+	}
 	cfg := m.Config()
 	paths := cfg.Drives
 	if len(paths) == 0 {
@@ -600,8 +614,12 @@ type runner struct {
 	// the job ejects part-way through.
 	drv   drive.Drive
 	model string
-	// asking is held while the web UI's question to the drive is open.
-	asking sync.Mutex
+	// asking is held while the web UI's question to the drive is open. tray is
+	// the drive's last answer, to that or to the loop. openFor is the job
+	// after whose eject tray was set to open.
+	asking  sync.Mutex
+	tray    drive.Status
+	openFor string
 	// port is where the drive is attached (drive.Port), once it is there;
 	// stop ends this runner when its drive has come back under another name.
 	port string
@@ -634,22 +652,26 @@ func (r *runner) force() {
 
 func (r *runner) status() DriveStatus {
 	r.mu.Lock()
-	s := DriveStatus{Path: r.path, Model: r.model, Status: r.lastState.String(), LastError: r.lastErr, Label: r.lastLabel, Ignored: r.ignored, NextDisc: r.next}
+	s := DriveStatus{Path: r.path, Model: r.model, LastError: r.lastErr, Label: r.lastLabel, Ignored: r.ignored, NextDisc: r.next}
 	// The job first, then the tray: a job marks itself ejected only after
 	// the eject, so the two never disagree.
 	if r.job != nil {
 		j := r.job.Snapshot()
 		s.Job = &j
+		if j.Ejected && r.openFor != j.ID { // until the drive says otherwise
+			r.tray, r.openFor = drive.TrayOpen, j.ID
+		}
 	}
 	// A drive that is being read has its disc in, and is not asked: the web
 	// UI looks every two seconds, and USB bridges are fragile.
 	d, ask := r.drv, r.job != nil && r.drv != nil && !s.Job.reading()
 	r.mu.Unlock()
 	if ask {
-		if st, ok := r.askTray(d); ok {
-			s.Status = st.String()
-		}
+		r.askTray(d)
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s.Status = r.tray.String()
 	return s
 }
 
@@ -657,29 +679,30 @@ func (r *runner) status() DriveStatus {
 var trayWait = 500 * time.Millisecond
 
 // askTray asks a drive for its state. One that hangs is not waited for, nor
-// asked again before it has answered: the web UI needs to stay up.
-func (r *runner) askTray(d drive.Drive) (drive.Status, bool) {
+// asked again before it has answered: the web UI needs to stay up. An answer
+// that comes late is there for the next time.
+func (r *runner) askTray(d drive.Drive) {
 	late := time.After(trayWait)
 	for !r.asking.TryLock() {
 		select {
 		case <-late:
-			return 0, false
+			return
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	answer := make(chan drive.Status, 1)
+	answered := make(chan struct{})
 	go func() {
+		defer close(answered)
 		defer r.asking.Unlock()
-		defer close(answer)
 		if st, err := d.Status(); err == nil {
-			answer <- st
+			r.mu.Lock()
+			r.tray = st
+			r.mu.Unlock()
 		}
 	}()
 	select {
-	case st, ok := <-answer:
-		return st, ok
+	case <-answered:
 	case <-late:
-		return 0, false
 	}
 }
 
@@ -743,7 +766,7 @@ func (r *runner) loop(ctx context.Context) {
 		}
 		errCount = 0
 		r.mu.Lock()
-		r.lastState = st
+		r.lastState, r.tray = st, st
 		r.lastErr = ""
 		if st != drive.DiscOK {
 			r.handled = ""

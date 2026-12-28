@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sourcequality/media-ripper/internal/notify"
@@ -44,6 +45,8 @@ type storageMonitor struct {
 	// downSince is when probes started failing; alerted, that a notice went out.
 	downSince time.Time
 	alerted   bool
+	// hanging counts the looks at the library that were given up on.
+	hanging atomic.Int32
 }
 
 func (s *storageMonitor) get() StorageStatus {
@@ -58,18 +61,28 @@ func (s *storageMonitor) get() StorageStatus {
 var (
 	libraryWait      = 2 * time.Second
 	libraryCheckWait = 30 * time.Second
+	libraryPoll      = 50 * time.Millisecond
 )
 
 // lookAtLibrary runs a look at files in the library for the web UI and
-// reports whether it ended. On a network share that is down it would only end
-// when the share is back; the page does without what it found then.
-func (m *Manager) lookAtLibrary(look func()) bool { return m.lookWithin(libraryWait, look) }
+// reports whether it ended. On a network share that is down it only ends when
+// the share is back: the page does without what it would find, and no other
+// look is begun before that.
+func (m *Manager) lookAtLibrary(look func()) bool {
+	return m.storage.hanging.Load() == 0 && m.lookWithin(libraryWait, look)
+}
 
-// lookWithin is lookAtLibrary with another limit. What look sets must not be
-// used when it did not end, as it may still do so.
+// lookWithin is lookAtLibrary with another limit, within which it also waits
+// for an earlier look that hangs. What look sets must not be used when it did
+// not end, as it may still do so.
 func (m *Manager) lookWithin(limit time.Duration, look func()) bool {
-	if m.storage.get().State == "unreachable" {
-		return false
+	hanging, end := &m.storage.hanging, time.After(limit)
+	for hanging.Load() > 0 {
+		select {
+		case <-end:
+			return false
+		case <-time.After(libraryPoll):
+		}
 	}
 	done := make(chan struct{})
 	go func() {
@@ -79,7 +92,12 @@ func (m *Manager) lookWithin(limit time.Duration, look func()) bool {
 	select {
 	case <-done:
 		return true
-	case <-time.After(limit):
+	case <-end:
+		hanging.Add(1)
+		go func() {
+			<-done
+			hanging.Add(-1)
+		}()
 		return false
 	}
 }

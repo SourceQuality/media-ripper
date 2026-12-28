@@ -398,14 +398,8 @@ func TestLibraryFileOnAHangingShare(t *testing.T) {
 		t.Fatalf("kept: %v", err)
 	}
 	unchanged("kept")
-	e.m.setStorage(StorageStatus{State: "unreachable"})
-	if _, err := e.keep(ctx, "film"); err == nil {
-		t.Fatal("kept while the library is known to be away")
-	}
-	unchanged("kept while the library is known to be away")
 
 	back()
-	e.m.setStorage(StorageStatus{State: "ok"})
 	// The check that runs by itself reads the file again.
 	if res, err := e.m.checkImports(ctx, false); err != nil || res != (ImportCheck{Incomplete: 1}) {
 		t.Fatalf("share is back: %+v %v", res, err)

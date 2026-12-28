@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -174,14 +176,22 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-// The web UI is there before MakeMKV has answered.
+// The web UI and the drives are there before MakeMKV has answered.
 func TestWebStartsFirst(t *testing.T) {
 	slow := filepath.Join(t.TempDir(), "makemkvcon")
 	if err := os.WriteFile(slow, []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	url, ended := daemon(t, func(c *config.Config) { c.MakeMKV.Binary = slow })
-	eventually(t, "status", func() bool { return code("GET", url+"/api/status") == http.StatusOK })
+	eventually(t, "a drive", func() bool {
+		res, err := http.Get(url + "/api/status")
+		if err != nil {
+			return false
+		}
+		defer res.Body.Close()
+		var st struct{ Drives []any }
+		return json.NewDecoder(res.Body).Decode(&st) == nil && len(st.Drives) == 1
+	})
 	if got := code("POST", url+"/api/restart"); got != http.StatusAccepted {
 		t.Fatalf("restart: %d", got)
 	}
@@ -226,6 +236,35 @@ func TestWebStopsLast(t *testing.T) {
 	}
 	if got := code("GET", url+"/healthz"); got != 0 {
 		t.Fatalf("still up: %d", got)
+	}
+}
+
+// A start that ends with an error has failed, and still counts as one.
+func TestFailedStartCounts(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	_, ended := daemon(t, func(c *config.Config) {
+		c.Web.Listen = taken.Addr().String()
+		home, _ := os.UserHomeDir()
+		dir := filepath.Join(home, ".media-ripper", "updates")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		state := fmt.Sprintf(`{"current": {"version": %q}, "starts": 1}`, version)
+		if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(state), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := <-ended; err == nil {
+		t.Fatal("started without its port")
+	}
+	time.Sleep(100 * time.Millisecond)
+	data, err := os.ReadFile(filepath.Join(updatesDir().Path, "state.json"))
+	if err != nil || !strings.Contains(string(data), `"starts": 1`) {
+		t.Fatalf("%s %v", data, err)
 	}
 }
 

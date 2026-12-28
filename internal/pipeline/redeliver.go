@@ -24,7 +24,10 @@ const expiryWarning = 24 * time.Hour
 var errNothingToDeliver = errors.New("nothing to copy for this disc")
 
 // redeliverable returns the workspace a failed job can be finished from.
-func (m *Manager) redeliverable(s Job) (string, error) {
+func (m *Manager) redeliverable(s Job) (string, error) { return m.keptRip(s, (*resume).delivered) }
+
+// keptRip is the same with another way to tell which titles were copied.
+func (m *Manager) keptRip(s Job, copied func(rs *resume, titleID int) (Output, bool)) (string, error) {
 	if s.Stage != StageFailed || s.Selection == nil || len(s.Selection.Picks) == 0 || s.Contribute || s.DryRun {
 		return "", errNothingToDeliver
 	}
@@ -38,7 +41,7 @@ func (m *Manager) redeliverable(s Job) (string, error) {
 	}
 	var missing []string
 	for _, pick := range s.Selection.Picks {
-		if _, ok := rs.delivered(pick.Title.ID); ok {
+		if _, ok := copied(rs, pick.Title.ID); ok {
 			continue
 		}
 		if _, ok := rs.ripped(pick.Title.ID); !ok {
@@ -52,17 +55,24 @@ func (m *Manager) redeliverable(s Job) (string, error) {
 }
 
 // RetryDeliveries returns the ids of the failed jobs that can be finished
-// without their disc right now, for the UI.
+// without their disc right now, for the UI. While the library does not answer,
+// titles that were copied there count as still there.
 func (m *Manager) RetryDeliveries(failed []Job) map[string]bool {
-	can := map[string]bool{}
-	if len(failed) > 0 && !m.lookAtLibrary(func() {
-		for _, s := range failed {
+	var kept []Job
+	can, sure := map[string]bool{}, map[string]bool{}
+	for _, s := range failed {
+		if _, err := m.keptRip(s, (*resume).recorded); err == nil && !m.finishingDisc(s.Fingerprint) {
+			kept, can[s.ID] = append(kept, s), true
+		}
+	}
+	if len(kept) > 0 && m.lookAtLibrary(func() {
+		for _, s := range kept {
 			if m.canRetryDelivery(s) {
-				can[s.ID] = true
+				sure[s.ID] = true
 			}
 		}
 	}) {
-		return nil
+		return sure
 	}
 	return can
 }
