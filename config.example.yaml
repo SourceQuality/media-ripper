@@ -55,6 +55,11 @@ output:
   #   off:  no copy   also: titles and the copy   only: just the copy
   backup: "off"
   backup_path: ""           # default: <output.path>/_backups
+  # A film on several discs waits in staging until every disc is ripped.
+  #   join:  the discs become one file (needs mkvmerge; nothing is re-encoded)
+  #   parts: "Film (2001) - part1.mkv", "- part2.mkv", which Plex and Jellyfin
+  #          play as one film. Not with Radarr, which keeps one file per movie.
+  split_films: join
 
 makemkv:
   binary: makemkvcon

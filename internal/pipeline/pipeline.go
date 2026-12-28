@@ -121,6 +121,8 @@ type Manager struct {
 	// those running when labelling ends.
 	discRead sync.Mutex
 	previews map[*context.CancelFunc]bool
+	// joining are the films whose discs are being put together.
+	joining map[string]bool
 }
 
 // New builds a manager. Drives are opened lazily by Run.
@@ -254,6 +256,7 @@ func (m *Manager) Run(ctx context.Context) error {
 	m.cleanWorkspace()
 
 	var wg sync.WaitGroup
+	m.resumeFilmSets()
 	wg.Add(7)
 	go func() {
 		defer wg.Done()
@@ -947,7 +950,11 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 			job.set(func(j *Job) { j.Ejected = true })
 			job.logf("ejected")
 			log.Info("ejected", "stage", "ripped")
-			job.rt.notifier.Send(ctx, m.event(job, "ready"))
+			ev := m.event(job, "ready")
+			if line := m.partLine(job.Snapshot()); line != "" {
+				ev.Summary = fmt.Sprintf("**%s** is ripped and the tray is open. %s", ev.Title, line)
+			}
+			job.rt.notifier.Send(ctx, ev)
 		}
 	}
 
@@ -987,13 +994,7 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 		job.setStage(StageDone, "done")
 		return false
 	}
-	if needsReview(job.Snapshot(), job.rt) {
-		m.holdForReview(job)
-		return false
-	}
-	m.arrHandoff(ctx, job)
-
-	job.setStage(StageDone, "done")
+	m.settle(ctx, job)
 	return false // the deferred finish sets the real value
 }
 
@@ -1052,13 +1053,12 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		m.markBoxSet(snap)
 		m.saveInventory(job)
 		log.Info("done", "title", displayTitle(job), "files", len(outs), "elapsed", snap.Elapsed, "warnings", len(snap.Warnings))
-		ev := m.event(job, "done")
-		if snap.Stage == StageReview {
-			ev.Type = "review"
-		}
-		ev.Outputs, ev.Elapsed, ev.Error, ev.ImportFailed = outs, snap.Elapsed, strings.Join(snap.Warnings, "; "), importFailed(snap)
+		ev := m.doneEvent(job)
 		if lines, summary := progressLines(snap); lines != nil {
-			ev.Items, ev.Summary = lines, summary
+			ev.Items = lines
+			if ev.Type != "part" {
+				ev.Summary = summary
+			}
 		}
 		job.rt.notifier.Send(context.WithoutCancel(ctx), ev)
 	case snap.Stage == StageFailed || snap.Stage == StageCancelled:
@@ -1127,6 +1127,9 @@ type historyEntry struct {
 	DiscType     string              `json:"disc_type,omitempty"`
 	Contribute   bool                `json:"contribute,omitempty"`
 	Labels       []TitleLabel        `json:"labels,omitempty"`
+	Part         *DiscPart           `json:"part,omitempty"`
+	Backup       *Output             `json:"backup,omitempty"`
+	CatalogDisc  *CatalogDisc        `json:"catalog_disc,omitempty"`
 	Title        string              `json:"title"`
 	Kind         string              `json:"kind"`
 	Stage        Stage               `json:"stage"`
@@ -1148,7 +1151,7 @@ type historyEntry struct {
 }
 
 func historyRecord(s Job) historyEntry {
-	h := historyEntry{ID: s.ID, Drive: s.Drive, Label: s.Label, Fingerprint: s.Fingerprint, DiscType: s.DiscType, Contribute: s.Contribute, Labels: s.Labels, Title: displayTitleSnap(s), Stage: s.Stage, Error: s.Error, Outputs: s.Outputs,
+	h := historyEntry{ID: s.ID, Drive: s.Drive, Label: s.Label, Fingerprint: s.Fingerprint, DiscType: s.DiscType, Contribute: s.Contribute, Labels: s.Labels, Part: s.Part, Backup: s.Backup, CatalogDisc: s.CatalogDisc, Title: displayTitleSnap(s), Stage: s.Stage, Error: s.Error, Outputs: s.Outputs,
 		StartedAt: s.StartedAt, FinishedAt: s.FinishedAt, Elapsed: s.Elapsed, Identity: s.Identity, Selection: s.Selection, Titles: s.Titles,
 		Catalog: s.Catalog, Matched: s.CatalogMatched, Compared: s.CatalogCompared, Hash: s.ContentHash, HashOK: s.HashMatched,
 		Verification: s.Verification, Warnings: s.Warnings}
@@ -1289,6 +1292,14 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 	}
 	if sel != nil {
 		job.set(func(j *Job) { j.Selection = sel })
+		var said *store.DiscMatch
+		if isConfirmed {
+			said = &confirmed
+		}
+		if part := m.detectPart(job, id, sel, said); part != nil {
+			job.set(func(j *Job) { j.Part = part })
+			job.logf("this is disc %d of a film on %d discs", part.Number, part.Total)
+		}
 		for _, p := range sel.Picks {
 			if p.Episode > 0 {
 				job.logf("pick title %d → S%02dE%02d %s (%s)", p.Title.ID, p.Season, p.Episode, p.EpisodeTitle, p.Reason)
@@ -1724,7 +1735,7 @@ func copyCtx(ctx context.Context, dst io.Writer, src io.Reader, progress func(do
 func (m *Manager) event(job *Job, typ string) notify.Event {
 	s := job.Snapshot()
 	ev := notify.Event{Type: typ, JobID: s.ID, Drive: s.Drive, DriveName: drive.Model(s.Drive), Label: s.Label, Title: displayTitleSnap(s), Warnings: s.Warnings}
-	if typ == "started" || typ == "done" || typ == "review" {
+	if typ == "started" || typ == "done" || typ == "part" || typ == "review" {
 		ev.TitleFixable = m.titleProblem(s) == nil
 	}
 	ev.Match = verification(s)
@@ -1868,8 +1879,12 @@ func destPath(cfg *config.Config, rt *runtime, s Job, pick selector.Pick, ext st
 		}
 		return filepath.Join(cfg.Output.Path, sub, rel), nil
 	}
-	if rt.arrFor(s.Identity) != nil {
-		// Radarr/Sonarr will move it into their own library layout.
+	if s.Part.open() && s.Identity.Identified() && s.Identity.Kind == metadata.KindMovie {
+		return partPath(cfg, s.Identity, s.Part.Number, filepath.Ext(rel)), nil
+	}
+	if rt.arrFor(s.Identity) != nil || maybeHalf(s, cfg) {
+		// Radarr/Sonarr will move it into their own library layout, or a
+		// person has to look at it before it goes into the library.
 		sub = cfg.Arr.StagingSubdir
 	}
 	return filepath.Join(cfg.Output.Path, sub, rel), nil

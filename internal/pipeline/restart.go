@@ -163,7 +163,6 @@ func (m *Manager) finishOffline(ctx context.Context, snap Job, dir string) {
 // completeOffline delivers what a job ripped but did not deliver, imports
 // it and records the job. The caller has marked the job as finishing.
 func (m *Manager) completeOffline(ctx context.Context, job *Job, rs *resume, snap Job, why string) {
-	rt := m.rt.Load()
 	defer m.setFinishing(job, false)
 	if err := rs.begin(job.ID, job.StartedAt); err != nil {
 		m.log.Warn("resume state", "job", job.ID, "err", err)
@@ -221,12 +220,7 @@ func (m *Manager) completeOffline(ctx context.Context, job *Job, rs *resume, sna
 		job.setStage(StageDone, "done")
 		return
 	}
-	if needsReview(job.Snapshot(), rt) {
-		m.holdForReview(job)
-		return
-	}
-	m.arrHandoff(ctx, job)
-	job.setStage(StageDone, "done")
+	m.settle(ctx, job)
 }
 
 // setFinishing tracks the jobs finished without their disc, for the UI and

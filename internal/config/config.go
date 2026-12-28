@@ -136,6 +136,11 @@ type Output struct {
 	// <path>/_backups.
 	Backup     string `yaml:"backup" json:"backup"`
 	BackupPath string `yaml:"backup_path" json:"backup_path"`
+	// SplitFilms is what a film on several discs becomes once every disc is
+	// ripped: join (one file) or parts ("… - part1.mkv", which Plex and
+	// Jellyfin play as one film). Radarr keeps one file per movie, so with
+	// Radarr they are always joined.
+	SplitFilms string `yaml:"split_films" json:"split_films"`
 }
 
 // BackupDir is where full-disc copies go.
@@ -319,6 +324,7 @@ func Default() Config {
 			FileMode:        0o664,
 			Resume:          true,
 			Backup:          "off",
+			SplitFilms:      "join",
 			ResumeMaxAge:    Duration(72 * time.Hour),
 		},
 		MakeMKV: MakeMKV{
@@ -584,6 +590,11 @@ func (c *Config) Validate() error {
 	case "off", "also", "only":
 	default:
 		errs = append(errs, fmt.Errorf("output.backup must be off, also or only, not %q", c.Output.Backup))
+	}
+	switch c.Output.SplitFilms {
+	case "", "join", "parts":
+	default:
+		errs = append(errs, fmt.Errorf("output.split_films must be join or parts, not %q", c.Output.SplitFilms))
 	}
 	switch c.Arr.ImportPolicy {
 	case "always", "confident", "verified":

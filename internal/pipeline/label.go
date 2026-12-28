@@ -249,6 +249,9 @@ func (m *Manager) applyLabels(job *Job, disc *makemkv.Disc, dec LabelDecision) (
 		id := s.Identity
 		edit = &ReviewEdit{Kind: id.Kind, Title: id.Title, Year: id.Year, TMDBID: id.TMDBID, TVDBID: id.TVDBID, Season: id.Season}
 	}
+	if err := validPart(edit); err != nil {
+		return nil, err
+	}
 	byID := map[int]*makemkv.Title{}
 	for _, t := range disc.Titles {
 		byID[t.ID] = t
@@ -305,9 +308,12 @@ func (m *Manager) applyLabels(job *Job, disc *makemkv.Disc, dec LabelDecision) (
 		if s.Identity != nil {
 			id.Disc, id.Hint = s.Identity.Disc, s.Identity.Hint
 		}
-		job.set(func(j *Job) { j.Identity, j.Selection = &id, &base })
+		job.set(func(j *Job) { j.Identity, j.Selection, j.Part = &id, &base, nil })
 	}
 	job.set(func(j *Job) {
+		if len(base.Picks) != 1 {
+			j.Part = nil // several cuts, or only extras
+		}
 		j.Labels = dec.Labels
 		if next > 0 {
 			j.Selection.NextEpisode = next

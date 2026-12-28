@@ -178,7 +178,7 @@ func selectMovie(disc *makemkv.Disc, id *metadata.Identity, opts Options, sel *S
 	var cands []*makemkv.Title
 	for _, t := range titles {
 		if t.Duration < opts.MinMovieDuration {
-			sel.Skipped = append(sel.Skipped, Skipped{TitleID: t.ID, Duration: t.Duration, Reason: "shorter than min_movie_duration"})
+			sel.Skipped = append(sel.Skipped, Skipped{TitleID: t.ID, Duration: t.Duration, Reason: "too short to be the movie"})
 			continue
 		}
 		cands = append(cands, t)

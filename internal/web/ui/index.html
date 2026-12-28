@@ -2,43 +2,30 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Media Ripper</title>
 <link rel="stylesheet" href="style.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' fill='%236b7cff'/%3E%3Ccircle cx='12' cy='12' r='3' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='11' fill='%230b5cad'/%3E%3Ccircle cx='12' cy='12' r='3.5' fill='%23fff'/%3E%3C/svg%3E">
 </head>
 <body>
-<header>
-  <h1>Media Ripper</h1>
-  <div class="spacer"></div>
-  <span id="version" class="muted"></span>
-  <a class="btn" href="history.html">History</a>
-  <a class="btn" href="settings.html">Settings</a>
-  <button id="theme" class="icon" title="Theme" aria-label="Toggle theme">◐</button>
-</header>
-<main class="home">
-  <nav id="home-nav">
-    <ul>
-      <li><a href="#drives" data-panel="drives">Drives <span class="count" id="count-drives"></span></a></li>
-      <li><a href="#review" data-panel="review">Waiting for review <span class="count" id="count-review"></span></a></li>
-      <li><a href="#boxsets" data-panel="boxsets">Box sets <span class="count" id="count-boxsets"></span></a></li>
-      <li><a href="#recent" data-panel="recent">Recent <span class="count" id="count-recent"></span></a></li>
-    </ul>
-    <select id="panel-select" aria-label="Show">
-      <option value="drives">Drives</option><option value="review">Waiting for review</option><option value="boxsets">Box sets</option><option value="recent">Recent</option>
-    </select>
+<header class="bar">
+  <a class="brand" href="#/"><span class="disc" style="--r:97%" aria-hidden="true"></span>Media Ripper</a>
+  <nav aria-label="Pages">
+    <a href="#/" data-page="now">Now<span class="count" id="needs-count" hidden></span></a>
+    <a href="#/discs" data-page="discs">Discs</a>
+    <a href="#/sets" data-page="sets">Sets</a>
+    <a href="#/settings" data-page="settings">Settings<span class="count" id="unsaved" title="Unsaved changes" hidden>!</span></a>
   </nav>
-  <div class="panels">
-    <section id="notices"></section>
-    <section class="panel" data-panel="drives"><h2>Drives</h2><div id="drives"></div></section>
-    <section class="panel" data-panel="review"><h2>Waiting for review</h2><div id="reviews"></div></section>
-    <section class="panel" data-panel="boxsets"><h2>Box sets</h2><div id="boxsets"></div></section>
-    <section class="panel" data-panel="recent"><h2>Recent</h2><div id="recent"></div></section>
+  <div class="tools">
+    <button id="theme" class="plain" title="Switch between light and dark">Theme</button>
+    <button id="sign-out" class="plain" hidden>Sign out</button>
   </div>
-</main>
-<dialog id="detail"><div class="dialog-head"><strong id="detail-title"></strong><button class="icon" id="detail-close" aria-label="Close">✕</button></div><pre id="detail-log"></pre></dialog>
+</header>
+<div id="offline" class="offline" role="alert" hidden></div>
+<main id="view" tabindex="-1"></main>
+<div id="toasts" aria-live="polite"></div>
+<noscript>Media Ripper’s page needs JavaScript.</noscript>
 <script src="theme.js"></script>
-<script src="auth.js"></script>
-<script src="app.js"></script>
+<script type="module" src="app/main.js"></script>
 </body>
 </html>

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sourcequality/media-ripper/internal/arr"
 	"github.com/sourcequality/media-ripper/internal/config"
 	"github.com/sourcequality/media-ripper/internal/metadata"
 	"github.com/sourcequality/media-ripper/internal/pipeline"
@@ -64,6 +65,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/drives/{drive}/rescan", s.rescan)
 	mux.HandleFunc("POST /api/drives/{drive}/next", s.nextDisc)
 	mux.HandleFunc("POST /api/series/reset", s.resetSeries)
+	mux.HandleFunc("POST /api/series/next", s.setNextEpisode)
+	mux.HandleFunc("GET /api/film-sets", s.filmSets)
+	mux.HandleFunc("POST /api/film-sets/{id}/finish", s.finishFilmSet)
+	mux.HandleFunc("POST /api/film-sets/{id}/discs", s.filmSetDiscs)
+	mux.HandleFunc("DELETE /api/film-sets/{id}", s.forgetFilmSet)
+	mux.HandleFunc("GET /api/setup-check", s.setupCheck)
+	mux.HandleFunc("POST /api/arr/{app}/test", s.testApp)
 	mux.HandleFunc("POST /api/discs/forget", s.forgetDisc)
 	mux.HandleFunc("POST /api/notify/test", s.testNotify)
 	mux.HandleFunc("GET /api/reviews", s.reviews)
@@ -121,12 +129,33 @@ func writeErr(w http.ResponseWriter, code int, err error) {
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	snap := s.Manager.Snapshot()
+	if r.URL.Query().Get("lean") != "" {
+		// Asked for every two seconds by the web page, which reads a job's
+		// log and the finished jobs elsewhere.
+		snap.Recent = []pipeline.Job{}
+		for i, d := range snap.Drives {
+			if d.Job != nil {
+				j := *d.Job
+				j.Log, j.Titles = nil, nil
+				snap.Drives[i].Job = &j
+			}
+		}
+		for i := range snap.Finishing {
+			snap.Finishing[i].Log, snap.Finishing[i].Titles = nil, nil
+		}
+	}
+	reviews := []string{}
+	for _, j := range s.Manager.Reviews() {
+		reviews = append(reviews, j.ID)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":   s.Version,
 		"started":   snap.Started,
 		"now":       time.Now(),
 		"drives":    snap.Drives,
 		"recent":    snap.Recent,
+		"reviews":   reviews,
+		"film_sets": s.Manager.FilmSets(),
 		"previews":  s.Manager.PreviewsAvailable() == nil,
 		"mode":      s.Manager.Config().Mode,
 		"finishing": snap.Finishing,
@@ -333,6 +362,98 @@ func (s *Server) resetSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// setNextEpisode says which episode the next disc of a season starts with:
+// {"series": "tmdb:1668", "season": 1, "next": 5}.
+func (s *Server) setNextEpisode(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Series string `json:"series"`
+		Season int    `json:"season"`
+		Next   int    `json:"next"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if in.Series == "" || in.Season < 0 || in.Next < 1 {
+		writeErr(w, http.StatusBadRequest, errors.New("series, season and an episode number from 1 are needed"))
+		return
+	}
+	disc := 0
+	for _, p := range s.Store.Series() {
+		if strings.EqualFold(p.Series, in.Series) && p.Season == in.Season {
+			disc = p.LastDisc
+		}
+	}
+	if err := s.Store.SetNextEpisode(in.Series, in.Season, in.Next, disc); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// filmSets lists the films waiting for more of their discs.
+func (s *Server) filmSets(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.Manager.FilmSets())
+}
+
+// finishFilmSet makes a film of the discs that are there, in the background.
+func (s *Server) finishFilmSet(w http.ResponseWriter, r *http.Request) {
+	if err := s.Manager.FinishFilmSet(r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+}
+
+// filmSetDiscs says how many discs a film has: {"total": 3}.
+func (s *Server) filmSetDiscs(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Total int `json:"total"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.Manager.SetFilmDiscs(r.PathValue("id"), in.Total); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// forgetFilmSet stops waiting for a film's discs; its files stay.
+func (s *Server) forgetFilmSet(w http.ResponseWriter, r *http.Request) {
+	folder, err := s.Manager.ForgetFilmSet(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"folder": folder})
+}
+
+func (s *Server) setupCheck(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.Manager.SetupCheck(r.Context()))
+}
+
+// testApp tries a Radarr or Sonarr address: {"url": "...", "api_key": "..."}.
+// Without a key the saved one is used, for the saved address only.
+func (s *Server) testApp(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		URL    string `json:"url"`
+		APIKey string `json:"api_key"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	about, err := s.Manager.TestApp(r.Context(), arr.Kind(r.PathValue("app")), in.URL, in.APIKey)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, about)
 }
 
 func (s *Server) forgetDisc(w http.ResponseWriter, r *http.Request) {

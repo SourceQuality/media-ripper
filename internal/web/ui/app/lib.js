@@ -1,0 +1,217 @@
+// Shared pieces: formatting, the API, keeping the page current without
+// losing what is being typed, dialogs, and the disc drawing.
+
+export const $ = (s, el = document) => el.querySelector(s);
+export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const pad = n => String(n).padStart(2, '0');
+export const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+export const cap = s => s ? s[0].toUpperCase() + s.slice(1) : '';
+export const listWords = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a.at(-1);
+
+export const fmtBytes = n => !n ? '' : n >= 1e12 ? (n / 1e12).toFixed(1) + ' TB' : n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(n / 1e6)) + ' MB';
+export const fmtSpeed = n => n > 0 ? (n / 1e6).toFixed(1) + ' MB/s' : '';
+export const fmtDur = ns => {
+  const t = Math.round((ns || 0) / 1e9), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
+  return h ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+};
+export const fmtLeft = s => {
+  if (!s || s <= 0) return '';
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return h ? `${h} h ${m} min left` : m ? `${m} min left` : `${s} s left`;
+};
+// Go prints "1h2m3s"; people read "1 h 2 min".
+export const fmtElapsed = s => {
+  const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?$/.exec(s || '');
+  if (!m) return s || '';
+  const [h, min, sec] = [+m[1] || 0, +m[2] || 0, Math.round(+m[3] || 0)];
+  return h ? `${h} h ${min} min` : min ? `${min} min` : `${sec} s`;
+};
+export const fmtWhen = t => {
+  if (!t || t.startsWith('0001')) return '';
+  const d = new Date(t), time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const ago = Math.round((day(new Date()) - day(d)) / 864e5);
+  if (ago === 0) return `Today, ${time}`;
+  if (ago === 1) return `Yesterday, ${time}`;
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' });
+};
+
+// ---- the server ----
+
+export const api = async (method, url, body) => {
+  let r;
+  try {
+    r = await fetch(url, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch {
+    throw Object.assign(new Error('Media Ripper did not answer. Check that it is running.'), { offline: true });
+  }
+  if (r.status === 401) {
+    location.href = '/login.html?next=' + encodeURIComponent('/' + location.hash);
+    return new Promise(() => {}); // the page is going away
+  }
+  let j = null;
+  try { j = await r.json(); } catch { /* not JSON */ }
+  if (!r.ok) throw Object.assign(new Error((j && j.error) || `The server answered ${r.status} ${r.statusText}`), { status: r.status });
+  return j;
+};
+export const get = url => api('GET', url);
+export const post = (url, body) => api('POST', url, body);
+export const jobURL = (id, rest = '') => `/api/jobs/${encodeURIComponent(id)}${rest}`;
+
+// ---- keeping the page current ----
+
+// morph changes only what differs between the page and the new HTML, so
+// buttons keep their focus, half-typed text stays and nothing flickers.
+// Elements with data-key are matched by it; data-keep ones are left alone
+// once they are there; data-busy ones are waiting for an answer.
+export const morph = (el, html) => {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  sync(el, t.content);
+};
+const keyOf = n => n.nodeType === 1 ? n.getAttribute('data-key') : null;
+const same = (a, b) => a.nodeType === b.nodeType && a.nodeName === b.nodeName && keyOf(a) === keyOf(b);
+const sync = (a, b) => {
+  const want = [...b.childNodes];
+  want.forEach((n, i) => {
+    let cur = a.childNodes[i];
+    const key = keyOf(n);
+    if (key && !(cur && same(cur, n))) {
+      const found = [...a.children].find(c => same(c, n));
+      if (found) { a.insertBefore(found, cur || null); cur = found; }
+    }
+    if (!cur) { a.appendChild(n); return; }
+    if (!same(cur, n)) {
+      // A keyed element may still be wanted further on: do not overwrite it.
+      if (keyOf(cur) && want.slice(i + 1).some(w => same(cur, w))) a.insertBefore(n, cur);
+      else cur.replaceWith(n);
+      return;
+    }
+    if (cur.nodeType !== 1) { if (cur.nodeValue !== n.nodeValue) cur.nodeValue = n.nodeValue; return; }
+    if (cur.hasAttribute('data-keep') || cur.hasAttribute('data-busy')) return;
+    for (const at of [...cur.attributes]) if (!n.hasAttribute(at.name) && !(at.name === 'open' && /^(DETAILS|DIALOG)$/.test(cur.nodeName))) cur.removeAttribute(at.name);
+    for (const at of n.attributes) if (cur.getAttribute(at.name) !== at.value) cur.setAttribute(at.name, at.value);
+    sync(cur, n);
+  });
+  while (a.childNodes.length > want.length) a.lastChild.remove();
+};
+
+// ---- telling and asking ----
+
+export const toast = (text, bad = false) => {
+  const el = document.createElement('div');
+  el.className = 'toast' + (bad ? ' bad' : '');
+  el.setAttribute('role', bad ? 'alert' : 'status');
+  el.textContent = text;
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), bad ? 12000 : 5000);
+  el.onclick = () => el.remove();
+};
+
+export const dialog = (html, cls = '') => {
+  const d = document.createElement('dialog');
+  d.className = cls;
+  d.innerHTML = html;
+  document.body.append(d);
+  d.addEventListener('close', () => d.remove());
+  d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
+  d.showModal();
+  return d;
+};
+
+export const ask = (title, text, yes, danger = false) => new Promise(done => {
+  const d = dialog(`<h2>${esc(title)}</h2><p>${esc(text)}</p>
+    <div class="actions end"><button data-close>Go back</button><button class="${danger ? 'danger' : 'primary'}" data-yes>${esc(yes)}</button></div>`, 'ask');
+  let ok = false;
+  $('[data-yes]', d).onclick = () => { ok = true; d.close(); };
+  d.addEventListener('close', () => done(ok));
+});
+
+// during runs fn with the button marked as working and reports a failure.
+export const during = async (btn, label, fn) => {
+  const was = btn && btn.innerHTML;
+  if (btn) { btn.dataset.busy = ''; btn.disabled = true; if (label) btn.textContent = label; }
+  try {
+    return await fn();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (btn) { delete btn.dataset.busy; btn.disabled = false; if (label) btn.innerHTML = was; }
+  }
+};
+
+// ---- jobs ----
+
+export const terminal = s => ['done', 'failed', 'skipped', 'cancelled', 'review'].includes(s);
+export const isTV = j => j.identity?.kind === 'tv' && !!j.identity.title;
+export const isMovie = j => j.identity?.kind === 'movie' && !!j.identity.title;
+export const waitingPart = j => j.part?.state === 'waiting';
+const withYear = (t, y) => y ? `${t} (${y})` : t;
+export const filmName = f => withYear(f.title, f.year);
+
+export const heading = j => {
+  const id = j.identity || {};
+  if (isTV(j)) return `${id.title}, season ${id.season || 1}${id.disc ? `, disc ${id.disc}` : ''}`;
+  if (isMovie(j)) return withYear(id.title, id.year) + (j.part ? `, disc ${j.part.number}` : '');
+  return j.label || 'Unidentified disc';
+};
+export const verified = j => !!(j.hash_matched || (j.catalog_matched > 0 && j.catalog_matched === j.catalog_compared) || j.identity?.source === 'manual');
+// The server's sentence starts with an emoji; the page has its own marks.
+export const verification = j => (j.verification || '').replace(/^[^\p{L}\p{N}]+/u, '');
+export const picksOf = j => j.selection?.picks || [];
+export const importFailed = j => j.stage === 'done' && (j.outputs || []).some(o => /^not (imported|placed)/.test(o.import || ''));
+export const needsYou = j => j.stage === 'review' || j.stage === 'labelling' || importFailed(j) || !!j.retry_delivery;
+export const canRetitle = j => !j.contribute && (!terminal(j.stage) ? j.stage !== 'labelling' : j.stage === 'done' && (j.outputs || []).some(o => !o.extra));
+
+export const pickCode = (p, movie) => p.extra ? (p.extra.replace(/s$/, ''))
+  : p.episode ? `S${pad(p.season)}E${pad(p.episode)}${p.episode_end > p.episode ? '–' + pad(p.episode_end) : ''}` : movie ? 'Film' : `Title ${p.title.id}`;
+export const pickName = (p, j) => p.extra ? (p.extra_name || `Title ${p.title.id}`)
+  : p.episode ? (p.episode_title || '') : isMovie(j) ? heading(j) : (p.title.source_file || '');
+
+// What became of a disc, in a few words.
+export const outcome = j => {
+  const total = picksOf(j).length, outs = j.outputs || [], unit = isTV(j) ? 'episode' : 'title';
+  if (j.contribute && j.stage === 'done') return { mark: 'done', text: 'Kept for TheDiscDB, not ripped' };
+  if (waitingPart(j)) return { mark: 'part', text: `Disc ${j.part.number} of ${j.part.total} kept until the rest is ripped` };
+  if (j.part?.state === 'joined' && !outs.some(o => !o.extra)) return { mark: 'done', text: 'Joined with the film’s other discs' };
+  switch (j.stage) {
+    case 'done': {
+      const bad = outs.filter(o => /^not /.test(o.import || '')).length;
+      if (bad) return { mark: 'warn', text: `${bad} of ${plural(outs.length, 'file')} not imported` };
+      if (j.backup && !outs.length) return { mark: 'done', text: 'Full copy of the disc kept' };
+      if (outs.length < total && !(j.part)) return { mark: 'warn', text: `${outs.length} of ${plural(total, unit)} delivered` };
+      const size = outs.reduce((n, o) => n + (o.size || 0), 0);
+      return { mark: 'done', text: `${isMovie(j) && outs.length === 1 ? 'Film' : plural(outs.length, unit)} in your library${size ? ', ' + fmtBytes(size) : ''}` };
+    }
+    case 'review': return { mark: 'warn', text: 'Waiting for you to check the titles' };
+    case 'failed': return { mark: 'failed', text: 'Failed' + (j.error ? ': ' + j.error : '') };
+    case 'cancelled': return { mark: 'skipped', text: 'Cancelled' + (outs.length ? `, ${outs.length} of ${plural(total, unit)} delivered` : '') };
+    case 'skipped': return { mark: 'skipped', text: cap(j.error || j.message || 'skipped') };
+  }
+  return { mark: 'active', text: cap(j.stage) };
+};
+
+// ---- the disc ----
+
+// A disc is read from the hub outwards at the same number of bytes per
+// area, so the coloured part of the drawing is where the laser really is.
+const HUB = 38, RIM = 97;
+export const disc = (share, state = '', cls = '') => {
+  const p = Math.min(1, Math.max(0, share || 0));
+  const r = Math.sqrt(HUB * HUB + p * (RIM * RIM - HUB * HUB));
+  return `<span class="disc ${esc(state)} ${esc(cls)}" style="--r:${r.toFixed(2)}%" aria-hidden="true"></span>`;
+};
+export const discFor = (j, cls = '') => {
+  if (!terminal(j.stage)) return disc((shareOf(j) ?? 0) / 100, 'active', cls);
+  const o = outcome(j);
+  const total = picksOf(j).length;
+  const share = o.mark === 'skipped' || o.mark === 'failed' ? (total ? (j.outputs || []).length / total : 0) : 1;
+  return disc(share, o.mark, cls);
+};
+// How much of the disc has been read, in percent; null when it is not known.
+export const shareOf = j => {
+  if (j.stage === 'ripping') return j.progress >= 0 || j.overall > 0 ? j.overall : null;
+  if (['postprocessing', 'delivering', 'handoff'].includes(j.stage)) return 100;
+  return null;
+};
