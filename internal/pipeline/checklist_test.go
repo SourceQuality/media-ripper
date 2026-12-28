@@ -36,10 +36,12 @@ FALSE,Half a Film,2008
 
 type checklistEnv struct {
 	*Manager
-	list  string // what Google sends; "" for no answer
-	apps  *httptest.Server
-	down  bool
-	reads atomic.Int32
+	list string // what Google sends; "" for no answer
+	apps *httptest.Server
+	down bool
+	// filmsDown: only Radarr does not answer.
+	filmsDown bool
+	reads     atomic.Int32
 }
 
 func newChecklistEnv(t *testing.T) *checklistEnv {
@@ -49,7 +51,7 @@ func newChecklistEnv(t *testing.T) *checklistEnv {
 		if r.Method != http.MethodGet {
 			t.Errorf("comparing sent %s %s", r.Method, r.URL)
 		}
-		if e.down {
+		if e.down || e.filmsDown && r.URL.Path == "/api/v3/movie" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -177,11 +179,11 @@ func TestChecklist(t *testing.T) {
 // The Blu-ray does not count for the 4K disc of the same film, nor one season
 // for the next.
 func TestChecklistWhichDisc(t *testing.T) {
-	yes, no := true, false
-	bluray, uhd, old, hand := &RippedHere{JobID: "bluray", uhd: &no}, &RippedHere{JobID: "uhd", uhd: &yes}, &RippedHere{JobID: "old"}, &RippedHere{JobID: "hand", kept: true}
+	bluray, uhd, dvd := &RippedHere{JobID: "bluray", disc: "Blu-ray"}, &RippedHere{JobID: "uhd", disc: "4K"}, &RippedHere{JobID: "dvd", disc: "DVD"}
+	old, hand := &RippedHere{JobID: "old"}, &RippedHere{JobID: "hand", kept: true}
 	s1, sx := &RippedHere{JobID: "s1", seasons: []int{1}}, &RippedHere{JobID: "sx"}
 	h := rippedDiscs{
-		films:  []*rippedFilm{{1, []*RippedHere{bluray}}, {2, []*RippedHere{bluray, uhd}}, {3, []*RippedHere{old}}, {0, []*RippedHere{hand}}},
+		films:  []*rippedFilm{{1, []*RippedHere{bluray}}, {2, []*RippedHere{dvd, uhd}}, {3, []*RippedHere{old}}, {0, []*RippedHere{hand}}},
 		filmIx: checklist.NewIndex([]checklist.Entry{{Titles: []string{"One"}, Year: 2001}, {Titles: []string{"Two"}, Year: 2002}, {Titles: []string{"Three"}, Year: 2003}, {Titles: []string{"By Hand"}, Year: 2004}}),
 		shows:  map[string][]*RippedHere{"tvdb:9": {s1}, "tmdb:8": {sx}},
 	}
@@ -200,7 +202,10 @@ func TestChecklistWhichDisc(t *testing.T) {
 		{row("One", "2001", "Blu-ray", 1), "bluray"},
 		{row("One", "2001", "", 1), "bluray"}, // the sheet does not say
 		{row("Two", "2002", "4K", 2), "uhd"},
-		{row("Two", "2002", "DVD", 2), "bluray"},
+		{row("Two", "2002", "DVD", 2), "dvd"},
+		{row("Two", "2002", "Blu-ray", 2), ""},
+		{row("Two", "2002", "4K", 22), ""}, // another film of that name
+		{row("Two", "2002", "4K", 0), "uhd"},
 		{row("Three", "2003", "4K", 3), "old"}, // the history does not say
 		{row("By Hand", "2004", "4K", 77), "hand"},
 		{row("By Hand", "2004", "", 0), "hand"},
@@ -235,6 +240,7 @@ func TestRippedHere(t *testing.T) {
 		}
 		return j
 	}
+	kind := func(k string, j Job) Job { j.DiscType = k; return j }
 	show := func(id string, season int, picks ...int) Job {
 		j := job(id, "Whole Show", 0)
 		j.Identity.Kind, j.Identity.TVDBID, j.Identity.Season = metadata.KindTV, 11, season
@@ -247,8 +253,8 @@ func TestRippedHere(t *testing.T) {
 		return j
 	}
 	for _, j := range []Job{
-		job("1", "Home Made", 0, "1920x1080"), job("2", "Home Made", 0), job("3", "home made", 40, "3840x2160", "1920x1080"),
-		job("4", "Same Name", 50, ""), job("5", "Same Name", 51),
+		kind("Blu-ray disc", job("1", "Home Made", 0, "1920x1080")), kind("DVD disc", job("2", "Home Made", 0)), job("3", "home made", 40, "3840x2160", "1920x1080"),
+		kind("Blu-ray disc", job("4", "Same Name", 50, "")), job("5", "Same Name", 51),
 		show("6", 1), show("7", 1, 1, 1, 2),
 	} {
 		if err := e.deps.Store.AppendHistory(j); err != nil {
@@ -264,13 +270,13 @@ func TestRippedHere(t *testing.T) {
 		s := fmt.Sprint(f.tmdb)
 		for _, d := range f.discs {
 			s += " " + d.JobID
-			if d.uhd != nil {
-				s += fmt.Sprint("=", *d.uhd)
+			if d.disc != "" {
+				s += "=" + d.disc
 			}
 		}
 		got = append(got, s)
 	}
-	if want := []string{"51 5", "50 4", "40 3=true 2 1=false"}; !slices.Equal(got, want) {
+	if want := []string{"51 5", "50 4", "40 3=4K 2=DVD 1=Blu-ray"}; !slices.Equal(got, want) {
 		t.Errorf("films = %q, want %q", got, want)
 	}
 	if s := h.shows["tvdb:11"]; len(s) != 2 || !slices.Equal(s[0].seasons, []int{1, 2}) || !slices.Equal(s[1].seasons, []int{1}) {
@@ -281,13 +287,20 @@ func TestRippedHere(t *testing.T) {
 // A few titles could be a show or a film.
 func TestChecklistFilmOrShow(t *testing.T) {
 	e := newChecklistEnv(t)
-	e.list = "TRUE,Closed Season 2,2008\nTRUE,Whole Show: The Complete Series,2010\nTRUE,Whole Show: Season 1 (Slip Cover),2010\nTRUE,Kept Film,1999\n"
+	e.list = "TRUE,Closed Season 2,2008\nTRUE,Whole Show: The Complete Series,2010\nTRUE,Whole Show: Season 1 (Slip Cover),2010\nTRUE,Whole Show,2010\nTRUE,Kept Film,1999\n"
 	_, rows := e.rows(t, false)
-	for title, tv := range map[string]bool{"Closed Season 2": false, "Whole Show: The Complete Series": true, "Whole Show: Season 1 (Slip Cover)": true} {
+	for title, tv := range map[string]bool{"Closed Season 2": false, "Whole Show: The Complete Series": true, "Whole Show: Season 1 (Slip Cover)": true, "Whole Show": true} {
 		if r := rows[title]; r.TV != tv || r.Check != "" || r.File == nil || r.File.Have != "all" {
 			t.Errorf("%s = %+v %+v", title, r, r.File)
 		}
 	}
+	// Without Radarr nobody knows which it is, and nothing is called missing.
+	e.filmsDown = true
+	if v, rows := e.rows(t, true); v.Radarr.State != "bad" || rows["Closed Season 2"].Check != "" || rows["Whole Show"].Check != "" || rows["Whole Show: The Complete Series"].File.Have != "all" {
+		t.Errorf("without Radarr: %+v", rows)
+	}
+	e.filmsDown = false
+	e.rows(t, true)
 	// A title that was picked and is not in the library any more.
 	if err := e.PickTitle(rows["Kept Film"].Key, &store.SheetPick{Kind: "movie", ID: 99, Title: "Removed", Year: 1999}); err != nil {
 		t.Fatal(err)
@@ -396,7 +409,6 @@ func TestChecklistCheck(t *testing.T) {
 	row := func(mark checklist.Mark, format string, f *LibraryFile, h *RippedHere) ChecklistRow {
 		return ChecklistRow{Row: checklist.Row{Mark: mark, Format: format}, File: f, Here: h}
 	}
-	yes := true
 	all := func(res int) *LibraryFile { return &LibraryFile{Have: "all", Resolution: res} }
 	for name, c := range map[string]struct {
 		row  ChecklistRow
@@ -408,8 +420,9 @@ func TestChecklistCheck(t *testing.T) {
 		"Blu-ray, 1080p file":                            {row(checklist.Ripped, "Blu-ray", all(1080), nil), ""},
 		"4K disc to do, 1080p file":                      {row(checklist.Todo, "4K", all(1080), nil), ""},
 		"4K disc to do, 1080p file, some disc ripped":    {row(checklist.Todo, "4K", all(1080), &RippedHere{}), ""},
-		"4K disc ripped, 1080p file":                     {row(checklist.Todo, "4K", all(1080), &RippedHere{uhd: &yes}), checkTick},
+		"4K disc ripped, 1080p file":                     {row(checklist.Todo, "4K", all(1080), &RippedHere{disc: "4K"}), checkTick},
 		"4K disc to do, 4K file":                         {row(checklist.Todo, "4K", all(2160), nil), checkHave},
+		"Blu-ray to do, DVD file":                        {row(checklist.Todo, "Blu-ray", all(480), nil), ""},
 		"Blu-ray to do, 4K file":                         {row(checklist.Todo, "Blu-ray", all(2160), nil), checkHave},
 		"X, then ripped after all":                       {row(checklist.Failed, "", all(1080), &RippedHere{}), checkTick},
 		"ripped, then deleted":                           {row(checklist.Todo, "", &LibraryFile{Have: "none"}, &RippedHere{}), ""},

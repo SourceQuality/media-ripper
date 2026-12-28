@@ -284,7 +284,7 @@ const wire = () => {
   $('[data-all]', root).onchange = e => { all = e.target.checked; try { localStorage.setItem('mr-settings-advanced', all ? '1' : '0'); } catch { /* private window */ } arrange(); };
   // Choosing a section ends the search.
   $$('[data-sec]', root).forEach(a => a.addEventListener('click', () => { $('nav input[type=search]', root).value = ''; section = a.dataset.sec; arrange(); }));
-  $$('[data-clear]', root).forEach(b => b.onclick = () => { cleared.add(b.dataset.clear); el(b.dataset.clear).placeholder = 'Removed when you save'; b.remove(); bar(); });
+  $$('[data-clear]', root).forEach(b => b.onclick = () => { const i = el(b.dataset.clear); cleared.add(b.dataset.clear); i.value = ''; i.placeholder = 'Removed when you save'; b.remove(); bar(); });
   $$('[data-test]', root).forEach(b => b.onclick = async () => {
     const kind = b.dataset.test, out = b.nextElementSibling;
     b.disabled = true; out.className = 'small soft'; out.textContent = 'Connecting…';

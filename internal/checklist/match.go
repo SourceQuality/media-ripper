@@ -37,9 +37,14 @@ func (r Row) TV() bool {
 func (r Row) Years() bool { return yearRange.MatchString(r.Year) }
 
 // unwrapped is the title without notes about the packaging behind the seasons
-// it names: "Some Show: Season 2 (Steelbook)". Other titles stay as they are.
+// it names, and with those as numbers: "Some Show: The Second Season
+// (Steelbook)" is "Some Show: The Season 2". Other titles stay as they are.
 func (r Row) unwrapped() string {
-	for t := r.Title; ; {
+	t := r.Title
+	for i, n := range seasonWords {
+		t = n.ReplaceAllString(t, "Season "+strconv.Itoa(i+1))
+	}
+	for {
 		if seasonsNamed.MatchString(t) || wholeShow.MatchString(t) {
 			return t
 		}
@@ -75,6 +80,15 @@ var (
 	brackets     = regexp.MustCompile(`\s*[(\[]([^()\[\]]*)[)\]]\s*`)
 	entryYear    = regexp.MustCompile(`\s*\((?:19|20)\d{2}\)\s*$`)
 )
+
+// seasonWords find "First Season" and "Season One", and so on up to ten.
+var seasonWords = func() (out []*regexp.Regexp) {
+	for _, w := range []string{"first|one", "second|two", "third|three", "fourth|four", "fifth|five", "sixth|six", "seventh|seven", "eighth|eight", "ninth|nine", "tenth|ten"} {
+		nth, n, _ := strings.Cut(w, "|")
+		out = append(out, regexp.MustCompile(`(?i)\b(?:`+nth+`\s+season|season\s+`+n+`)\b`))
+	}
+	return out
+}()
 
 // Seasons are the seasons the row names ("Seasons 1-3"), nil when it names
 // none.

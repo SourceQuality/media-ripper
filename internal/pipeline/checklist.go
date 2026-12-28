@@ -95,8 +95,9 @@ type RippedHere struct {
 	// kept: the file went to the library folder and not through Radarr or
 	// Sonarr, so those do not know whether it is still there.
 	kept bool
-	uhd  *bool // whether the disc was a 4K one; nil when not known
-	// seasons are those on the disc, none when not known.
+	// disc is its kind, as a row's Format, and seasons are those on it; empty
+	// when not known.
+	disc    string
 	seasons []int
 }
 
@@ -238,12 +239,16 @@ func (m *Manager) Checklist(ctx context.Context, fresh bool) (ChecklistView, err
 		if p, ok := picks[row.Key]; ok {
 			pick, row.Picked, row.TV = &p, true, p.Kind == "tv"
 		}
-		// "Open Season 2" is a film.
-		if row.TV && !row.Picked && !r.Years() && c.moviesIx.Has(r.Title, r.FirstYear()) {
-			row.TV = false
+		// "Open Season 2" is a film, and a short series has just one year.
+		if !row.Picked && !r.Years() && v.Radarr.State != "bad" {
+			film, show := c.moviesIx.Has(r.Title, r.FirstYear()), c.seriesIx.Has(r.Title, r.FirstYear())
+			row.TV = !film && (row.TV || show)
 		}
 		if row.TV {
 			c.fillShow(&row, pick, v.Sonarr.State == "ok")
+			if row.Match == nil && !row.Picked && !r.Years() && v.Radarr.State == "bad" {
+				row.File = nil // it may be a film after all
+			}
 		} else {
 			c.fillFilm(&row, pick, v.Radarr.State == "ok")
 		}
@@ -346,10 +351,10 @@ func (c *checklistCache) fillShow(row *ChecklistRow, pick *store.SheetPick, know
 // check says what about the row needs a person: where the list and the
 // library disagree, or where it is not certain which film the row is.
 func (r ChecklistRow) check() string {
-	have, smaller := "", false
+	have, smaller := "", false // smaller than the disc
 	if r.File != nil {
 		have = r.File.Have
-		smaller = have == "all" && r.Format == "4K" && r.File.Resolution > 0 && r.File.Resolution < 2160
+		smaller = have == "all" && r.File.Resolution > 0 && (r.Format == "4K" && r.File.Resolution < 2160 || r.Format == "Blu-ray" && r.File.Resolution < 720)
 	}
 	if r.Mark == checklist.Ripped {
 		switch {
@@ -357,12 +362,12 @@ func (r ChecklistRow) check() string {
 			return checkPick
 		case (have == "none" || have == "some") && (r.Here == nil || !r.Here.kept):
 			return checkMissing
-		case smaller:
+		case smaller && r.Format == "4K":
 			return checkSmaller
 		}
 		return ""
 	}
-	if smaller && (r.Here == nil || r.Here.uhd == nil) {
+	if smaller && (r.Here == nil || r.Here.disc == "") {
 		return "" // the file is from another disc, so this one is still to do
 	}
 	switch {
@@ -404,16 +409,19 @@ func (h rippedDiscs) find(row ChecklistRow) *RippedHere {
 		// Without a number in common the disc's own title has to do.
 		if i < 0 && !row.Picked {
 			i = h.filmIx.Find(row.Row).At
+			if i >= 0 && row.Match != nil && h.films[i].tmdb != 0 {
+				i = -1 // its number says it is another film
+			}
 		}
 		if i >= 0 {
 			discs = h.films[i].discs
 		}
 	}
-	// The Blu-ray does not count for the 4K disc of the same film, nor one
-	// season for another.
+	// One disc of a film does not count for another kind of it, nor one season
+	// for another.
 	named := row.Row.Seasons()
 	for _, x := range discs {
-		if row.Format != "" && x.uhd != nil && *x.uhd != (row.Format == "4K") {
+		if row.Format != "" && x.disc != "" && x.disc != row.Format {
 			continue
 		}
 		if row.TV && named != nil && x.seasons != nil && !slices.ContainsFunc(x.seasons, func(n int) bool { return slices.Contains(named, n) }) {
@@ -459,11 +467,13 @@ func (m *Manager) rippedHere() (rippedDiscs, error) {
 		if !got || j.Part.open() {
 			continue
 		}
-		for _, t := range j.Titles {
-			if t.Video != "" {
-				uhd := is4K(t) || (x.uhd != nil && *x.uhd)
-				x.uhd = &uhd
-			}
+		switch kind := strings.ToLower(j.DiscType); {
+		case slices.ContainsFunc(j.Titles, is4K):
+			x.disc = "4K"
+		case strings.HasPrefix(kind, "dvd"):
+			x.disc = "DVD"
+		case strings.HasPrefix(kind, "blu-ray") && slices.ContainsFunc(j.Titles, func(t TitleSummary) bool { return t.Video != "" }):
+			x.disc = "Blu-ray" // not called 4K by its type
 		}
 		if id.Kind == metadata.KindTV {
 			if j.Selection != nil {

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // cell is a cell's text and its fill colour ("6AA84F"), if any.
@@ -281,7 +282,7 @@ func list(tab string, lines []line, colours bool) (Sheet, error) {
 		if known {
 			marks++
 		}
-		r := Row{Row: l.number, Mark: mark, Title: title, Year: text(2), Format: format(l.cells[3].fill), Criterion: strings.EqualFold(text(3), "C")}
+		r := Row{Row: l.number, Mark: mark, Title: title, Year: year(text(2)), Format: format(l.cells[3].fill), Criterion: strings.EqualFold(text(3), "C")}
 		// The counters next to the first rows are not notes.
 		if n := text(4); n != "" && !strings.HasSuffix(n, ":") {
 			r.Note = n
@@ -314,6 +315,15 @@ func markOf(s string) (m Mark, known bool) {
 // wholeNumber is how a workbook may write a year, or a film called 1984:
 // "1984.0".
 var wholeNumber = regexp.MustCompile(`^(\d+)\.0+$`)
+
+// year undoes what a sheet may make of "2005-08": the first day of August 2005,
+// kept as a number of days.
+func year(s string) string {
+	if n, err := strconv.Atoi(s); err == nil && len(s) == 5 {
+		return time.Date(1899, 12, 30+n, 0, 0, 0, 0, time.UTC).Format("2006-01")
+	}
+	return s
+}
 
 // format reads the disc format from the colour of its cell: green is 4K, blue
 // is Blu-ray and grey is DVD, in any shade.

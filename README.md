@@ -192,7 +192,8 @@ here can change the sheet. You tick it yourself.
 1. In the sheet, choose File, Share, Publish to web.
 2. Choose the tab with the list, and Microsoft Excel (.xlsx) as the format, and
    press Publish.
-3. Paste the link under Settings, Google Sheet, and press **Read the list**.
+3. Paste the link under Settings, Google Sheet, press **Read the list** to try
+   it, and then **Save**.
 
 Anyone who has that link can read the tab, so it is kept like a password. Stop
 publishing in the same dialog to end it. Google updates the published copy by
@@ -217,8 +218,8 @@ discs that are in the library from elsewhere, and 4K discs with a smaller file.
 Where it cannot tell which film is meant, it asks, and remembers your answer in
 its own records. A show counts as there when every episode is, of the seasons
 its title names ("Seasons 1-3") or else of all of them. A Blu-ray that was
-ripped does not count for the 4K disc of the same film, nor one season for
-another. When Radarr or Sonarr
+ripped does not count for the 4K disc or the DVD of the same film, nor one
+season for another. When Radarr or Sonarr
 cannot be reached, nothing is called missing.
 
 ## Identifying discs with useless labels
@@ -337,7 +338,7 @@ each drive and what just finished. **Discs** lists everything ripped, with
 search; a disc's own page has its titles, files and log, and every action:
 check titles, change the title, retry an import or a delivery, rip it again
 next time, or add it to TheDiscDB. **Checklist** compares your own list of
-discs with what is ripped (see below). **Sets** has films on several discs, box
+discs with what is ripped (see above). **Sets** has films on several discs, box
 sets, and the episode each TV season goes on with. **Settings** edits every
 key in the config file: Save validates, writes the file and applies the change
 to the running daemon. Drives, workspace, the listen address and logging need

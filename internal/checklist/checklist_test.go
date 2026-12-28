@@ -60,6 +60,14 @@ const discs = `
 <row r="5"><c r="A5" t="inlineStr"><is><t>?</t></is></c><c r="B5"><v>1984.0</v></c></row>
 <row r="6"><c r="A6" t="b"><v>0</v></c></row>`
 
+func TestYear(t *testing.T) {
+	for s, want := range map[string]string{"1999": "1999", "2005-08": "2005-08", "38565": "2005-08", "": "", "2019-": "2019-"} {
+		if got := year(s); got != want {
+			t.Errorf("year(%s) = %s, want %s", s, got, want)
+		}
+	}
+}
+
 func TestWorkbook(t *testing.T) {
 	r := Reader{Tab: "ripping  checklist"}
 	other := `<row r="1">` + text("B1", "Title") + `</row>`
@@ -249,6 +257,7 @@ func TestSeasons(t *testing.T) {
 	for title, want := range map[string][]int{
 		"Some Show: Seasons 1-3": {1, 2, 3}, "Some Show: Seasons 1 & 2": {1, 2}, "Some Show (Season 4)": {4}, "Some Show, Seasons 1, 2 and 5": {1, 2, 5},
 		"Some Show: Seasons 1-2 (Slip Cover)": {1, 2}, "Some Show: Season 3 [Steelbook] (Imported)": {3}, "Some Show: Season 2 - Steelbook": {2},
+		"Some Show: The Complete Second Season": {2}, "Some Show - Season One (Steelbook)": {1}, "The Seventh Seal": nil,
 		"Some Show": nil, "Open Season": nil, "Open Season 2": {2},
 	} {
 		if got := (Row{Title: title}).Seasons(); !slices.Equal(got, want) {
@@ -361,6 +370,7 @@ func TestShows(t *testing.T) {
 		{"Long Runner: Season 4", "2006-07", 1}, // a later season of it
 		{"Long Runner: Season 4 (Slip Cover)", "2006", 1},
 		{"Long Runner: The Complete Series", "2003", 1},
+		{"Long Runner: The Complete Third Season", "2005", 1},
 		{"Long Runner: Season 1", "2018-19", -1}, // a new show of that name
 		{"Long Runner", "2010-12", -1},
 	} {
