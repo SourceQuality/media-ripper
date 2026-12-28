@@ -29,6 +29,7 @@ type Store struct {
 	sets    map[string]BoxSet
 	pending map[string]time.Time // jobs whose import must run again
 	films   map[string]FilmSet   // films spanning several discs, still incomplete
+	beta    BetaKeys
 }
 
 // BoxSet tracks which discs of one catalogued release have been ripped.
@@ -118,6 +119,9 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	if err := s.loadJSON("filmsets.json", &s.films); err != nil {
+		return nil, err
+	}
+	if err := s.loadJSON("beta-keys.json", &s.beta); err != nil {
 		return nil, err
 	}
 	return s, nil

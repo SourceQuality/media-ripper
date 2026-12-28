@@ -42,6 +42,8 @@ export const needs = s => {
   } else if (st?.free_bytes && st.free_bytes < 100e9) {
     add('storage', `Your library has only ${fmtBytes(st.free_bytes)} left`, st.path, '');
   }
+  const key = s.status.makemkv_key;
+  if (key) add('key', key.title, key.detail, `<span class="actions"><a class="btn${key.newer ? ' primary' : ''}" href="${esc(key.url)}" target="_blank" rel="noopener">${key.newer ? 'Get the new key' : 'Look at the forum'}</a>${key.in_settings ? '<a class="btn" href="#/settings/makemkv">Enter a key</a>' : ''}</span>`);
   return out;
 };
 

@@ -95,7 +95,13 @@ func (m *Manager) checkMakeMKV(ctx context.Context, rt *runtime) SetupItem {
 	if err != nil {
 		return SetupItem{"MakeMKV", "bad", err.Error()}
 	}
-	return SetupItem{"MakeMKV", "ok", "version " + version + ", key accepted"}
+	detail := "version " + version + ", key accepted"
+	if more, warn := m.betaKeyState(); warn {
+		return SetupItem{"MakeMKV", "warn", detail + ". " + more}
+	} else if more != "" {
+		detail += ". " + more
+	}
+	return SetupItem{"MakeMKV", "ok", detail}
 }
 
 func (m *Manager) checkDrives() SetupItem {
