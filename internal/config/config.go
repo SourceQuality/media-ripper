@@ -316,6 +316,8 @@ type Discord struct {
 	// means anyone who can see the channel.
 	Buttons      bool     `yaml:"buttons" json:"buttons"`
 	AllowedUsers []string `yaml:"allowed_users" json:"allowed_users"`
+	// Panel shows the player's display in the messages, as a picture.
+	Panel bool `yaml:"panel" json:"panel"`
 }
 
 // Log configures logging.
@@ -353,7 +355,7 @@ func Default() Config {
 			WriteSettings: true,
 			CheckKey:      true,
 		},
-		Notify:  Notify{Discord: Discord{Buttons: true}},
+		Notify:  Notify{Discord: Discord{Buttons: true, Panel: true}},
 		Updates: Updates{Check: true, Repo: "SourceQuality/media-ripper"},
 		Auth:    Auth{Enabled: true},
 		Metadata: Metadata{

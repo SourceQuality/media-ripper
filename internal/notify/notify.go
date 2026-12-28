@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/sourcequality/media-ripper/internal/panel"
 )
 
 // Notifier posts events to the configured endpoints. Both are optional.
@@ -57,8 +59,10 @@ type Event struct {
 	Error        string   `json:"error,omitempty"`
 	Elapsed      string   `json:"elapsed,omitempty"`
 	// URL is where to go about it, e.g. the forum post with the new key.
-	URL  string    `json:"url,omitempty"`
-	Time time.Time `json:"time"`
+	URL string `json:"url,omitempty"`
+	// Panel is the player's display at this moment, for Discord.
+	Panel *panel.State `json:"-"`
+	Time  time.Time    `json:"time"`
 }
 
 // Send delivers the event; failures are logged, never fatal.
