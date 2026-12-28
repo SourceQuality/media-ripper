@@ -93,6 +93,9 @@ func (r *runner) doing() string {
 	retrying := r.m.retrying(r.key())
 	r.mu.Lock()
 	lost, away, inside, next := r.lastErr != "", time.Since(r.lostAt), r.lastState == drive.DiscOK, r.next
+	if next != "" {
+		away = min(away, time.Since(r.nextAt))
+	}
 	r.mu.Unlock()
 	switch {
 	case lost:

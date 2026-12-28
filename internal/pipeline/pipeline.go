@@ -358,7 +358,7 @@ func (m *Manager) Run(ctx context.Context) error {
 						}
 					}
 					for _, r := range m.ghostRunners() {
-						m.log.Info("drive came back under another name; no longer watching the old one", "old", r.path, "port", r.port)
+						m.log.Info("drive came back under another name; no longer watching the old one", "old", r.path, "port", r.at())
 						r.stop()
 						m.dropRunner(r)
 						delete(seen, r.path)
@@ -553,14 +553,16 @@ type runner struct {
 	ignored   bool
 	// next is how the next disc is handled instead of the configured mode:
 	// "contribute" (TheDiscDB only: scanned and kept, not ripped) or
-	// "label" (held for a person to label its titles first).
-	next string
+	// "label" (held for a person to label its titles first). It was chosen at
+	// nextAt.
+	next   string
+	nextAt time.Time
 	// drv is read live while a job runs: the loop does not poll then, and
 	// the job ejects part-way through.
 	drv   drive.Drive
 	model string
-	// port is where the drive is attached (drive.Port); stop ends this
-	// runner when its drive has come back under another name.
+	// port is where the drive is attached (drive.Port), once it is there;
+	// stop ends this runner when its drive has come back under another name.
 	port string
 	stop context.CancelFunc
 	// backAt is when the drive was last seen to come back, or first seen;
@@ -568,6 +570,12 @@ type runner struct {
 	backAt, lostAt time.Time
 	// busy: the loop is running a job.
 	busy bool
+}
+
+func (r *runner) at() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.port
 }
 
 func (r *runner) current() *Job {
@@ -620,6 +628,10 @@ func (r *runner) loop(ctx context.Context) {
 		}
 		if d, err = r.m.deps.OpenDrive(r.path); err == nil {
 			r.log.Info("drive is there now")
+			port := r.m.deps.Port(r.path)
+			r.mu.Lock()
+			r.port = port
+			r.mu.Unlock()
 		}
 	}
 	r.mu.Lock()
@@ -715,34 +727,42 @@ func (r *runner) loop(ctx context.Context) {
 		r.ignored = false
 		r.mu.Unlock()
 
-		cut := pausedJob(cfg, fp)
+		var cut *Job
+		if !contribute {
+			cut = pausedJob(cfg, fp)
+		}
+		if cut != nil && next == "label" {
+			cut.Labelled = false // asked for once more
+		}
+		rec, known := r.m.deps.Store.Disc(fp)
 		// A run that is tried again or carried on got past this the first time.
-		if !forced && !contribute && retried.runs == 0 && cut == nil && !cfg.Eject.ReripSameDisc && !r.m.reripWanted(fp) {
-			if rec, ok := r.m.deps.Store.Disc(fp); ok {
-				r.log.Info("disc already ripped; ejecting", "label", label, "ripped_at", rec.RippedAt.Format(time.RFC3339))
-				rt.notifier.Send(ctx, notify.Event{Type: "skipped", Drive: r.path, Label: label, Title: rec.Title, Error: "already ripped"})
-				r.mu.Lock()
-				r.ignored = true
-				if cfg.Eject.OnSuccess {
-					if d.Eject() == nil {
-						rt.notifier.Send(ctx, notify.Event{Type: "ready", Drive: r.path, Label: label, Title: rec.Title,
-							Summary: fmt.Sprintf("**%s** already ripped.", rec.Title)})
-					}
-					// The tray is open; whatever comes next is a new insertion.
-					r.handled = ""
+		if !forced && !contribute && retried.runs == 0 && cut == nil && known && !cfg.Eject.ReripSameDisc && !r.m.reripWanted(fp) {
+			r.log.Info("disc already ripped; ejecting", "label", label, "ripped_at", rec.RippedAt.Format(time.RFC3339))
+			rt.notifier.Send(ctx, notify.Event{Type: "skipped", Drive: r.path, Label: label, Title: rec.Title, Error: "already ripped"})
+			r.mu.Lock()
+			r.ignored = true
+			if cfg.Eject.OnSuccess {
+				if d.Eject() == nil {
+					rt.notifier.Send(ctx, notify.Event{Type: "ready", Drive: r.path, Label: label, Title: rec.Title,
+						Summary: fmt.Sprintf("**%s** already ripped.", rec.Title)})
 				}
-				r.mu.Unlock()
-				continue
+				// The tray is open; whatever comes next is a new insertion.
+				r.handled = ""
 			}
+			r.mu.Unlock()
+			continue
 		}
 
 		job := newJob(r.path, rt)
 		job.Fingerprint = fp
 		job.Label = label
-		job.port = r.port
+		job.port = r.at()
 		job.Contribute = contribute
 		job.Manual = !contribute && (next == "label" || cfg.Mode == "manual" || retried.label || cut != nil && cut.Manual)
-		job.cut = cut
+		job.again = known
+		if cut != nil {
+			job.carryOn(cut)
+		}
 		r.mu.Lock()
 		r.job = job
 		r.next = "" // once, for this disc
@@ -814,8 +834,16 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 			return
 		}
 		dec, ok := labelsBefore(job.cut, disc)
-		if !ok {
-			dec, ok = m.waitForLabels(ctx, d, job, disc, sel)
+		if ok { // with the names of its episodes
+			job.set(func(j *Job) { j.Identity = j.cut.Identity })
+		} else {
+			if dec, ok = m.waitForLabels(ctx, d, job, disc, sel); ok {
+				job.set(func(j *Job) { // the labels say what the disc is now
+					if j.cut != nil && j.titleChange == j.cut.titleChange {
+						j.titleChange, j.PendingTitle = nil, ""
+					}
+				})
+			}
 		}
 		if !ok {
 			job.setStage(StageCancelled, "cancelled")
@@ -860,9 +888,12 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 	}
 	rs := openResume(workDir, job, cfg.Output.Resume)
 	if id, started, ok := rs.restarted(); ok {
-		// Carried on under the same id: one history record and one
-		// Discord message per disc, however often the service restarts.
-		job.set(func(j *Job) { j.ID, j.StartedAt = id, started })
+		// Carried on under the same id, however often the service restarts.
+		job.set(func(j *Job) {
+			if j.cut == nil { // not known to be at the start
+				j.ID, j.StartedAt = id, started
+			}
+		})
 		job.logf("resumed after restart")
 	}
 	if rs.resumable() {
@@ -871,6 +902,7 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 	if err := rs.begin(job.ID, job.StartedAt); err != nil {
 		log.Warn("resume state", "err", err)
 	}
+	job.set(func(j *Job) { j.cut = nil }) // taken over
 	backupOnly := cfg.Output.Backup == "only"
 	var backupBytes int64
 	if cfg.Output.Backup != "off" {
@@ -1108,6 +1140,9 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		return false
 	}
 	m.driveRetryOver(job, false)
+	if !snap.onlyRead() {
+		m.endPause(workDir)
+	}
 	snap = job.Snapshot() // giving up rewrites the error
 
 	switch {

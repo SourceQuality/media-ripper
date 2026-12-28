@@ -100,8 +100,8 @@ func (d *Discord) send(ctx context.Context, client *http.Client, ev Event) error
 			return nil
 		}
 	}
-	// A rip resumed after a restart keeps its message.
-	if ev.Type == "started" && ev.JobID != "" {
+	// A disc carried on after a restart keeps its message.
+	if (ev.Type == "started" || ev.Type == "label") && ev.JobID != "" {
 		if id := d.live(ev.JobID, "", false); id != "" {
 			if _, err := d.post(ctx, client, http.MethodPatch, id, payload, attachPanel); err == nil {
 				return nil

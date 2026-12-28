@@ -369,8 +369,8 @@ func (m *Manager) forget(job *Job) {
 // key names a drive across the names it comes back under: its port, or its
 // path when that is not known.
 func (r *runner) key() string {
-	if r.port != "" {
-		return r.port
+	if port := r.at(); port != "" {
+		return port
 	}
 	return r.path
 }
@@ -467,7 +467,7 @@ func (m *Manager) savePausedJobs() {
 	}
 	for _, job := range jobs {
 		s := job.Snapshot()
-		if s.Stage.Terminal() || job.rt == nil {
+		if s.Stage.Terminal() || job.rt == nil || s.onlyRead() || s.restarting {
 			continue
 		}
 		dir := workDir(job.rt.cfg, job)

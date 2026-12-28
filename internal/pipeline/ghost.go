@@ -40,14 +40,15 @@ func (r *runner) idle() bool {
 // servedElsewhere reports whether another runner watches a present drive on
 // this runner's port.
 func (m *Manager) servedElsewhere(r *runner) bool {
-	if r.port == "" {
+	port := r.at()
+	if port == "" {
 		return false
 	}
 	m.mu.Lock()
 	others := append([]*runner(nil), m.runners...)
 	m.mu.Unlock()
 	for _, o := range others {
-		if o != r && o.port == r.port && o.present() {
+		if o != r && o.at() == port && o.present() {
 			return true
 		}
 	}
@@ -58,14 +59,15 @@ func (m *Manager) servedElsewhere(r *runner) bool {
 // name the drive had before. It is about to end, and says then what is to
 // become of the disc. One that waits for a person's labels is not.
 func (m *Manager) endingElsewhere(r *runner) bool {
-	if r.port == "" {
+	port := r.at()
+	if port == "" {
 		return false
 	}
 	m.mu.Lock()
 	others := append([]*runner(nil), m.runners...)
 	m.mu.Unlock()
 	for _, o := range others {
-		if o == r || o.port != r.port || o.present() {
+		if o == r || o.at() != port || o.present() {
 			continue
 		}
 		o.mu.Lock()

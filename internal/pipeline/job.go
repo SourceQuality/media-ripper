@@ -152,9 +152,11 @@ type Job struct {
 	// driveLost: the drive vanished in the step under way (startReading). readFailed: the job failed reading the disc.
 	// retryDisc: it failed with both, and the disc runs again.
 	driveLost, readFailed, retryDisc bool
-	// cut is what a restart or a lost drive cut short on this disc, which
-	// this job carries on.
-	cut *Job
+	// cut is the job on this disc that a restart or a lost drive cut short,
+	// until this one has got as far as the rip. again: the disc was ripped
+	// before, and is to be ripped once more.
+	cut   *Job
+	again bool
 	// port is where the drive is attached (drive.Port).
 	port string
 	// ejectPending: an eject failed; the watcher tries again up to
@@ -359,7 +361,7 @@ func (j *Job) Snapshot() Job {
 		StartedAt: j.StartedAt, FinishedAt: j.FinishedAt, Elapsed: j.Elapsed, DryRun: j.DryRun, Contribute: j.Contribute, Manual: j.Manual, Labelled: j.Labelled,
 		Identity: j.Identity, Selection: j.Selection, Error: j.Error, Current: j.Current, Total: j.Total, Ejected: j.Ejected, Catalog: j.Catalog, CatalogDisc: j.CatalogDisc, Backup: j.Backup,
 		CatalogMatched: j.CatalogMatched, CatalogCompared: j.CatalogCompared, ContentHash: j.ContentHash, HashMatched: j.HashMatched,
-		PendingTitle: j.PendingTitle, Part: j.Part,
+		PendingTitle: j.PendingTitle, Part: j.Part, titleChange: j.titleChange, cut: j.cut, again: j.again, restarting: j.restarting,
 	}
 	c.Warnings = append([]string(nil), j.Warnings...)
 	c.Activities = append([]Activity(nil), j.Activities...)

@@ -455,6 +455,7 @@ func (m *Manager) ripAgain(r *runner, job *Job) {
 	job.mu.Lock()
 	cancel := job.cancel
 	job.restarting = true
+	job.titleChange, job.PendingTitle = nil, "" // an earlier one
 	job.mu.Unlock()
 	if cancel != nil {
 		cancel()

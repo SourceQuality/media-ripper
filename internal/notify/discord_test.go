@@ -299,9 +299,10 @@ func TestLabelMessageBecomesTheLiveOne(t *testing.T) {
 	n := &Notifier{Discord: &Discord{BotToken: "tok", ChannelID: "c", apiBase: srv.URL}}
 	ctx := context.Background()
 	n.Send(ctx, Event{Type: "label", JobID: "j", Title: "The Thing (1982)"})
+	n.Send(ctx, Event{Type: "label", JobID: "j", Title: "The Thing (1982)"}) // after a restart
 	n.Send(ctx, Event{Type: "started", JobID: "j", Title: "The Thing (1982)"})
 	n.Send(ctx, Event{Type: "done", JobID: "j", Title: "The Thing (1982)"})
-	if strings.Join(reqs, ",") != "POST,PATCH,PATCH" {
+	if strings.Join(reqs, ",") != "POST,PATCH,PATCH,PATCH" {
 		t.Fatalf("requests = %v", reqs)
 	}
 }
