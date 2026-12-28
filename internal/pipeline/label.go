@@ -175,6 +175,29 @@ func (m *Manager) waitForLabels(ctx context.Context, d drive.Drive, job *Job, di
 	}
 }
 
+// labelsBefore is what a person decided for a disc whose job was cut short,
+// if it still has the same titles.
+func labelsBefore(cut *Job, disc *makemkv.Disc) (LabelDecision, bool) {
+	if cut == nil || !cut.Labelled || cut.Identity == nil || cut.Selection == nil {
+		return LabelDecision{}, false
+	}
+	length := map[int]time.Duration{}
+	for _, t := range disc.Titles {
+		length[t.ID] = t.Duration
+	}
+	for _, p := range cut.Selection.Picks {
+		if d, ok := length[p.Title.ID]; !ok || absDur(d-p.Title.Duration) >= 2*time.Second {
+			return LabelDecision{}, false
+		}
+	}
+	id := cut.Identity
+	edit := &ReviewEdit{Kind: id.Kind, Title: id.Title, Year: id.Year, TMDBID: id.TMDBID, TVDBID: id.TVDBID, Season: id.Season, Part: -1}
+	if cut.Part != nil {
+		edit.Part, edit.Parts = cut.Part.Number, cut.Part.Total
+	}
+	return LabelDecision{Action: "rip", Labels: cut.Labels, Identity: edit}, true
+}
+
 // SubmitLabels hands a person's decision to a disc waiting to be labelled.
 func (m *Manager) SubmitLabels(id string, dec LabelDecision) error {
 	m.mu.Lock()
@@ -314,7 +337,7 @@ func (m *Manager) applyLabels(job *Job, disc *makemkv.Disc, dec LabelDecision) (
 		if len(base.Picks) != 1 {
 			j.Part = nil // several cuts, or only extras
 		}
-		j.Labels = dec.Labels
+		j.Labels, j.Labelled = dec.Labels, true
 		if next > 0 {
 			j.Selection.NextEpisode = next
 		}

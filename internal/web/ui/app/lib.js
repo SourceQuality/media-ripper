@@ -42,7 +42,7 @@ export const fmtWhen = t => {
 export const api = async (method, url, body) => {
   let r;
   try {
-    r = await fetch(url, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    r = await fetch(url, { method, cache: 'no-store', headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
     throw Object.assign(new Error('Cannot reach Media Ripper.'), { offline: true });
   }
@@ -143,6 +143,12 @@ export const during = async (btn, label, fn) => {
     if (btn) { delete btn.dataset.busy; btn.disabled = false; if (label) btn.innerHTML = was; }
   }
 };
+
+// ---- updates ----
+
+export const canInstall = u => !!u?.can_install && (u.state === 'available' || (u.state === 'waiting' && !u.busy));
+export const updateState = u => u.state === 'downloading' ? 'Downloading…' : u.state === 'restarting' ? 'Restarting…'
+  : u.state === 'waiting' ? (u.busy ? `Waiting: ${u.busy}` : 'Installing soon') : u.error ? `Update failed: ${u.error}` : '';
 
 // ---- jobs ----
 

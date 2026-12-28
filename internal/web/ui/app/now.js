@@ -1,6 +1,6 @@
 // The front page: what to do next, a player for each drive, the picture of
 // what is being ripped, and what just finished.
-import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, verification, verified, filmName, canRetitle, disc } from './lib.js';
+import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, verification, verified, filmName, canRetitle, disc, canInstall, updateState } from './lib.js';
 import { display, player, ring, seg, clock, mini } from './display.js';
 import { screenHTML } from './pictures.js';
 
@@ -258,7 +258,7 @@ export const render = s => {
       ${outside.length ? `<section data-key="finishing"><h2>Finishing</h2><ul class="glass jobs">${outside.map(j => finishing(j, s)).join('')}</ul></section>` : ''}
       <section data-key="recent"><div class="pagehead"><h2>Recent</h2>${recent.length ? '<a href="#/discs">View all</a>' : ''}</div>
         ${recent.length ? `<ul class="recent">${recent.map(recentRow).join('')}</ul>` : '<p class="soft">No discs yet</p>'}</section>
-      ${up ? `<section class="update" data-key="update"><h2>Update available: ${esc(up.tag)}</h2><p>Installed: ${esc(s.status.version)}. <a href="${esc(up.url)}" target="_blank" rel="noopener">Release notes</a></p></section>` : ''}
+      ${up ? `<section class="update" data-key="update"><h2>Update available: ${esc(up.tag)}</h2><p>Installed: ${esc(s.status.version)}. <a href="${esc(up.url)}" target="_blank" rel="noopener">Release notes</a></p>${updateState(up) ? `<p class="${up.error ? 'bad' : 'soft'}">${esc(updateState(up))}</p>` : ''}${canInstall(up) ? '<div class="actions"><button data-do="install">Install</button></div>' : ''}</section>` : ''}
     </div></div>
     <p class="small soft" data-key="version">Media Ripper ${esc(s.status.version)}${st?.free_bytes ? `. Library: ${esc(fmtBytes(st.free_bytes))} free` : ''}</p>
   </div>`;

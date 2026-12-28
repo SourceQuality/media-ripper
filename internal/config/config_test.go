@@ -148,3 +148,24 @@ func TestOwnerWebhookIsASecret(t *testing.T) {
 		t.Fatal("clearing the webhook did not stick")
 	}
 }
+
+// A version that is returned to must start with what the newer one saved.
+func TestLoadNewer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("output:\n  path: /x\n  not_yet: 1\nlater:\n  on: true\nupdates:\n  auto: false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "not_yet") {
+		t.Fatalf("a mistyped key goes unnoticed: %v", err)
+	}
+	cfg, err := LoadNewer(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Output.Path != "/x" || cfg.Updates.Auto || !cfg.Updates.Check {
+		t.Fatalf("loaded %+v", cfg)
+	}
+	if def := Default(); !def.Updates.Auto {
+		t.Fatal("updates are installed automatically unless switched off")
+	}
+}

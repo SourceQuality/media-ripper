@@ -62,6 +62,8 @@ type Deps struct {
 	// ReadDisc lists a disc's files and reads the contents of those want
 	// accepts, up to limit bytes (tests replace the reader).
 	ReadDisc func(device string, want func(udf.File) bool, limit int64) ([]udf.File, map[string][]byte, error)
+	// Updated: this start follows an update, so the trays stay as they are.
+	Updated bool
 }
 
 // runtime is one immutable configuration generation with the components
@@ -137,6 +139,11 @@ type Manager struct {
 	joining map[string]bool
 	// checklist is a person's own list of discs, as last read.
 	checklist checklistCache
+	// asked counts what people asked for that is still being done.
+	asked atomic.Int32
+	// used is when that last changed, and previewed when a preview last
+	// began or sent something, in Unix nanoseconds.
+	used, previewed atomic.Int64
 }
 
 // New builds a manager. Drives are opened lazily by Run.
@@ -379,6 +386,9 @@ func (m *Manager) cleanWorkspace() {
 			continue
 		}
 		p := filepath.Join(ripDir, e.Name())
+		if m.deps.Updated && !cfg.Output.Resume && cfg.Output.KeepWorkspaceOnError && !paused(p) {
+			continue // a failed rip, kept until a person restarts the service
+		}
 		if !staleWorkspace(p, cfg.Output.Resume, cfg.Output.ResumeMaxAge.D(), now) {
 			m.log.Info("keeping workspace for resume", "path", p)
 			continue
@@ -553,8 +563,9 @@ type runner struct {
 	// runner when its drive has come back under another name.
 	port string
 	stop context.CancelFunc
-	// backAt is when the drive was last seen to come back, or first seen.
-	backAt time.Time
+	// backAt is when the drive was last seen to come back, or first seen;
+	// lostAt since when lastErr is set.
+	backAt, lostAt time.Time
 	// busy: the loop is running a job.
 	busy bool
 }
@@ -594,18 +605,28 @@ func (r *runner) status() DriveStatus {
 
 func (r *runner) loop(ctx context.Context) {
 	d, err := r.m.deps.OpenDrive(r.path)
-	if err != nil {
+	late := err != nil
+	if late {
 		r.log.Error("cannot open drive", "err", err)
 		r.mu.Lock()
-		r.lastErr = err.Error()
+		r.lastErr, r.lostAt = err.Error(), time.Now()
 		r.mu.Unlock()
-		return
+	}
+	for err != nil { // it may be switched off
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(r.m.Config().PollInterval.D()):
+		}
+		if d, err = r.m.deps.OpenDrive(r.path); err == nil {
+			r.log.Info("drive is there now")
+		}
 	}
 	r.mu.Lock()
 	r.drv = d
 	r.model = drive.Model(r.path)
 	r.mu.Unlock()
-	if r.m.Config().Eject.CloseTrayOnStart {
+	if r.m.Config().Eject.CloseTrayOnStart && !r.m.deps.Updated && !late {
 		_ = d.CloseTray()
 	}
 	r.m.running.Add(1)
@@ -630,6 +651,9 @@ func (r *runner) loop(ctx context.Context) {
 			}
 			r.mu.Lock()
 			r.lastErr = err.Error()
+			if errCount == 1 {
+				r.lostAt = time.Now()
+			}
 			r.mu.Unlock()
 			continue
 		}
@@ -691,8 +715,9 @@ func (r *runner) loop(ctx context.Context) {
 		r.ignored = false
 		r.mu.Unlock()
 
-		// A run that is tried again got past this the first time.
-		if !forced && !contribute && retried.runs == 0 && !cfg.Eject.ReripSameDisc && !r.m.reripWanted(fp) {
+		cut := pausedJob(cfg, fp)
+		// A run that is tried again or carried on got past this the first time.
+		if !forced && !contribute && retried.runs == 0 && cut == nil && !cfg.Eject.ReripSameDisc && !r.m.reripWanted(fp) {
 			if rec, ok := r.m.deps.Store.Disc(fp); ok {
 				r.log.Info("disc already ripped; ejecting", "label", label, "ripped_at", rec.RippedAt.Format(time.RFC3339))
 				rt.notifier.Send(ctx, notify.Event{Type: "skipped", Drive: r.path, Label: label, Title: rec.Title, Error: "already ripped"})
@@ -716,7 +741,8 @@ func (r *runner) loop(ctx context.Context) {
 		job.Label = label
 		job.port = r.port
 		job.Contribute = contribute
-		job.Manual = !contribute && (next == "label" || cfg.Mode == "manual" || retried.label)
+		job.Manual = !contribute && (next == "label" || cfg.Mode == "manual" || retried.label || cut != nil && cut.Manual)
+		job.cut = cut
 		r.mu.Lock()
 		r.job = job
 		r.next = "" // once, for this disc
@@ -787,7 +813,10 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 			m.fail(job, err)
 			return
 		}
-		dec, ok := m.waitForLabels(ctx, d, job, disc, sel)
+		dec, ok := labelsBefore(job.cut, disc)
+		if !ok {
+			dec, ok = m.waitForLabels(ctx, d, job, disc, sel)
+		}
 		if !ok {
 			job.setStage(StageCancelled, "cancelled")
 			return

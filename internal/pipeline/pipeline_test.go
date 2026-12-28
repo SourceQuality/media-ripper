@@ -35,6 +35,7 @@ type fakeDrive struct {
 	fp      string
 	label   string
 	ejected int
+	closed  int
 	locked  bool
 	gone    bool
 	// ejectErrs is how many ejects fail before they work again.
@@ -61,7 +62,12 @@ func (d *fakeDrive) Eject() error {
 	d.status = drive.TrayOpen
 	return nil
 }
-func (d *fakeDrive) CloseTray() error { return nil }
+func (d *fakeDrive) CloseTray() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.closed++
+	return nil
+}
 func (d *fakeDrive) Lock(l bool) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
