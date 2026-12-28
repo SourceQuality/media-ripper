@@ -371,9 +371,10 @@ which goes into the library (or to Radarr) like any film.
   number and whose feature is 25% to 80% of the film's listed length. A bonus
   disc of a film that was already ripped whole is not taken for a part.
 - **Held for you to check:** a disc whose label has a disc number but whose
-  length fits the listed film, unless TheDiscDB verified it. Half of a long cut
-  can be as long as the usual one (`arr.import_policy: always` skips this
-  check).
+  length fits the listed film, because half of a long cut can be as long as the
+  usual one, and a disc without a number that is much shorter than the film.
+  This works with and without Radarr. It does not apply to discs TheDiscDB
+  verified, or with `arr.import_policy: always`.
 - **Marked by you:** for other discs, tick **This movie is split over several
   discs** when checking its titles, labelling it, or with **Change title**, and
   say which disc it is.

@@ -1882,8 +1882,9 @@ func destPath(cfg *config.Config, rt *runtime, s Job, pick selector.Pick, ext st
 	if s.Part.open() && s.Identity.Identified() && s.Identity.Kind == metadata.KindMovie {
 		return partPath(cfg, s.Identity, s.Part.Number, filepath.Ext(rel)), nil
 	}
-	if rt.arrFor(s.Identity) != nil {
-		// Radarr/Sonarr will move it into their own library layout.
+	if rt.arrFor(s.Identity) != nil || maybeHalf(s, cfg) {
+		// Radarr/Sonarr will move it into their own library layout, or a
+		// person has to look at it before it goes into the library.
 		sub = cfg.Arr.StagingSubdir
 	}
 	return filepath.Join(cfg.Output.Path, sub, rel), nil

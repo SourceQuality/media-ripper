@@ -345,3 +345,68 @@ func TestNumberedDisc(t *testing.T) {
 		}
 	}
 }
+
+// The same check without Radarr: the disc waits in staging, not in the
+// library, and goes there once a person has approved it or its other half is
+// ripped.
+func TestHalfFilmHeldWithoutRadarr(t *testing.T) {
+	id := longFilm()
+	id.Runtime = 158 * time.Minute
+	library := func(e *env) string { return filepath.Join(e.out, "Movies", "Long Film (2001)", "Long Film (2001).mkv") }
+	start := func(t *testing.T, info string) (*env, context.Context) {
+		e, _ := filmEnv(t, info, id)
+		e.cfg.Arr.Radarr.Enabled = false
+		e.m.SetConfig(e.cfg)
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		go e.m.Run(ctx)
+		return e, ctx
+	}
+	held := func(t *testing.T, e *env, j Job) {
+		t.Helper()
+		if j.Stage != StageReview || !strings.HasPrefix(j.Outputs[0].Path, filepath.Join(e.out, "_incoming")) || len(filesUnder(filepath.Join(e.out, "Movies"))) != 0 {
+			t.Fatalf("stage=%s outputs=%+v, want it held in staging", j.Stage, j.Outputs)
+		}
+	}
+	t.Run("approved as the whole film", func(t *testing.T) {
+		info := halfInfo("LONG_FILM_DISC_1", "2:36:30")
+		e, ctx := start(t, info)
+		j := e.rip(t, "fp-1", info, "LONG_FILM_DISC_1")
+		held(t, e, j)
+		if _, err := e.m.ApproveReview(ctx, j.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		size(t, library(e))
+		if _, err := os.Stat(filepath.Dir(j.Outputs[0].Path)); !os.IsNotExist(err) {
+			t.Fatal("the emptied staging folder is still there")
+		}
+	})
+	t.Run("joined with its other half", func(t *testing.T) {
+		d1, d2 := halfInfo("LONG_FILM_DISC_1", "2:10:30"), halfInfo("LONG_FILM_DISC_2", "2:36:30")
+		e, ctx := start(t, d2)
+		j := e.rip(t, "fp-2", d2, "LONG_FILM_DISC_2")
+		held(t, e, j)
+		if j, err := e.m.ApproveReview(ctx, j.ID, &ReviewEdit{Kind: metadata.KindMovie, Title: "Long Film", Year: 2001, TMDBID: 120, Part: 2, Parts: 2, Episodes: map[int]int{0: 0}}); err != nil || !j.Part.waiting() {
+			t.Fatalf("part=%+v err=%v", j.Part, err)
+		}
+		if j := e.rip(t, "fp-1", d1, "LONG_FILM_DISC_1"); j.Stage != StageDone {
+			t.Fatalf("other half: stage=%s warnings=%v", j.Stage, j.Warnings)
+		}
+		if got := size(t, library(e)); got != 200000 {
+			t.Fatalf("joined film is %d bytes", got)
+		}
+	})
+	t.Run("much shorter, no number", func(t *testing.T) {
+		info := halfInfo("LONG_FILM", "1:20:00")
+		e, _ := start(t, info)
+		held(t, e, e.rip(t, "fp-1", info, "LONG_FILM"))
+	})
+	t.Run("an ordinary film", func(t *testing.T) {
+		info := halfInfo("LONG_FILM", "2:36:30")
+		e, _ := start(t, info)
+		if j := e.rip(t, "fp-1", info, "LONG_FILM"); j.Stage != StageDone {
+			t.Fatalf("stage=%s", j.Stage)
+		}
+		size(t, library(e))
+	})
+}

@@ -181,6 +181,26 @@ func numberedDisc(s Job) bool {
 	return s.Identity != nil && s.Identity.Kind == metadata.KindMovie && discNumber.MatchString(s.Label)
 }
 
+// maybeHalf reports whether a movie that would be filed as a whole film may be
+// only a part of one: its disc is labelled as one of several (half of a long
+// cut can be as long as the listed, shorter one), or it is much shorter than
+// the film. Such a disc stays in staging for a person, with or without Radarr,
+// unless TheDiscDB verified it or everything is to be imported.
+func maybeHalf(s Job, cfg *config.Config) bool {
+	id := s.Identity
+	if cfg.Arr.ImportPolicy == PolicyAlways || !id.Identified() || id.Kind != metadata.KindMovie || id.Source == sourceManual || s.Part != nil {
+		return false
+	}
+	if s.HashMatched || s.CatalogMatched > 0 && s.CatalogMatched == s.CatalogCompared {
+		return false
+	}
+	main := mainPicks(s.Selection)
+	if len(main) != 1 {
+		return false
+	}
+	return numberedDisc(s) || float64(main[0].Title.Duration) < 0.8*float64(id.Runtime)
+}
+
 // hasWholeFilm reports whether another disc already gave the whole film.
 func (m *Manager) hasWholeFilm(id *metadata.Identity) bool {
 	hist, err := m.deps.Store.History(0)
