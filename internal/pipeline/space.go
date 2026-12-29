@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sourcequality/media-ripper/internal/config"
+	"github.com/sourcequality/media-ripper/internal/drive"
 	"github.com/sourcequality/media-ripper/internal/makemkv"
 	"github.com/sourcequality/media-ripper/internal/postprocess"
 	"github.com/sourcequality/media-ripper/internal/selector"
@@ -217,47 +218,58 @@ func (m *Manager) usage(except *Job) (sum usage) {
 func (j *Job) stuck() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.rewriteWaits || j.copiesLast && j.WaitingSpace
+	return j.queued || j.rewriteWaits || j.copiesLast && j.WaitingSpace
 }
 
 // waitForSpace waits until the workspace has room for a title, and reserves
 // it: other discs' files leave it as they are copied, and so do the earlier
 // titles of this disc. It gives up when nothing is going to make that room.
-// failed is the error of the job's own copies.
-func (m *Manager) waitForSpace(ctx context.Context, job *Job, t *makemkv.Title, workDir string, failed func() error) error {
+// failed is the error of the job's own copies. waited is whether it had to.
+func (m *Manager) waitForSpace(ctx context.Context, job *Job, t *makemkv.Title, workDir string, failed func() error) (waited bool, err error) {
 	need := withMargin(t.SizeBytes)
 	defer job.set(func(j *Job) { j.WaitingSpace = false })
 	var hopeless time.Time
 	for {
 		free, ok := m.reserve(job, need, workDir)
 		if ok {
-			return nil
+			return waited, nil
 		}
 		if m.roomComing(job, need-free, false) {
 			hopeless = time.Time{}
 		} else if hopeless.IsZero() {
 			hopeless = time.Now()
 		} else if time.Since(hopeless) > spaceGrace {
-			return fmt.Errorf("not enough space: %w", noSpace(workDir, free, need))
+			return waited, fmt.Errorf("not enough space: %w", noSpace(workDir, free, need))
 		}
-		waits := false
 		job.set(func(j *Job) {
-			waits, j.WaitingSpace = j.WaitingSpace, true
+			j.WaitingSpace = true
 			j.Stage, j.Progress, j.ETA = StageRipping, -1, ""
 			j.Message = fmt.Sprintf("waiting for disk space: %s free, %s needed", gb(free), gb(need))
 		})
-		if !waits {
+		if !waited {
 			job.logf("waiting for disk space: %s free in the working folder, title %d needs %s", gb(free), t.ID, gb(need))
 		}
+		waited = true
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return waited, ctx.Err()
 		case <-time.After(spaceEvery):
 		}
 		if failed() != nil {
-			return errCopyFailed
+			return waited, errCopyFailed
 		}
 	}
+}
+
+// stillIn checks, after a wait of maybe hours, that the drive still has the
+// job's disc: one that was switched off and on again has unlocked its tray.
+func stillIn(d drive.Drive, job *Job) error {
+	if fp, _, err := d.Fingerprint(); err == nil && fp != job.Fingerprint {
+		job.set(func(j *Job) { j.Ejected = true }) // the one in the drive is the next one
+		return errors.New("disc was replaced while waiting for disk space, reinsert it")
+	}
+	_ = d.Lock(true)
+	return nil // a drive that does not answer fails the rip, and is waited for
 }
 
 // reserve sets the room for a title aside for job, unless what is free, less
@@ -368,6 +380,11 @@ func (m *Manager) roomComing(job *Job, more int64, rewrite bool) bool {
 	}
 	if coming >= more {
 		return true
+	}
+	retried := false
+	job.set(func(j *Job) { retried = j.retried })
+	if retried { // the other kept rips are copied after it
+		return false
 	}
 	return m.keptForLater() && coming+m.keptBytes(job) >= more
 }

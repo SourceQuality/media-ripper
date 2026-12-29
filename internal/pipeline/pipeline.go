@@ -1164,9 +1164,14 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 			files[i] = file
 			job.hold(pick.Title, rs.processed(pick.Title.ID))
 		} else {
-			if err := m.waitForSpace(ctx, job, pick.Title, workDir, bgFailed); errors.Is(err, errCopyFailed) {
+			waited, err := m.waitForSpace(ctx, job, pick.Title, workDir, bgFailed)
+			if errors.Is(err, errCopyFailed) {
 				break
-			} else if err != nil {
+			}
+			if err == nil && waited {
+				err = stillIn(d, job)
+			}
+			if err != nil {
 				m.fail(job, err)
 				return
 			}

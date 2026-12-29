@@ -197,9 +197,14 @@ type Job struct {
 	// rewriteWaits: post-processing waits for room there (waitToRewrite).
 	// copiesLast: no title is copied before all are ripped, which they are not
 	// yet (needsOCR).
-	held                     map[int]rippedTitle
-	reserved                 int64
-	rewriteWaits, copiesLast bool
+	held     map[int]rippedTitle
+	reserved int64
+	// queued: it is carried on once the jobs before it are copied
+	// (finishEjected).
+	rewriteWaits, copiesLast, queued bool
+	// retried: the library is back and the kept rips are copied one after the
+	// other, this one now (retryFailedDeliveries).
+	retried bool
 	// copyWaiting: a title is waiting for another job's copy to finish.
 	copyWaiting bool
 	// view is the title being ripped, for the live picture.
