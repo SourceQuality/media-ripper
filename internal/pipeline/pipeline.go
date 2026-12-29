@@ -555,6 +555,12 @@ func (m *Manager) Rescan(path string) error {
 	if j := r.current(); j != nil && !j.Snapshot().Stage.Terminal() {
 		return errors.New("drive is busy")
 	}
+	r.mu.Lock()
+	again := r.again
+	r.mu.Unlock()
+	if again != "" {
+		return errors.New("disc is still being copied")
+	}
 	r.force()
 	return nil
 }
@@ -1209,7 +1215,7 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 			job.logf("ejected")
 			log.Info("ejected", "stage", "ripped")
 			ev := m.event(job, "ready")
-			if line := m.partLine(job.Snapshot()); line != "" {
+			if line, _ := m.partLine(job.Snapshot()); line != "" {
 				ev.Summary = fmt.Sprintf("**%s** ripped. %s", ev.Title, line)
 			}
 			job.rt.notifier.Send(ctx, ev)
@@ -1958,15 +1964,16 @@ func (m *Manager) deliver(ctx context.Context, job *Job, disc *makemkv.Disc, pic
 		}
 		return uniquePath(plain)
 	}
-	dest = free()
-	if err := mkdirAll(filepath.Dir(dest), os.FileMode(cfg.Output.DirMode)); err != nil {
-		return Output{}, fmt.Errorf("create %s: %w", filepath.Dir(dest), err)
-	}
 	var record *resume
 	job.set(func(j *Job) { record = j.record })
+	if record != nil { // a copy that was cut off may have had another name
+		if was := record.cutOff(pick.Title.ID); was != "" {
+			_ = os.Remove(was + ".part")
+		}
+	}
 	out := Output{TitleID: pick.Title.ID, Duration: pick.Title.Duration, Extra: pick.Extra}
 	var rate meter
-	dest, size, err := moveFileAs(ctx, file, dest, os.FileMode(cfg.Output.FileMode), func(from string, size int64) (string, error) {
+	place := func(from string, size int64) (string, error) {
 		namesMu.Lock()
 		defer namesMu.Unlock()
 		out.Path, out.Size = free(), size
@@ -1976,9 +1983,22 @@ func (m *Manager) deliver(ctx context.Context, job *Job, disc *makemkv.Disc, pic
 			}
 		}
 		return out.Path, os.Rename(from, out.Path)
-	}, func(done, total int64) {
-		job.track(&rate, "copy", pickName(pick), done, total)
-	})
+	}
+	var size int64
+	for try := 1; ; try++ {
+		dest = free()
+		if err := mkdirAll(filepath.Dir(dest), os.FileMode(cfg.Output.DirMode)); err != nil {
+			return Output{}, fmt.Errorf("create %s: %w", filepath.Dir(dest), err)
+		}
+		dest, size, err = moveFileAs(ctx, file, dest, os.FileMode(cfg.Output.FileMode), place, func(done, total int64) {
+			job.track(&rate, "copy", pickName(pick), done, total)
+		})
+		// The folder is gone again when the last file in it was moved away
+		// meanwhile, by a corrected title or an import.
+		if try == 3 || !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+	}
 	job.untrack("copy")
 	if err != nil {
 		return Output{}, fmt.Errorf("deliver %s: %w", dest, err)
@@ -2030,8 +2050,7 @@ func moveFile(ctx context.Context, src, dst string, mode os.FileMode, progress f
 }
 
 // moveFileAs is moveFile with place to give the finished file, from, its name,
-// which it returns. dst is the name that is expected; it is returned with an
-// error.
+// which it returns also when that failed. dst is the name that is expected.
 func moveFileAs(ctx context.Context, src, dst string, mode os.FileMode, place func(from string, size int64) (string, error), progress func(done, total int64)) (string, int64, error) {
 	st, err := os.Stat(src)
 	if err != nil {
@@ -2040,9 +2059,10 @@ func moveFileAs(ctx context.Context, src, dst string, mode os.FileMode, place fu
 	// Rename when the workspace and library share a filesystem. Any failure,
 	// EXDEV or otherwise (network filesystems reject renames for odd reasons),
 	// falls back to a verified copy.
-	if path, err := place(src, st.Size()); err == nil {
-		_ = os.Chmod(path, mode)
-		return path, st.Size(), nil
+	dst, err = place(src, st.Size())
+	if err == nil {
+		_ = os.Chmod(dst, mode)
+		return dst, st.Size(), nil
 	}
 	tmp := dst + ".part"
 	in, err := os.Open(src)

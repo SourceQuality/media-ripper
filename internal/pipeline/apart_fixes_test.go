@@ -288,16 +288,120 @@ func TestPartLineWhileTheOtherDiscIsRead(t *testing.T) {
 	slowRips(t)
 	e.rip2(t, "fp-2", halfInfo("LONG_FILM_DISC_2", "1:47:00"), "LONG_FILM_DISC_2")
 	first, _ := e.finishing("fp-1")
-	if line := e.m.partLine(first); line != "Disc 1 of 2. Ripping disc 2." {
+	if line, missing := e.m.partLine(first); missing || line != "Disc 1 of 2. Ripping disc 2." {
 		t.Fatalf("%q", line)
 	}
 	e.waitApart(t, "fp-2")
-	if line := e.m.partLine(first); line != "Disc 1 of 2. All discs ripped." {
+	if line, missing := e.m.partLine(first); missing || line != "Disc 1 of 2. All discs ripped." {
 		t.Fatalf("%q", line)
+	}
+	if ev := e.m.doneEvent(waitingPart(e, first)); ev.Type != "part" || !ev.NoneMissing {
+		t.Fatalf("%s, none missing: %v", ev.Type, ev.NoneMissing)
 	}
 	release()
 	e.waitHistory(t, fpIs("fp-1"))
 	e.waitHistory(t, fpIs("fp-2"))
+}
+
+// waitingPart is the job of a film's disc once its copy is done.
+func waitingPart(e *env, s Job) *Job {
+	j := testJob(e, s.Fingerprint, s.Label)
+	part := *s.Part
+	part.State = partWaiting
+	j.ID, j.Stage, j.Identity, j.Part = s.ID, StageDone, s.Identity, &part
+	return j
+}
+
+// A disc that is still being copied is not ripped again on demand: the wish
+// would come true only hours later, and then for whichever disc is in.
+func TestRipDuringItsOwnCopy(t *testing.T) {
+	e := films(t)
+	release := e.holdCopies()
+	e.run(t)
+	e.insert(t, "fp-a", "FILM_A")
+	a := e.waitApart(t, "fp-a")
+	out := e.drv.ejectCount()
+	e.insert(t, "fp-a", "FILM_A")
+	eventually(t, "the drive to know the disc", func() bool { return e.m.Snapshot().Drives[0].Finishing == a })
+	if err := e.m.Rescan("/dev/fake0"); err == nil {
+		t.Fatal("accepted")
+	}
+	release()
+	e.waitHistory(t, fpIs("fp-a"))
+	e.waitEject(t, out+1)
+	e.inLibrary(t, "Film A (2000).mkv")
+}
+
+// The folder a copy is about to go to can be removed at that moment, when a
+// corrected title moves the only file in it away.
+func TestFolderGoneAsACopyBegins(t *testing.T) {
+	e := films(t)
+	e.otherDisk(t)
+	release := e.holdCopies()
+	e.run(t)
+	e.insert(t, "fp-a", "FILM_A")
+	e.waitApart(t, "fp-a")
+	namesMu.Lock()
+	release()
+	folder := filepath.Join(e.out, "Movies", "Film A (2000)")
+	eventually(t, "the folder", func() bool { _, err := os.Stat(folder); return err == nil })
+	err := os.Remove(folder)
+	namesMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := e.waitHistory(t, fpIs("fp-a")); j.Stage != StageDone {
+		t.Fatalf("%s %s", j.Stage, j.Error)
+	}
+	e.inLibrary(t, "Film A (2000).mkv")
+}
+
+// What a copy that was cut off has left goes, also when the title gets
+// another name now.
+func TestLeftoverOfACutOffCopy(t *testing.T) {
+	e := films(t)
+	release := e.holdCopies()
+	e.run(t)
+	e.insert(t, "fp-a", "FILM_A")
+	id := e.waitApart(t, "fp-a")
+	job := e.m.recentJob(id)
+	second := filepath.Join(e.out, "Movies", "Film A (2000)", "Film A (2000) (2).mkv")
+	if err := os.MkdirAll(filepath.Dir(second), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(second+".part", []byte("half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.Snapshot().record.markPlaced(0, Output{TitleID: 0, Path: second}, false); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	e.waitHistory(t, fpIs("fp-a"))
+	e.inLibrary(t, "Film A (2000).mkv")
+	if _, err := os.Stat(second + ".part"); !os.IsNotExist(err) {
+		t.Fatalf("left behind: %v", err)
+	}
+}
+
+// The hours in which one disc waits for another's copy count once.
+func TestStatsCountTheTimeOnce(t *testing.T) {
+	e := films(t)
+	at := time.Date(2026, 12, 29, 1, 0, 0, 0, time.UTC)
+	for i, j := range []Job{
+		{Stage: StageDone, StartedAt: at.Add(time.Hour), Elapsed: "2h30m0s"},
+		{Stage: StageDone, StartedAt: at, Elapsed: "3h0m0s"},
+		{Stage: StageDone, StartedAt: at.Add(time.Hour), Elapsed: "1h0m0s"},
+		{Stage: StageFailed, StartedAt: at.Add(20 * time.Hour), Elapsed: "1h0m0s"},
+		{Stage: StageReview, StartedAt: at.Add(10 * time.Hour), Elapsed: "30m0s"},
+	} {
+		j.ID = fmt.Sprint("job-", i)
+		if err := e.st.AppendHistory(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := e.m.Stats().BusySeconds, (4 * time.Hour).Seconds(); got != want {
+		t.Fatalf("busy %v s, want %v", got, want)
+	}
 }
 
 // ---- restarts and crashes ----

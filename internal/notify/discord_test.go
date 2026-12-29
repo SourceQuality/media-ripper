@@ -90,6 +90,21 @@ func TestDiscordWebhookAndTest(t *testing.T) {
 	}
 }
 
+// A disc of a film asks for the next one only when there is one to put in.
+func TestPartTitles(t *testing.T) {
+	for want, ev := range map[string]Event{
+		"Next disc needed: Long Film (2001)": {Type: "part", Title: "Long Film (2001)"},
+		"Disc ripped: Long Film (2001)":      {Type: "part", Title: "Long Film (2001)", NoneMissing: true},
+	} {
+		if got := ntfyTitle(ev); got != want {
+			t.Errorf("ntfy: %q, want %q", got, want)
+		}
+		if got := discordEmbed(ev)["title"]; got != "💿 "+want {
+			t.Errorf("Discord: %q, want %q", got, want)
+		}
+	}
+}
+
 func TestDiscordErrorsReachTheTestButton(t *testing.T) {
 	srv, _ := discordServer(t, 403)
 	n := &Notifier{Discord: &Discord{BotToken: "tok", ChannelID: "123", apiBase: srv.URL}}

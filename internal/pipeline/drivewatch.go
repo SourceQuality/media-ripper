@@ -245,7 +245,7 @@ func (m *Manager) readyEvent(job *Job) notify.Event {
 		ev.Summary = fmt.Sprintf("**%s** skipped.", displayTitleSnap(snap))
 	case StageDone, StageReview, StageCancelled:
 		ev.Summary = fmt.Sprintf("**%s** finished.", displayTitleSnap(snap))
-		if line := m.partLine(snap); line != "" && snap.Stage == StageDone {
+		if line, _ := m.partLine(snap); line != "" && snap.Stage == StageDone {
 			ev.Summary = fmt.Sprintf("**%s** ripped. %s", displayTitleSnap(snap), line)
 		}
 	}

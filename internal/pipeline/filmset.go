@@ -794,25 +794,28 @@ func (m *Manager) doneEvent(job *Job) notify.Event {
 		ev.Outputs = append(ev.Outputs, o.Path)
 	}
 	if typ == "part" {
-		ev.Summary = m.partLine(s)
+		var missing bool
+		ev.Summary, missing = m.partLine(s)
+		ev.NoneMissing = !missing
 	}
 	return ev
 }
 
-// partLine tells people what a film's disc is and which to put in next.
-func (m *Manager) partLine(s Job) string {
+// partLine tells people what a film's disc is and which to put in next, if
+// any is missing.
+func (m *Manager) partLine(s Job) (line string, missing bool) {
 	if !s.Part.open() || s.Identity == nil {
-		return ""
+		return "", false
 	}
 	set, _, reading := m.filmDiscs(filmSetID(s.Identity), s.Fingerprint)
 	set.Total = max(set.Total, s.Part.Total)
 	set.Parts[s.Part.Number] = store.FilmPart{JobID: s.ID}
-	line := fmt.Sprintf("Disc %d of %d.", s.Part.Number, set.Total)
-	if missing := set.Missing(); len(missing) > 0 {
-		return line + fmt.Sprintf(" Insert %s next.", discList(missing))
+	line = fmt.Sprintf("Disc %d of %d.", s.Part.Number, set.Total)
+	if next := set.Missing(); len(next) > 0 {
+		return line + fmt.Sprintf(" Insert %s next.", discList(next)), true
 	}
 	if len(reading) > 0 {
-		return line + fmt.Sprintf(" Ripping %s.", discList(reading))
+		return line + fmt.Sprintf(" Ripping %s.", discList(reading)), false
 	}
-	return line + " All discs ripped."
+	return line + " All discs ripped.", false
 }
