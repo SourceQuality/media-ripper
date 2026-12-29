@@ -103,8 +103,8 @@ func (o *Output) hold(library []AppFile, lacks []string) {
 }
 
 // settled reports whether nothing is left to do for a file: the library has
-// it, or a person kept the library's.
-func (o Output) settled() bool { return o.Import == "imported" || o.Import == libraryKept }
+// it, or another file was kept instead.
+func (o Output) settled() bool { return o.Import == "imported" || o.givenUp() }
 
 func heldOutputs(s Job) []Output {
 	return slices.DeleteFunc(slices.Clone(s.Outputs), func(o Output) bool { return !o.held() })
@@ -255,6 +255,14 @@ var (
 // those that Radarr or Sonarr has. They delete theirs. shown are the library
 // files that the person chose to have replaced, in the order of the outputs.
 func (m *Manager) ReplaceLibrary(ctx context.Context, id string, shown []AppFile) (Job, error) {
+	if s, ok := m.Record(id); ok && hasVersions(s) {
+		return Job{}, errVersions
+	}
+	return m.replaceLibrary(ctx, id, shown, nil)
+}
+
+// replaceLibrary is ReplaceLibrary for some titles, nil for all.
+func (m *Manager) replaceLibrary(ctx context.Context, id string, shown []AppFile, titles []int) (Job, error) {
 	return m.retryImport(ctx, id, true, func(job *Job) error {
 		s := job.Snapshot()
 		if !slices.ContainsFunc(s.Outputs, Output.contested) {
@@ -265,7 +273,7 @@ func (m *Manager) ReplaceLibrary(ctx context.Context, id string, shown []AppFile
 		}
 		job.set(func(j *Job) {
 			for i, o := range j.Outputs {
-				j.Outputs[i].Replace = o.contested()
+				j.Outputs[i].Replace = o.contested() && (titles == nil || slices.Contains(titles, o.TitleID))
 			}
 		})
 		// Recorded first: a restart carries on with the choice.
@@ -290,6 +298,15 @@ func (m *Manager) only(job *Job) func(id string, raw json.RawMessage) any {
 // are looked up again first: nothing is deleted unless they are those that
 // the person was shown, and on the app's disk.
 func (m *Manager) KeepLibrary(ctx context.Context, id string, shown []AppFile) (Job, error) {
+	if s, ok := m.Record(id); ok && hasVersions(s) {
+		return Job{}, errVersions
+	}
+	return m.keepLibrary(ctx, id, shown, nil)
+}
+
+// keepLibrary is KeepLibrary without the files of some titles, which are to be
+// imported.
+func (m *Manager) keepLibrary(ctx context.Context, id string, shown []AppFile, without []int) (Job, error) {
 	release, err := m.claim(id)
 	if err != nil {
 		return Job{}, err
@@ -340,7 +357,13 @@ func (m *Manager) KeepLibrary(ctx context.Context, id string, shown []AppFile) (
 	changed, refused := false, false
 	var kept error // why a file is not given up
 	for i, o := range s.Outputs {
-		if !o.contested() {
+		if !o.contested() || slices.Contains(without, o.TitleID) {
+			continue
+		}
+		if stays, err := staysInstead(s, o, without); err != nil {
+			return Job{}, err
+		} else if stays {
+			give[i] = true
 			continue
 		}
 		now := o
@@ -376,8 +399,11 @@ func (m *Manager) KeepLibrary(ctx context.Context, id string, shown []AppFile) (
 			break
 		}
 		removeEmptyUpTo(filepath.Dir(o.Path), m.stagingRoot())
-		job.logf("%s deleted, library file kept: %s", filepath.Base(o.Path), describeLibrary(o.Library))
-		job.set(func(j *Job) { j.Outputs[i].Import, j.Outputs[i].Replace = libraryKept, false })
+		what := keptFor(s, o, without)
+		if job.logf("%s deleted, %s", filepath.Base(o.Path), what); what == libraryKept {
+			job.logf("library file: %s", describeLibrary(o.Library))
+		}
+		job.set(func(j *Job) { j.Outputs[i].Import, j.Outputs[i].Replace = what, false })
 	}
 	job.set(func(j *Job) { j.Warnings = importWarnings(*j, client.Kind) })
 	heldWarnings(job, client.Kind)

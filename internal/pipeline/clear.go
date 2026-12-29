@@ -28,13 +28,14 @@ func clearable(s Job) bool {
 
 // partlyIn reports whether some of a disc's files were imported though others
 // were not. Extras count only on a disc of nothing else: they are placed after
-// the import, and until then say nothing.
+// the import, and until then say nothing. Nor does the version of an episode
+// that was set aside for another.
 func partlyIn(s Job) bool {
 	outs := mainOutputs(s.Outputs)
 	if len(outs) == 0 {
 		outs = s.Outputs
 	}
-	return slices.ContainsFunc(outs, func(o Output) bool { return !strings.HasPrefix(o.Import, "not ") })
+	return slices.ContainsFunc(outs, func(o Output) bool { return !strings.HasPrefix(o.Import, "not ") && o.Import != otherKept })
 }
 
 // ClearResult says what ClearRecords did.

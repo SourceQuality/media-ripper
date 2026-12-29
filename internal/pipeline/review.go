@@ -146,6 +146,9 @@ func (m *Manager) ApproveReview(ctx context.Context, id string, edit *ReviewEdit
 		case len(edit.Labels) > 0:
 			return m.applyReviewLabels(job, *edit)
 		}
+		if err := uniqueEpisodes(edit); err != nil {
+			return err
+		}
 		keepEdition(job.Snapshot(), edit)
 		return applyEdit(job, edit)
 	}, func() {})

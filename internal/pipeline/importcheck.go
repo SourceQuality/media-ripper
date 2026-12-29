@@ -563,15 +563,16 @@ func markFound(raw json.RawMessage, kind arr.Kind, found map[string]int64) any {
 	if json.Unmarshal(raw, &rec) != nil || json.Unmarshal(raw, &s) != nil || !importFailed(s) {
 		return nil
 	}
-	marked := false
+	var marked []string
 	for i, o := range s.Outputs {
 		if size, ok := found[o.Path]; ok && o.Extra == "" && o.Size == size && !o.settled() {
-			s.Outputs[i].Import, s.Outputs[i].Replace, marked = "imported", false, true
+			s.Outputs[i].Import, s.Outputs[i].Replace, marked = "imported", false, append(marked, o.Path)
 		}
 	}
-	if !marked {
+	if len(marked) == 0 {
 		return nil
 	}
+	replacedBy(s, marked)
 	set := func(key string, v any) bool {
 		data, err := json.Marshal(v)
 		rec[key] = data

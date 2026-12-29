@@ -321,8 +321,8 @@ func (m *Manager) titleProblem(s Job) error {
 		if len(mainOutputs(s.Outputs)) == 0 {
 			return errors.New("no files were copied")
 		}
-		if slices.ContainsFunc(s.Outputs, func(o Output) bool { return o.Import == libraryKept }) {
-			return errors.New("rip was deleted, library file kept")
+		if n := slices.IndexFunc(s.Outputs, Output.givenUp); n >= 0 {
+			return errors.New("rip was deleted, " + s.Outputs[n].Import)
 		}
 	case StageFailed, StageCancelled, StageSkipped:
 		return fmt.Errorf("nothing to change, disc was %s", s.Stage)
@@ -605,9 +605,15 @@ func (m *Manager) fillEpisodes(s Job, e ReviewEdit) ReviewEdit {
 	if next <= 0 {
 		next = 1
 	}
+	given := map[[2]int]int{} // versions of an episode keep one number
 	for _, p := range main {
-		e.Episodes[p.Title.ID] = next
-		next++
+		was := [2]int{p.Season, p.Episode}
+		n, ok := given[was]
+		if !ok || p.Episode == 0 {
+			n, given[was] = next, next
+			next++
+		}
+		e.Episodes[p.Title.ID] = n
 	}
 	return e
 }

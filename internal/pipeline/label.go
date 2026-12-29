@@ -110,6 +110,14 @@ func (m *Manager) guessLabels(job *Job, disc *makemkv.Disc, sel *selector.Select
 			}
 		}
 	}
+	versions := map[int]selector.Skipped{} // of episodes that another title is selected for
+	if sel != nil {
+		for _, k := range sel.Skipped {
+			if k.Episode > 0 {
+				versions[k.TitleID] = k
+			}
+		}
+	}
 	if p, ok := m.longestAsMovie(job, disc, sel); ok {
 		picks[p.Title.ID], main = p, p.Title.Duration
 	}
@@ -133,6 +141,9 @@ func (m *Manager) guessLabels(job *Job, disc *makemkv.Disc, sel *selector.Select
 			l.Kind, l.Season, l.Episode, l.Name, l.Rip, l.Guess = LabelEpisode, p.Season, p.Episode, p.EpisodeTitle, true, p.Reason
 		case picked:
 			l.Kind, l.Name, l.Rip, l.Guess = LabelMain, p.Edition, true, p.Reason
+		case versions[t.ID].Episode > 0:
+			v := versions[t.ID]
+			l.Kind, l.Season, l.Episode, l.Name, l.Guess = LabelEpisode, v.Season, v.Episode, v.EpisodeTitle, v.Reason
 		case main > 0 && t.Duration > main*9/10:
 			l.Kind, l.Guess = LabelSkip, "same length as the main movie"
 		case t.Duration <= trailerMax:
@@ -313,7 +324,7 @@ func checkLabels(s Job, dec *LabelDecision) error {
 	for _, l := range s.Labels {
 		known[l.TitleID] = true
 	}
-	ripping := 0
+	ripping, episodes := 0, map[int]bool{}
 	for i := range dec.Labels {
 		l := &dec.Labels[i]
 		if !known[l.TitleID] {
@@ -330,6 +341,12 @@ func checkLabels(s Job, dec *LabelDecision) error {
 		case LabelEpisode:
 			if l.Rip && (l.Season <= 0 || l.Episode <= 0) {
 				return fmt.Errorf("title %d needs a season and episode number", l.TitleID)
+			}
+			if l.Rip && dec.Action == "rip" { // all go in as one season
+				if episodes[l.Episode] {
+					return fmt.Errorf("episode %d is selected twice", l.Episode)
+				}
+				episodes[l.Episode] = true
 			}
 		default:
 			return fmt.Errorf("title %d: unknown kind %q", l.TitleID, l.Kind)
