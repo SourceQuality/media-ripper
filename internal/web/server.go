@@ -123,6 +123,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/jobs/{id}/live", s.livePicture)
 	mux.HandleFunc("GET /api/episodes", s.episodes)
 	mux.HandleFunc("GET /api/episodes/picture", s.episodePicture)
+	mux.HandleFunc("GET /api/art", s.art)
 	mux.HandleFunc("POST /api/jobs/{id}/makemkv-log/send", s.makemkvLogSend)
 	mux.HandleFunc("GET /api/jobs/{id}/contribution", s.contribution)
 	mux.HandleFunc("GET /api/auth/status", s.authStatus)
@@ -1026,6 +1027,24 @@ func (s *Server) episodePicture(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", kind)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, max-age=86400")
+	_, _ = w.Write(img)
+}
+
+// art passes on the poster (or, with picture=backdrop, the wide picture) of a
+// movie or a show.
+func (s *Server) art(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	ref := pipeline.ArtRef{Kind: metadata.Kind(q.Get("kind"))}
+	ref.TMDBID, _ = strconv.Atoi(q.Get("tmdb_id"))
+	ref.TVDBID, _ = strconv.Atoi(q.Get("tvdb_id"))
+	img, kind, err := s.Manager.Art(r.Context(), ref, q.Get("picture") == "backdrop")
+	if err != nil {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	w.Header().Set("Content-Type", kind)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=604800")
 	_, _ = w.Write(img)
 }
 

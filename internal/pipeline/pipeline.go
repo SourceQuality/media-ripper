@@ -152,6 +152,8 @@ type Manager struct {
 	liveMaking chan struct{}
 	// guides are the seasons looked up lately, for their pictures.
 	guides guideCache
+	// art has the posters and wide pictures being looked up or downloaded.
+	art artCache
 	// joining are the films whose discs are being put together.
 	joining map[string]bool
 	// checklist is a person's own list of discs, as last read.
@@ -201,6 +203,7 @@ func (m *Manager) SetConfig(cfg *config.Config) []string {
 	}
 	m.rt.Store(m.build(cfg))
 	m.guides.forget() // another Sonarr or TMDB key may know more
+	m.art.forget()
 	if cfg.MakeMKV.WriteSettings {
 		if err := makemkv.WriteSettings(cfg.MakeMKV.SettingsDir, cfg.MakeMKV.Key, makemkv.SelectionString(cfg.Selection.Languages)); err != nil {
 			m.log.Warn("write makemkv settings", "err", err)

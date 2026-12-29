@@ -50,6 +50,10 @@ case "$*" in *mjpeg*) for last; do :; done; printf JPEGDATA > "$last" ;; *) prin
 			code, body = 200, `{"episodes":[{"episode_number":1,"name":"Pilot","runtime":22,"still_path":"/a.jpg"},{"episode_number":2,"name":"Two"}]}`
 		case "/t/p/w300/a.jpg":
 			code, body = 200, "\xFF\xD8\xFF\xE0 a picture"
+		case "/3/movie/949":
+			code, body = 200, `{"id":949,"poster_path":"/p.jpg"}`
+		case "/t/p/w500/p.jpg":
+			code, body = 200, "\xFF\xD8\xFF\xE0 a poster"
 		}
 		return &http.Response{StatusCode: code, Status: http.StatusText(code), Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 	})
@@ -74,6 +78,9 @@ case "$*" in *mjpeg*) for last; do :; done; printf JPEGDATA > "$last" ;; *) prin
 		{"/api/episodes?tvdb_id=7&season=1", "application/json", "season not found", 404},
 		{"/api/episodes/picture?tmdb_id=1668&season=1&episode=1", "image/jpeg", "a picture", 200},
 		{"/api/episodes/picture?tmdb_id=1668&season=1&episode=2", "application/json", "no TMDB picture", 404},
+		{"/api/art?kind=movie&tmdb_id=949&picture=poster", "image/jpeg", "a poster", 200},
+		{"/api/art?kind=movie&tmdb_id=949&picture=backdrop", "application/json", "no picture found", 404},
+		{"/api/art?kind=movie", "application/json", "no picture found", 404},
 	} {
 		resp, err := http.Get(srv.URL + tc.path)
 		if err != nil {

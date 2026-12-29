@@ -101,22 +101,65 @@ func (t *TMDB) Season(ctx context.Context, tmdbID, tvdbID, season int) ([]Episod
 		if tvdbID == 0 {
 			return nil, nil
 		}
-		var found struct {
-			TV []tmdbTV `json:"tv_results"`
-		}
-		if err := t.get(ctx, "/find/"+strconv.Itoa(tvdbID), url.Values{"external_source": {"tvdb_id"}}, &found); err != nil && !errors.Is(err, errNotFound) {
+		var err error
+		if tmdbID, err = t.byTVDB(ctx, tvdbID); err != nil || tmdbID == 0 {
 			return nil, err
 		}
-		if len(found.TV) == 0 {
-			return nil, nil
-		}
-		tmdbID = found.TV[0].ID
 	}
 	eps, err := t.season(ctx, tmdbID, season)
 	if errors.Is(err, errNotFound) {
 		return nil, nil
 	}
 	return eps, err
+}
+
+// byTVDB finds a show's TMDB id by its TVDB id, 0 when there is none.
+func (t *TMDB) byTVDB(ctx context.Context, tvdbID int) (int, error) {
+	var found struct {
+		TV []tmdbTV `json:"tv_results"`
+	}
+	if err := t.get(ctx, "/find/"+strconv.Itoa(tvdbID), url.Values{"external_source": {"tvdb_id"}}, &found); err != nil && !errors.Is(err, errNotFound) {
+		return 0, err
+	}
+	if len(found.TV) == 0 {
+		return 0, nil
+	}
+	return found.TV[0].ID, nil
+}
+
+// tmdbPictures is where every picture is, in its full size.
+const tmdbPictures = "https://image.tmdb.org/t/p/original"
+
+// Pictures returns the addresses of the poster and the wide picture of a
+// movie or a show, "" for what it has not. A show without a TMDB id is found
+// by its TVDB id.
+func (t *TMDB) Pictures(ctx context.Context, kind Kind, tmdbID, tvdbID int) (poster, wide string, err error) {
+	path := "/movie/"
+	if kind == KindTV {
+		path = "/tv/"
+		if tmdbID == 0 && tvdbID != 0 {
+			if tmdbID, err = t.byTVDB(ctx, tvdbID); err != nil {
+				return "", "", err
+			}
+		}
+	}
+	if tmdbID == 0 {
+		return "", "", nil
+	}
+	var is struct {
+		Poster string `json:"poster_path"`
+		Wide   string `json:"backdrop_path"`
+	}
+	if err := t.get(ctx, path+strconv.Itoa(tmdbID), nil, &is); err != nil && !errors.Is(err, errNotFound) {
+		return "", "", err
+	}
+	if strings.HasPrefix(is.Poster, "/") {
+		poster = tmdbPictures + is.Poster
+	}
+	if strings.HasPrefix(is.Wide, "/") {
+		wide = tmdbPictures + is.Wide
+	}
+	return poster, wide, nil
 }
 
 func (t *TMDB) get(ctx context.Context, path string, q url.Values, out any) error {

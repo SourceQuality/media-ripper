@@ -228,6 +228,12 @@ func (m *Manager) EpisodePicture(ctx context.Context, ref SeasonRef, episode int
 	if address == "" {
 		return nil, "", fmt.Errorf("no %s picture for episode %d", g.Source, episode)
 	}
+	return m.fetchPicture(ctx, address)
+}
+
+// fetchPicture downloads a picture from an address that pictureURL let
+// through.
+func (m *Manager) fetchPicture(ctx context.Context, address string) (img []byte, kind string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, pictureLimit)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
@@ -259,10 +265,18 @@ func (m *Manager) EpisodePicture(ctx context.Context, ref SeasonRef, episode int
 	if len(img) > maxPicture {
 		return nil, "", errors.New("picture too large")
 	}
-	// By its contents, not by what the site calls it.
-	switch kind = http.DetectContentType(img); kind {
-	case "image/jpeg", "image/png", "image/webp":
-		return img, kind, nil
+	if kind = pictureKind(img); kind == "" {
+		return nil, "", fmt.Errorf("no picture returned by %s", req.URL.Host)
 	}
-	return nil, "", fmt.Errorf("no picture returned by %s", req.URL.Host)
+	return img, kind, nil
+}
+
+// pictureKind goes by what is in a file, not by what a site calls it: ""
+// when it is no picture.
+func pictureKind(img []byte) string {
+	switch kind := http.DetectContentType(img); kind {
+	case "image/jpeg", "image/png", "image/webp":
+		return kind
+	}
+	return ""
 }
