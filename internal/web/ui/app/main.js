@@ -226,6 +226,17 @@ document.addEventListener('click', e => {
   else if (checklist.actions[name]) checklist.actions[name](b, s, loadList, draw);
   else if (discPage.actions[name]) discPage.actions[name](b, detail, reload);
 });
+// Some themes show one disc of the shelf beside the others. There a click on
+// another one shows that, and a second click opens its page.
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[data-pick]'), side = $('[data-picked]');
+  if (!a || !side || side.dataset.picked === a.dataset.pick || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const box = side.getBoundingClientRect();
+  if (!box.height || box.bottom < 80 || box.top > innerHeight - 80) return;
+  e.preventDefault();
+  discs.view.pick = a.dataset.pick;
+  draw();
+});
 document.addEventListener('input', e => {
   if (e.target.id === 'find-disc') { discs.view.text = e.target.value; discs.view.shown = 60; draw(); }
   const f = e.target.closest?.('[data-season]');

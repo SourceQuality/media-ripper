@@ -112,7 +112,8 @@ export const model = s => {
   // What can be done to all the failed discs listed.
   const bulk = failed ? [rows.some(g => g.some(importFailed)) && checkButton, rows.some(g => g.some(clearable)) && '<button data-do="clear-failed">Clear failed</button>'].filter(Boolean) : [];
   const st = s.stats, ripped = st ? (st.discs.done || 0) + (st.discs.review || 0) : 0;
-  return { failed, rows: rows.slice(0, view.shown).map(g => entry(g, s)),
+  const list = rows.slice(0, view.shown).map(g => entry(g, s));
+  return { failed, rows: list, pick: list.find(r => r.key === view.pick) || list[0], tabs: tabs('all'),
     stats: ripped ? `${plural(ripped, 'disc')} ripped, ${fmtBytes(st.bytes)}, ${Math.round(st.video_seconds / 3600)} hours, ${st.verified} verified, ${plural(st.imported, 'title')} imported${st.busy_seconds > 0 ? `, ${(st.bytes / st.busy_seconds / 1e6).toFixed(0)} MB/s average` : ''}` : '',
     find: `<label class="f grow"><span>Search</span><input type="search" id="find-disc" value="${esc(view.text)}" placeholder="Title, episode or disc label"></label>`,
     show: `<span class="choice" role="group" aria-label="Show">${FILTERS.map(([v, n]) => `<button data-do="filter" data-filter="${v}" aria-pressed="${v === view.filter}">${n}</button>`).join('')}</span>`,

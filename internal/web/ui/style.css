@@ -139,6 +139,9 @@ thead th { padding-block: 10px; border-color: var(--fline); font-size: 15px; fon
 .titles li { display: grid; grid-template-columns: 88px minmax(0, 1fr) auto; gap: 4px 16px; padding: 9px 0; border-top: 1px solid var(--rule); font-size: 15px; } .titles .state { text-align: right; }
 .meter { grid-column: 1/-1; height: 8px; background: #1d4b4e; -webkit-mask: repeating-linear-gradient(90deg, #000 0 6px, #0000 6px 8px); mask: repeating-linear-gradient(90deg, #000 0 6px, #0000 6px 8px); } .meter i { display: block; height: 100%; background: var(--glow); }
 
+/* A poster or a wide picture of a movie or show, over its title. */
+.art { position: relative; display: block; overflow: hidden; background: hsl(var(--h) 30% 24%); } .art b { position: absolute; inset: 0; display: grid; place-content: center; padding: 10%; text-align: center; line-height: 1.15; color: #fff; overflow-wrap: anywhere; } .art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+
 /* ---- the shelf ---- */
 .filters { display: flex; flex-wrap: wrap; gap: 14px 20px; align-items: flex-end; } .filters .grow { flex: 1 1 320px; } .filters > input[type=search] { flex: 1 1 260px; }
 .shelf th[scope=row] { font-weight: 700; width: 36%; overflow-wrap: anywhere; } .shelf .what { color: var(--soft); overflow-wrap: anywhere; } .shelf .what:is(.you, .care) { color: var(--youtext); font-weight: 700; } .shelf .what.bad { color: var(--bad); font-weight: 700; } .shelf .when, .shelf td.wide:not(.num) { color: var(--soft); }
