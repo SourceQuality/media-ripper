@@ -807,3 +807,112 @@ func TestWaitingToCopySummary(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// showAndFilm has a show of 15 GB and second GB, and a film of 70 GB, on
+// a disk of 132 GB, where post-processing writes second files.
+func showAndFilm(t *testing.T, second int64) (e *env, insertShow func()) {
+	t.Helper()
+	e = smallDisk(t, 132e9)
+	friends := theShow
+	friends.EpisodeRuntime, friends.Confidence = 22*time.Minute, 1
+	e.m.deps.Metadata = byLabel{"FRIENDS_S1_D1": &friends, "FILM_B": film("Film B", 2001, 2)}
+	e.rewriting(t)
+	work := e.cfg.Workspace
+	e.m.space = func(path string) (int64, uint64, error) {
+		if !strings.HasPrefix(path, work) {
+			return 9000e9, 2, nil
+		}
+		free := int64(132e9)
+		for _, f := range mkvs(work) {
+			switch {
+			case strings.Contains(f, "fp-b"):
+				free -= 70e9
+			case strings.Contains(f, "t01"):
+				free -= 15e9
+			default:
+				free -= second * 1e9
+			}
+		}
+		return free, 1, nil
+	}
+	return e, func() {
+		t.Helper()
+		info := tvInfo + "TINFO:1,11,0,\"15000000000\"\nTINFO:2,11,0,\"" + fmt.Sprint(second) + "000000000\"\n"
+		if err := os.WriteFile(e.info, []byte(info), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		e.drv.insert("fp-a", "FRIENDS_S1_D1")
+	}
+}
+
+// Discs that are carried on after a restart take turns: the first one does not
+// wait for room that one behind it is to make.
+func TestRoomAfterARestart(t *testing.T) {
+	e, insertShow := showAndFilm(t, 15)
+	e.holdCopies()
+	stop := e.run(t)
+	insertShow()
+	e.waitApart(t, "fp-a")
+	e.insertBig(t, "fp-b", "FILM_B")
+	eventually(t, "the film to wait for room", func() bool { b, _ := e.finishing("fp-b"); return b.WaitingSpace })
+	stop()
+	space := e.m.space
+	e.m = New(e.m.deps)
+	e.m.space = space
+	e.run(t)
+	for _, fp := range []string{"fp-a", "fp-b"} {
+		if j := e.waitHistory(t, fpIs(fp)); j.Stage != StageDone {
+			t.Fatalf("%s: %s %s", fp, j.Stage, j.Error)
+		}
+	}
+}
+
+// Nor does a kept rip wait for others that are only copied after it, or never.
+func TestRoomWhenTheLibraryIsBack(t *testing.T) {
+	e, insertShow := showAndFilm(t, 32)
+	release := e.holdCopies()
+	e.run(t)
+	e.insertBig(t, "fp-b", "FILM_B")
+	if err := e.m.Cancel(e.waitApart(t, "fp-b")); err != nil { // its rip stays
+		t.Fatal(err)
+	}
+	e.waitHistory(t, fpIs("fp-b"))
+	insertShow()
+	e.waitApart(t, "fp-a")
+	_ = os.RemoveAll(e.out)
+	if err := os.WriteFile(e.out, nil, 0o644); err != nil { // no folder
+		t.Fatal(err)
+	}
+	release()
+	if j := e.waitHistory(t, fpIs("fp-a")); j.Stage != StageFailed {
+		t.Fatalf("copied without a library: %s", j.Stage)
+	}
+	e.m.checkStorage(t.Context())
+	if err := os.Remove(e.out); err != nil {
+		t.Fatal(err)
+	}
+	e.m.checkStorage(t.Context())
+	eventually(t, "both episodes", func() bool { return len(mkvs(e.out)) == 2 && !e.m.redelivering.Load() })
+}
+
+// A drive that was switched off and on during the wait may have another disc.
+func TestDiscReplacedWhileWaitingForDiskSpace(t *testing.T) {
+	e := smallDisk(t, 132e9)
+	e.m.deps.Metadata = byLabel{"FILM_A": film("Film A", 2000, 1), "FILM_B": film("Film B", 2001, 2), "FILM_C": film("Film C", 2002, 3)}
+	e.m.SetConfig(e.cfg)
+	release := e.holdCopies()
+	e.run(t)
+	e.insertBig(t, "fp-a", "FILM_A")
+	e.waitApart(t, "fp-a")
+	e.insertBig(t, "fp-b", "FILM_B")
+	e.waitForRoom(t, "fp-b")
+	e.insertBig(t, "fp-c", "FILM_C")
+	release()
+	if j := e.waitHistory(t, fpIs("fp-b")); j.Stage != StageFailed || !strings.Contains(j.Error, "disc was replaced") {
+		t.Fatalf("%s %s", j.Stage, j.Error)
+	}
+	if j := e.waitHistory(t, fpIs("fp-c")); j.Stage != StageDone {
+		t.Fatalf("%s %s", j.Stage, j.Error)
+	}
+	e.inLibrary(t, "Film A (2000).mkv", "Film C (2002).mkv")
+}
