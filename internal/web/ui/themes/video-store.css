@@ -398,3 +398,4 @@
 .t-video-store #strip .you strong { color: inherit; } .t-video-store .parts strong { font-family: inherit; font-stretch: normal; } .t-video-store .vs-sign:has(.vs-shapes) { min-height: 176px; } .t-video-store .vs-pd .vs-head { flex-wrap: wrap; gap: 6px 12px; }
 @media (max-width: 1239px) { .t-video-store .vs-side > .vs-tv:only-child { width: min(100%,560px); justify-self: center; } }
 @media (max-width: 820px) { .t-video-store .vs-sign:has(.vs-shapes) { min-height: 0; } } @media (max-width: 620px) { .t-video-store .bar > div { gap: 0 12px; } .t-video-store .pick { padding: 0 10px; font-size: 15px; } .t-video-store #sign-out { font-size: 15px; } .t-video-store .tools { gap: 10px; } }
+.t-video-store .parts li.in a { color: var(--on-in, #fff); }

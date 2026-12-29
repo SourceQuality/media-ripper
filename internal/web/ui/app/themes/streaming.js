@@ -25,7 +25,7 @@ const edge = v => v.pct == null ? '' : `<div class="st-edge"${progress(v.title, 
 const acts = x => { const all = x.j ? x.buttons + x.cancel : [x.mode, x.rip, x.eject, x.sets].filter(Boolean).join(''); return all ? `<div class="st-acts">${all}</div>` : ''; };
 
 const year = t => { const [, name, y] = /^(.+?)(?: (\(\d{4}\)))?$/.exec(t) || [null, t]; return `${esc(name)}${y ? ` <span class="st-yr">${y}</span>` : ''}`; };
-const headline = (h, own) => { const [, does, what] = own && /^(Ripping|Scanning|Identifying|Loading|Copying|Waiting for) (.+)$/.exec(h) || [null, '', h], n = what.replace(/ \(\d{4}\)$/, '').length; return `<h1 class="${n < 7 ? 'st-big' : n < 18 ? 'st-mid' : 'st-long'}">${does ? `<span class="st-verb">${esc(does)} </span>` : ''}${year(what)}</h1>`; };
+const headline = (h, own) => { const [, does, what] = own && /^(Ripping|Scanning|Identifying|Loading|Copying|Waiting for) (?!disc$)(.+)$/.exec(h) || [null, '', h], n = what.replace(/ \(\d{4}\)$/, '').length; return `<h1 class="${n < 7 ? 'st-big' : n < 18 ? 'st-mid' : 'st-long'}">${does ? `<span class="st-verb">${esc(does)} </span>` : ''}${year(what)}</h1>`; };
 
 // The main drive is the picture that everything else is over.
 const stage = (m, x) => {
@@ -49,7 +49,7 @@ export const actions = { rail: b => { const r = b.closest('section').querySelect
 const step = (by, name, d) => `<button type="button" class="st-step" aria-label="${name}" data-do="rail" data-by="${by}"><svg aria-hidden="true" viewBox="0 0 12 20" width="11" height="18"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></button>`;
 
 export const home = m => {
-  const busy = x => x.j || x.phase, main = m.drives.find(x => x.v.kind === 'read') || m.drives.find(busy) || m.drives.find(opened) || m.drives[0], rest = m.drives.filter(x => x !== main), fin = m.finishing;
+  const busy = x => x.j || x.phase, main = m.drives.find(x => x.v.kind === 'read') || m.drives.find(busy) || m.drives.find(x => x.d.status === 'not-ready') || m.drives.find(opened) || m.drives[0], rest = m.drives.filter(x => x !== main), fin = m.finishing;
   return `<div class="st-page st-pd" data-key="now">${stage(m, main)}
     ${rest.length || fin.length ? `<div class="st-pair ${rest.length ? fin.length ? '' : 'st-one' : 'st-row'}" data-key="pair">${rest.length ? `<div data-key="rest">${rest.map(other).join('')}</div>` : ''}${fin.length ? `<div class="st-fins" data-key="fin">${fin.map(finishing).join('')}</div>` : ''}</div>` : ''}
     <section class="st-recent" aria-label="Recent" data-key="recent"><div class="st-head"><h2>Recent</h2>${m.recent.length ? `<span class="st-end"><a class="st-lnk" href="#/discs">View all</a></span>${step(-1, 'Scroll back', 'M10 2l-8 8 8 8')}${step(1, 'Scroll forward', 'M2 2l8 8-8 8')}` : ''}</div>${m.recent.length ? `<ul class="st-rail" data-key="rail">${m.recent.map(r => `<li data-key="${esc(r.key)}"><a href="${r.href}"><span class="st-shot">${art(r.job, r.title, 'backdrop')}</span><strong>${esc(r.title)}</strong><span class="st-sub ${r.mark ? 'st-ask' : ''}">${esc(r.note)}</span><span class="st-sub">${esc(r.when)}</span></a></li>`).join('')}</ul>` : '<p class="st-nil">No discs yet</p>'}</section>

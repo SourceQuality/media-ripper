@@ -65,13 +65,13 @@ const television = x => `<figure class="vc-R" data-key="tv"><div class="vc-crt">
 const top = (title, more = '') => `<div class="vc-top"><h2>${title}</h2>${more}</div>`;
 
 export const home = m => {
-  const busy = x => x.j || x.phase, main = m.drives.find(x => x.v.kind === 'read') || m.drives.find(busy) || m.drives[0], at = m.screen?.at;
+  const busy = x => x.j || x.phase, main = m.drives.find(x => x.v.kind === 'read') || m.drives.find(busy) || m.drives.find(x => x.d.status === 'not-ready') || m.drives[0], at = m.screen?.at;
   const mode = main?.v.kind === 'read' ? main.v : m.finishing.length && !(main && busy(main)) ? m.finishing[0].v : main?.v;
   const others = m.drives.filter(x => x !== main);
   return `<div class="vc-page vc-pd" data-key="now">${DEFS}
     <div class="vc-osd ${m.head.h.length > 34 ? 'vc-long' : ''}" style="--n:${Math.max(14, m.head.h.length)}" data-key="osd"><div>${mode ? `<p class="vc-mode">${word(mode)}<span aria-hidden="true">SP</span></p>` : ''}<h1>${esc(m.head.h)}</h1>${m.head.p ? `<p class="vc-sub">${esc(m.head.p)}</p>` : ''}${m.head.action ? `<div class="actions">${m.head.action}</div>` : ''}</div>
       <div class="vc-side" aria-hidden="true"><p><span>CH 03</span><span>${esc(clock(Date.now()).text)}</span></p>${at ? `<p class="vc-tape">${at}</p>` : ''}</div></div>
-    <div class="vc-stage" data-key="stage"><div class="vc-paper" aria-hidden="true"></div>
+    <div class="vc-stage" data-key="stage">${m.screen?.job || main && busy(main) && !others.length ? '<div class="vc-paper" aria-hidden="true"></div>' : ''}
       ${m.screen?.job ? television(m.screen) : ''}${main ? player(main, 'vc-L') : ''}${others.map((x, i) => player(x, i % 2 ? 'vc-L' : 'vc-R')).join('')}
       ${m.finishing.length ? `<section class="vc-L" data-key="finishing">${top('Finishing')}${m.finishing.map(job).join('')}</section>` : ''}
       <section class="vc-L" data-key="recent">${m.recent.length ? rolled('vc-top', `<ul class="vc-prog">${m.recent.map(r => `<li data-key="${esc(r.key)}"><a href="${r.href}">${art(r.job, r.title, 'backdrop')}<span class="vc-n">${esc(r.title)}</span><span class="vc-w">${esc(r.when)}</span><span class="vc-m ${r.mark}">${esc(r.note)}</span></a></li>`).join('')}</ul>`) : `${top('Recent')}<p>No discs yet</p>`}</section>

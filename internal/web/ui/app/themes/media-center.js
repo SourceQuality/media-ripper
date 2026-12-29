@@ -56,7 +56,7 @@ let front = null;
 export const actions = { cover: b => { front = b.dataset.id; } };
 
 export const home = m => {
-  const busy = x => x.j || x.phase, first = m.drives.find(x => x.v.kind === 'read') || m.drives.find(busy) || m.drives.find(opened) || m.drives[0], rest = m.drives.filter(x => x !== first), tv = live(m), side = tv || rest.length;
+  const busy = x => x.j || x.phase, first = m.drives.find(x => x.v.kind === 'read') || m.drives.find(busy) || m.drives.find(x => x.d.status === 'not-ready') || m.drives.find(opened) || m.drives[0], rest = m.drives.filter(x => x !== first), tv = live(m), side = tv || rest.length;
   const n = m.head.h.length - 8, at = Math.max(0, m.recent.findIndex(r => r.key === front)), size = n < 14 ? [92, 11.6] : n < 20 ? [72, 10.4] : [58, 9.6], less = m.finishing.length || m.needs.length || m.update;
   return `<div class="mc-page mc-pd" data-key="now"><div class="mc-hero" data-key="hero"><div class="mc-room" aria-hidden="true"><span class="mc-ghost">drives</span><i class="mc-floor"></i></div><div class="mc-in mc-cols ${side ? '' : 'mc-one'}">
     <div class="mc-main" data-key="main"><h1 style="font-size:min(${size[0]}px,${size[1]}vw)">${esc(m.head.h)}</h1>${m.head.p ? `<p class="mc-sub">${esc(m.head.p)}</p>` : ''}${m.head.action ? `<div class="mc-acts">${m.head.action}</div>` : ''}${first ? main(first) : ''}</div>

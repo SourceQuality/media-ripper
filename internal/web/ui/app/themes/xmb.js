@@ -60,7 +60,7 @@ const drive = (x, on, m, own) => {
   const { v } = x, j = x.j || x.ended, open = x.open && !x.d.last_error, tv = m.screen?.job && m.screen.job.id === x.j?.id ? m.screen : null;
   const tone = v.tone === 'you' && !x.phase || open && !j ? 'xm-ask' : v.tone === 'bad' ? 'xm-bad2' : '', gear = seeks(v) ? RING : open ? TRAY : icon('drives', 'xm-shut');
   const big = tv ? `<span class="xm-shot"><span class="xm-pic xm-live tv">${liveImg(tv)}</span><span class="xm-mirror" aria-hidden="true">${tv.url ? `<img src="${esc(tv.url)}" alt="">` : ''}</span><span class="xm-cap">${esc(tv.caption)}</span></span>` : j && !seeks(v) ? shot(j, v.title) : `<span class="xm-shot">${gear}</span>`;
-  const [, does, what] = own ? /^(Ripping|Scanning|Identifying|Loading|Copying|Waiting for) (.+)$/.exec(m.head.h) || [null, '', m.head.h] : [null, '', v.title];
+  const [, does, what] = own ? /^(Ripping|Scanning|Identifying|Loading|Copying|Waiting for) (?!disc$)(.+)$/.exec(m.head.h) || [null, '', m.head.h] : [null, '', v.title];
   const title = own ? `<h1 class="xm-ttl ${size(what)}">${does ? `<span class="xm-verb">${esc(does)}</span> ` : ''}${esc(what)}</h1>${m.head.p ? `<p class="xm-sub">${esc(m.head.p)}</p>` : ''}${m.head.action ? `<div class="xm-acts">${m.head.action}</div>` : ''}` : `<h3 class="xm-ttl ${size(what)} ${tone}">${esc(what)}</h3>`;
   const acts = x.j ? x.buttons + x.cancel : [x.mode, x.rip, x.eject, x.sets].filter(Boolean).join('');
   const pane = `<div class="xm-who"><h2>${esc(x.name)}</h2><span class="xm-model">${esc(x.model)}</span>${lamp(x)}</div>${title}${state(x)}${x.list}${acts ? `<div class="xm-acts">${acts}</div>` : ''}`;
@@ -76,7 +76,7 @@ const need = (n, on) => row(n.key, on, n.what, n.job ? shot(n.job, n.what) : `<s
   `${n.job ? thumb(n.job, n.what) : `<span class="xm-th">${icon('needs', 'xm-shut xm-ask')}</span>`}<span class="xm-tx"><span class="xm-nm xm-ask">${esc(n.what)}</span><span class="xm-z xm-soft">${esc(n.more || '')}</span></span>`);
 
 export const home = m => {
-  const busy = x => x.j || x.phase, main = m.drives.find(x => x.v.kind === 'read') || m.drives.find(busy) || m.drives.find(x => x.open && !x.d.last_error) || m.drives[0], free = /Library: (.+)$/.exec(m.version)?.[1] || '', f = m.finishing[0], n = m.needs.length;
+  const busy = x => x.j || x.phase, main = m.drives.find(x => x.v.kind === 'read') || m.drives.find(busy) || m.drives.find(x => x.d.status === 'not-ready') || m.drives.find(x => x.open && !x.d.last_error) || m.drives[0], free = /Library: (.+)$/.exec(m.version)?.[1] || '', f = m.finishing[0], n = m.needs.length;
   const cats = [
     f && { id: 'finishing', name: 'Finishing', s: `${cap(f.v.word.toLowerCase())}${f.v.pct == null ? '' : ` ${whole(f.v.pct)}%`}`, rows: m.finishing, draw: finishing },
     { id: 'drives', name: 'Drives', s: main ? main.v.kind === 'read' ? `Ripping ${whole(main.v.pct ?? 0)}%` : main.v.title : '', rows: m.drives, draw: (x, on) => drive(x, on, m, on && own) },

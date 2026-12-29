@@ -38,7 +38,7 @@ const percent = v => v.pct == null ? '' : `<p class="dv-pct"${progress(v.title, 
 
 // A long title goes on two lines of about the same length.
 const headline = h => {
-  const [, does, rest] = /^(Ripping|Scanning|Identifying|Loading|Copying|Waiting for) (.+)$/.exec(h) || [null, '', h], [, name, year] = /^(.+?)( \(\d{4}\))?$/.exec(rest);
+  const [, does, rest] = /^(Ripping|Scanning|Identifying|Loading|Copying|Waiting for) (?!disc$)(.+)$/.exec(h) || [null, '', h], [, name, year] = /^(.+?)( \(\d{4}\))?$/.exec(rest);
   const w = name.split(' '), cut = w.map((_, i) => Math.abs(name.length / 2 - w.slice(0, i).join(' ').length)), at = name.length > 14 ? cut.indexOf(Math.min(...cut)) : 0;
   const lines = (at ? [w.slice(0, at), w.slice(at)] : [w]).map(l => l.join(' ')), len = Math.max(...lines.map(l => l.length)), s = Math.min(at ? 78 : len < 7 ? 132 : 98, Math.floor(1500 / len));
   const text = lines.map((l, i) => `<span class="dv-ln">${esc(l)}${year && i === lines.length - 1 ? `<span class="dv-yr">${esc(year.trim())}</span>` : ''} </span>`).join('');
@@ -68,7 +68,7 @@ const finishing = (r, i) => `<section class="dv-fin" data-key="${esc(r.key)}" ar
   ${r.v.pct == null ? '' : `<span class="dv-groove"${progress(r.v.title, r.v.pct)}><i style="width:${r.v.pct}%"></i></span>`}<div class="dv-ft"><div><h3><a href="${r.href}">${esc(r.v.title)}</a></h3>${said(r.v)}${r.pending ? `<p>${esc(r.pending)}</p>` : ''}</div>${r.retitle}</div>${r.list}</section>`;
 
 export const home = m => {
-  const busy = x => x.j || x.phase, main = m.drives.find(x => x.v.kind === 'read') || m.drives.find(busy) || m.drives.find(opened) || m.drives[0], rest = m.drives.filter(x => x !== main), side = m.finishing.length || m.needs.length || m.update;
+  const busy = x => x.j || x.phase, main = m.drives.find(x => x.v.kind === 'read') || m.drives.find(busy) || m.drives.find(x => x.d.status === 'not-ready') || m.drives.find(opened) || m.drives[0], rest = m.drives.filter(x => x !== main), side = m.finishing.length || m.needs.length || m.update;
   return `<div class="dv-page dv-pd" data-key="now">${DEFS}${hero(m, main)}
     <div class="dv-lower" data-key="lower"><div class="dv-grid ${side ? '' : 'dv-one'}"><div class="dv-col" data-key="l">${rest.length ? `<div class="dv-panels" data-key="rest">${rest.map(panel).join('')}</div>` : ''}
       <section class="dv-rec" data-key="recent">${m.recent.length ? rolled('dv-hd', `<ul>${m.recent.map(r => `<li data-key="${esc(r.key)}">${frame(art(r.job, r.title, 'backdrop'))}<h3><a href="${r.href}">${esc(r.title)}</a></h3><p class="${r.mark}">${esc(r.note)}</p><p>${esc(r.when)}</p></li>`).join('')}</ul>`) : '<div class="dv-hd"><h2>Recent</h2></div><p>No discs yet</p>'}</section></div>
