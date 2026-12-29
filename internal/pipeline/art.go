@@ -86,12 +86,9 @@ func (m *Manager) Art(ctx context.Context, ref ArtRef, wide bool) (img []byte, k
 		return nil, "", errNoArt
 	}
 	path := filepath.Join(m.Config().StateDir(), "art", ref.name(wide))
-	old, _ := os.ReadFile(path)
-	oldKind := pictureKind(old)
-	if oldKind != "" {
-		if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) < artAge {
-			return old, oldKind, nil
-		}
+	old, oldKind, fresh := keptArt(path)
+	if fresh {
+		return old, oldKind, nil
 	}
 	f := m.artFile(ref, wide, path)
 	select {
@@ -103,6 +100,17 @@ func (m *Manager) Art(ctx context.Context, ref ArtRef, wide bool) (img []byte, k
 		return old, oldKind, nil
 	}
 	return f.img, f.kind, f.err
+}
+
+// keptArt reads a picture from the state folder. The kind is "" when there is
+// none, and one that is not fresh is to be downloaded again.
+func keptArt(path string) (img []byte, kind string, fresh bool) {
+	img, _ = os.ReadFile(path)
+	if kind = pictureKind(img); kind == "" {
+		return nil, "", false
+	}
+	st, err := os.Stat(path)
+	return img, kind, err == nil && time.Since(st.ModTime()) < artAge
 }
 
 // artFile returns the download of a picture, a new one unless it is under way
@@ -118,6 +126,12 @@ func (m *Manager) artFile(ref ArtRef, wide bool, path string) *artFile {
 		c.files = map[string]*artFile{}
 	}
 	if f := c.files[path]; f != nil && (f.until.IsZero() || time.Now().Before(f.until)) {
+		return f
+	}
+	// It may have been saved since the caller looked.
+	if img, kind, fresh := keptArt(path); fresh {
+		f := &artFile{done: make(chan struct{}), img: img, kind: kind}
+		close(f.done)
 		return f
 	}
 	f := &artFile{done: make(chan struct{})}
