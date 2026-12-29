@@ -64,7 +64,7 @@ const crawl = (st, pct) => {
 };
 const snake = (c, el, st, t) => {
   const pct = +el.dataset.pct || 0;
-  if (!st.body || pct < st.eaten) { st.eaten = pct; st.body = coil(long(pct)); st.food = -1; st.food = spot(st); st.goal = spot(st); st.moved = t; }
+  if (!st.body || pct < st.eaten || calm.matches) { st.eaten = pct; st.body = coil(long(pct)); st.food = -1; st.food = spot(st); st.goal = spot(st); st.moved = t; }
   if (t - st.moved >= .12) { st.moved = t; crawl(st, pct); }
   const at = i => [i % FW * CELL + 8, Math.floor(i / FW) * CELL + 8];
   c.strokeStyle = '#1f4643'; c.lineWidth = 4; c.strokeRect(2, 2, FW * CELL + 8, FH * CELL + 8);
@@ -142,11 +142,13 @@ const path = (ch, part) => paths[part + ch] ??= new Path2D(glyph(ch)[part]);
 // data-once it slides in, from data-after seconds on, and stays; with
 // data-test every segment lights up before that.
 const roll = (c, el, st, t) => {
-  const text = el.dataset.text, n = Math.max(4, Math.floor(el.clientWidth * 2 / (PLACE * SIZE) + .1)), once = 'once' in el.dataset;
+  const text = el.dataset.text, once = 'once' in el.dataset, room = el.clientWidth * 2 / PLACE;
+  // A word that stays has to fit.
+  const size = once ? Math.min(SIZE, room / text.length) : SIZE, n = Math.max(4, Math.floor(room / size + .1));
   const whole = once ? ' '.repeat(n) + text : text + '    ', late = t - (once ? +el.dataset.after || 0 : 1.6);
   const at = once ? clamp(Math.floor(late * 14), 0, n) : text.length > n ? Math.max(0, Math.floor(late * 6.5)) % whole.length : 0;
   const shown = (once ? whole : whole + whole).slice(at, at + n).padEnd(n);
-  c.setTransform(SIZE, 0, -.105 * SIZE, SIZE, 4 * SIZE, 2 * SIZE);
+  c.setTransform(size, 0, -.105 * size, size, 4 * size, (el.height - H * size) / 2);
   for (const ch of shown) {
     c.fillStyle = 'test' in el.dataset && t > .2 && t < 1.3 ? GLOW : OFF; c.fill(path('*', 'on'));
     c.fillStyle = HOT; c.fill(path(ch, 'on'));
@@ -192,6 +194,7 @@ document.addEventListener('animationiteration', e => {
   const el = e.target.closest('.saver'), corner = last.name !== e.animationName && Math.abs(last.at - e.elapsedTime) < .02;
   last = { name: e.animationName, at: e.elapsedTime };
   if (!corner) { el.style.setProperty('--ink-now', COLORS[color = (color + 1) % COLORS.length]); return; }
+  try { hits = Math.max(hits, +localStorage.getItem('mr-corners') || 0); } catch { /* private window */ } // another tab counts too
   hits++;
   try { localStorage.setItem('mr-corners', hits); } catch { /* private window */ }
   el.classList.add('corner');

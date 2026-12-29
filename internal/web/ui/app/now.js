@@ -222,7 +222,8 @@ const setOf = (j, s) => {
   const cd = j.catalog_disc, p = j.part;
   let discs = [], at = -1;
   if (p?.total) {
-    const have = s.status.film_sets.find(f => f.id === p.set)?.parts || {};
+    // The server names the set only once the disc has been copied.
+    const id = j.identity || {}, have = s.status.film_sets.find(f => f.id === p.set || (id.tmdb_id ? f.tmdb_id === id.tmdb_id : f.title === id.title && f.year === id.year))?.parts || {};
     discs = Array.from({ length: p.total }, (_, i) => !!have[i + 1]); at = p.number - 1;
   } else if (cd && isTV(j)) {
     const set = (s.boxsets || []).find(b => b.kind === cd.kind && b.title === cd.title && b.release === cd.release);
@@ -246,7 +247,7 @@ const dress = (v, j, s) => {
   const set = setOf(j, s), out = { ...v, lines: [...v.lines], roll: v.title.length > 22 && !calm.matches && segments(v.title) };
   if (set) {
     out.disc = changer(set.discs, set.at, v.pct ?? null);
-    if (v.pct != null) out.lines[0] += `, ${Math.floor(v.pct)}%`;
+    if (v.pct != null && v.kind !== 'join') out.lines[0] += `, ${Math.floor(v.pct)}%`;
   }
   if (v.kind === 'read' && screen !== 'time') {
     if (v.at) out.lines.splice(1, 0, `${v.at[0]} ${clock(v.at[1]).text}, ${inTime(v.at[1])}`);
@@ -273,7 +274,7 @@ const comeOn = s => {
   if (calm.matches) return;
   try { if (sessionStorage.getItem('mr-on') === s.status.started) return; sessionStorage.setItem('mr-on', s.status.started); } catch { return; }
   cameOn = Date.now();
-  setTimeout(redraw, ON + 30);
+  setTimeout(() => { cameOn = 1; redraw(); }, ON + 30);
 };
 export const signedOut = () => { try { sessionStorage.removeItem('mr-on'); } catch { /* private window */ } };
 
@@ -284,8 +285,13 @@ const seen = {}, endings = {}, opened = {};
 // follow compares each drive with what it did when the server was last asked.
 export const follow = (s, draw) => {
   redraw = draw;
+  for (const p in seen) if (!s.status.drives.some(d => d.path === p)) delete seen[p];
   for (const d of s.status.drives) {
-    const was = seen[d.path], rip = d.job?.stage === 'ripping' && !d.job.ejected ? d.job : null;
+    // What a page saw before it was put to sleep is too old to go by.
+    const last = seen[d.path], was = last && Date.now() - last.at < 30000 ? last : null, now = d.job;
+    // The disc is still needed after its last title, and a drive that dropped
+    // out scans it again: the rip is over when the disc is out or the job is.
+    const rip = now && !now.ejected && (now.stage === 'ripping' || was?.rip?.id === now.id && !terminal(now.stage)) ? now : null;
     if (was && was.status !== 'tray-open' && d.status === 'tray-open') opened[d.path] = Date.now();
     if (was?.rip && was.rip.id !== rip?.id && !d.last_error) {
       const j = s.all.find(x => x.id === was.rip.id);
@@ -294,7 +300,7 @@ export const follow = (s, draw) => {
         for (const ms of [STOP, STOP + BLINK, SHOW]) setTimeout(draw, ms + 30);
       }
     }
-    seen[d.path] = { status: d.status, rip: rip || (d.last_error ? was?.rip : null), size: (rip && readSoFar(rip)?.total) || was?.size };
+    seen[d.path] = { at: Date.now(), status: d.status, rip: rip || (d.last_error ? was?.rip : null), size: (rip && readSoFar(rip)?.total) || (was?.rip && (!rip || was.rip.id === rip.id) ? was.size : 0) };
   }
 };
 const ending = d => {
@@ -303,14 +309,17 @@ const ending = d => {
   const t = Date.now() - e.from, next = d.job && !terminal(d.job.stage) && !d.job.ejected && d.job.id !== e.job.id;
   e.open ||= open;
   // It is over early when the next disc goes in.
-  if (t >= SHOW || d.last_error || next || (e.open && !open)) { delete endings[d.path]; return null; }
+  if (t < 0 || t >= SHOW || d.last_error || next || (e.open && !open)) { delete endings[d.path]; return null; }
   const v = { title: heading(e.job), on: legendsOf(e.job), pct: 100, lines: [`Ripped${e.size ? `, ${fmtBytes(e.size)}` : ''}`], panel: when('Finished', e.from, '') };
-  if (t < STOP) return { led: 'on', lamp: 'Reading', body: display({ ...v, kind: 'halt', word: 'READING' }), tray: null };
-  if (t < STOP + BLINK) return { led: 'on', lamp: 'Done', body: display({ ...v, kind: 'done', word: 'COMPLETE', big: 'COMPLETE', cls: 'blinks' }), tray: null };
-  return { ...(open ? {} : { led: 'on', lamp: 'Done' }), body: display({ ...v, kind: 'done', word: open ? 'OPEN' : 'COMPLETE', mark: open ? 'you' : '' }), tray: open ? DISC : null, slides: t < STOP + BLINK + SLIDE };
+  // The titles stay until the tray comes out, so that the page moves only once.
+  const list = titleLines({ ...e.job, stage: 'postprocessing', activities: [] });
+  if (t < STOP) return { led: 'on', lamp: 'Reading', body: display({ ...v, kind: 'halt', word: 'READING' }) + list, tray: null };
+  if (t < STOP + BLINK) return { led: 'on', lamp: 'Done', body: display({ ...v, kind: 'done', word: 'COMPLETE', big: 'COMPLETE', cls: 'blinks' }) + list, tray: null };
+  return { ...(open ? {} : { led: 'on', lamp: 'Done' }), body: display({ ...v, kind: 'done', word: open ? 'OPEN' : 'COMPLETE', mark: open ? 'you' : '' }), tray: open ? DISC : null, slides: Date.now() - Math.max(e.from + STOP + BLINK, opened[d.path] || 0) < SLIDE };
 };
-// onShow is a player with what it puts on for the moment, if anything.
-const onShow = (d, p) => player({ ...p, slides: Date.now() - opened[d.path] < SLIDE, ...(Date.now() - cameOn < ON ? { body: powerOn(p.lamp) } : ending(d)) });
+// onShow is a player with what it puts on for the moment, if anything. title
+// is what the display says, list the titles below it.
+const onShow = (d, p, title, list = '') => player({ ...p, body: p.body + list, slides: Date.now() - opened[d.path] < SLIDE, ...(Date.now() - cameOn < ON ? { body: powerOn(title) + list } : ending(d)) });
 
 const modelText = d => [d.model, d.path].filter(Boolean).join(', ');
 const cancelButton = j => `<button class="danger" data-do="cancel" data-id="${esc(j.id)}" data-name="${esc(heading(j))}">Cancel</button>`;
@@ -320,9 +329,9 @@ const jobButtons = j => (j.stage === 'labelling' ? `<a class="btn you" href="${l
 const deck = (d, s, want) => {
   const j = d.job && !terminal(d.job.stage) && !d.job.ejected ? d.job : null, base = { key: d.path, name: nameOf(s, d.path), model: modelText(d) };
   if (j) {
-    const lamp = d.last_error ? ['bad', 'Not responding'] : j.stage === 'labelling' ? ['you', 'Needs labels'] : ['on', 'Reading'], speed = (act(j, 'rip', 'backup') || {}).speed;
-    return onShow(d, { ...base, led: lamp[0], lamp: lamp[1], body: display(dress(jobView(j, d, s), j, s)) + (j.contribute || j.stage === 'labelling' ? '' : titleLines(j)),
-      controls: `${jobButtons(j)}${j.stage === 'ripping' && !d.last_error ? `<button data-do="display" aria-label="Display: ${screen}" title="Display: ${screen}">Display</button>` : ''}${cancelButton(j)}<span class="soft small end">${esc(fmtSpeed(speed))}</span>` });
+    const lamp = d.last_error ? ['bad', 'Not responding'] : j.stage === 'labelling' ? ['you', 'Needs labels'] : ['on', 'Reading'], speed = (act(j, 'rip', 'backup') || {}).speed, v = jobView(j, d, s);
+    return onShow(d, { ...base, led: lamp[0], lamp: lamp[1], body: display(dress(v, j, s)),
+      controls: `${jobButtons(j)}${j.stage === 'ripping' && !d.last_error ? `<button data-do="display" aria-label="Display: ${screen}" title="Display: ${screen}">Display</button>` : ''}${cancelButton(j)}<span class="soft small end">${esc(fmtSpeed(speed))}</span>` }, v.title, j.contribute || j.stage === 'labelling' ? '' : titleLines(j));
   }
   const inside = d.status === 'disc-ok', open = d.status === 'tray-open', v = restView(d, s, want);
   const lamp = d.last_error ? ['bad', 'Not responding'] : open ? ['you', 'Tray open'] : ['off', inside ? 'Idle' : 'Empty'];
@@ -331,7 +340,7 @@ const deck = (d, s, want) => {
     open ? '' : `<button data-do="eject" data-drive="${esc(d.path)}">Open tray</button>`,
     want ? '<a class="end" href="#/sets">Show discs</a>' : ''].join('');
   return onShow(d, { ...base, led: lamp[0], lamp: lamp[1], body: display(dressRest(v, d, want)), controls,
-    tray: !open ? null : want ? [`Disc ${want.number}`, filmName(want.film)] : ['Insert disc', 'DVD or Blu-ray'] });
+    tray: !open ? null : want ? [`Disc ${want.number}`, filmName(want.film)] : ['Insert disc', 'DVD or Blu-ray'] }, v.title);
 };
 
 // ---- the headline ----
@@ -371,7 +380,7 @@ const finishingOf = s => [...s.status.drives.map(d => d.job).filter(j => j && !t
 
 const finishing = (j, s) => {
   const v = jobView(j, null, s), tape = v.word === 'COPYING';
-  return `<li data-key="${esc(j.id)}"${tape ? ' class="tape"' : ''}>${tape ? cassette(v.pct, 'Working folder', 'Library') : ring(v.kind, v.pct ?? null)}<div><p class="state"><span class="sr">${esc(cap(v.word.toLowerCase()))}</span>${seg(v.word)}${tape && v.pct != null ? seg(Math.floor(v.pct) + '%') : ''}</p><a href="${link(j)}"><strong>${esc(v.title)}</strong></a><span class="dim">${esc(v.lines[0])}</span>${j.pending_title ? `<span class="dim">Will be imported as ${esc(j.pending_title)}</span>` : ''}
+  return `<li data-key="${esc(j.id)}"${tape ? ' class="tape"' : ''}>${tape ? cassette(v.pct, 'Working folder', 'Library') : ring(v.kind, v.pct ?? null)}<div><p class="state"><span class="sr">${esc(cap(v.word.toLowerCase()))}${tape && v.pct != null ? `, ${Math.floor(v.pct)}%` : ''}</span>${seg(v.word)}${tape && v.pct != null ? seg(Math.floor(v.pct) + '%') : ''}</p><a href="${link(j)}"><strong>${esc(v.title)}</strong></a><span class="dim">${esc(v.lines[0])}</span>${j.pending_title ? `<span class="dim">Will be imported as ${esc(j.pending_title)}</span>` : ''}
     ${canRetitle(j) ? `<button class="plain" data-do="title" data-id="${esc(j.id)}">Change title</button>` : ''}</div>${tape && picksOf(j).length < 2 ? '' : titleLines(j)}</li>`;
 };
 

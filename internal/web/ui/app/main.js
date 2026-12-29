@@ -76,11 +76,12 @@ const refresh = async force => {
     s.all = [...s.jobs, ...s.history.filter(h => !s.jobs.some(j => j.id === h.id))];
     now.follow(s, draw);
     if (page.name === 'discs' && page.id) await loadDetail(force);
-    // The Drives page wants them once for a disc of a season: its display has the others.
-    const season = page.name === 'now' && now.seasonDisc(s);
+    // The Drives page wants them for a disc of a season, whose display has the
+    // others, and again when one of those is done.
+    const disc = page.name === 'now' && now.seasonDisc(s), season = disc && `${disc} ${st.history}`;
     if (page.name === 'sets' ? force || Date.now() - setsAt > 30000 : season && season !== setsFor) {
       setsAt = Date.now(); setsFor = season || setsFor;
-      get('/api/boxsets').then(b => { s.boxsets = b || []; draw(); }, () => { s.boxsets ??= []; });
+      get('/api/boxsets').then(b => { s.boxsets = b || []; draw(); }, () => { s.boxsets ??= []; setTimeout(() => { setsFor = ''; }, 30000); });
     }
     // The sheet and the libraries can take a while; the page does not wait.
     if (page.name === 'checklist' && (force || Date.now() - listAt > 60000)) loadList().catch(e => { s.checklistError = e.message; draw(); });

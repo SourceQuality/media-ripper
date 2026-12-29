@@ -122,7 +122,7 @@ thead th { padding-block: 10px; border-color: var(--fline); font-size: 15px; fon
 .lcd { display: block; min-width: 0; max-width: 100%; height: auto; }
 .says h3.large { height: 40px; display: flex; align-items: center; } .large .seg { height: 40px; } .large .on { fill: var(--glow); }
 .roll { width: 100%; height: 40px; object-fit: cover; object-position: left; }
-.vfd > :is(.bars, .snake) { flex: 0 1 284px; margin-left: auto; } .vfd > .snake { flex-basis: 296px; }
+.vfd > :is(.bars, .snake) { flex: 1 1 170px; max-width: 284px; margin-left: auto; } .vfd > .snake { max-width: 296px; }
 .vfd > .dolphins { flex: 1 1 320px; height: 164px; margin: -6px 0; object-fit: cover; } .sea .says { flex: 0 1 176px; } .sea .says h3 { font-size: 22px; }
 .wave .on path { animation: wave 1.5s calc(var(--i) * .1s) steps(1) infinite; } @keyframes wave { 0% { fill: #fff; } 34% { fill: var(--lit); } }
 .hunt .unlit:nth-child(-n+3) { animation: hunt 1.2s steps(1) infinite; } .hunt .unlit:nth-child(2) { animation-delay: .4s; } .hunt .unlit:nth-child(3) { animation-delay: .8s; } @keyframes hunt { 0% { color: var(--glow); } 33.4% { color: var(--unlit); } }
@@ -257,7 +257,7 @@ body:has(.savebar:not([hidden])) #toasts { bottom: 104px; }
   .wide:not(.field), #strip, .unlit { display: none !important; }
   .bar nav { position: fixed; inset: auto 0 0; z-index: 6; padding-bottom: env(safe-area-inset-bottom); background: var(--plate); border-top: 1px solid var(--edge); } .bar nav a { flex: 1; min-height: 56px; justify-content: center; border-bottom: 0; } .bar nav a[aria-current] { border-top-color: var(--ink); }
   .hero .tv { flex-basis: 100%; } .next-up { flex-basis: 100%; }
-  .face { padding-inline: 14px; } .face > .glass { padding: 16px 14px; } .vfd { column-gap: 14px; } .ring { width: 104px; } .says { order: 3; flex-basis: 100%; } .when .seg { height: 42px; } .when.noon .seg { height: 44px; } .noon .big { gap: 8px; } .when.noon .half { gap: 2px; font-size: 13px; } .spinbars { gap: 4px; } .spinbars i { width: 9px; } .changer { width: 124px; margin: 0; } .vfd > :is(.bars, .snake) { flex-basis: 160px; } .sea .says { flex-basis: 100%; order: 0; } .vfd > .dolphins { flex-basis: 100%; height: 130px; margin: 0; }
+  .face { padding-inline: 14px; } .face > .glass { padding: 16px 14px; } .vfd { column-gap: 14px; } .ring { width: 104px; } .says { order: 3; flex-basis: 100%; } .when .seg { height: 42px; } .when.noon .seg { height: 44px; } .noon .big { gap: 8px; } .when.noon .half { gap: 2px; font-size: 13px; } .spinbars { gap: 4px; } .spinbars i { width: 9px; } .changer { width: 124px; margin: 0; } .vfd > :is(.bars, .snake) { flex-basis: 110px; max-width: 160px; } .sea .says { flex-basis: 100%; order: 0; } .vfd > .dolphins { flex-basis: 100%; height: 130px; margin: 0; }
   .panel { padding: 18px 16px; } .titles li { grid-template-columns: 72px minmax(0, 1fr); } .titles .state { grid-column: 2; text-align: left; }
   .chips { display: flex; margin: 8px 0 0; } .shelf th[scope=row] { width: 44%; } .shelf .when { white-space: normal; }
   .choice { max-width: 100%; } .choice button, .choice a { padding-inline: 12px; } nav.choice { width: 100%; } nav.choice a { flex: 1 1 auto; justify-content: center; font-size: 15px; }
@@ -268,4 +268,4 @@ body:has(.savebar:not([hidden])) #toasts { bottom: 104px; }
   .rows.own li { flex-wrap: wrap; } .rows.own .grow { flex: 1 1 calc(100% - 60px); } .rows.own .where { margin-left: auto; }
   .groups > div { flex-basis: 100%; } .savebar { bottom: calc(57px + env(safe-area-inset-bottom)); } #toasts { bottom: 72px; } body:has(.savebar:not([hidden])) #toasts { bottom: 180px; } .login-page .face { padding: 22px 18px; }
 }
-@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } .saver > .across { inset: 0; margin: auto; height: fit-content; } }

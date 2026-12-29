@@ -129,7 +129,7 @@ export const display = v => `<div class="vfd ${v.tone || ''} ${v.cls || ''}">
 // powerOn is what a display shows as it comes on: every part of it at once,
 // then a word that slides in. title is for a screen reader.
 export const powerOn = title => `<div class="vfd poweron" data-key="poweron">${ring('test', 100)}
-  <div class="says"><p class="state">${seg('**********')}${legends(LEGENDS)}</p><h3 class="large"><span class="sr">${esc(title)}</span>${lcd('roll', 1400, 80, { text: 'HELLO', test: '', once: '', after: 1.3 })}</h3><p class="meter"><i></i></p></div>
+  <div class="says"><p class="state" aria-hidden="true">${seg('**********')}${legends(LEGENDS)}</p><h3 class="large"><span class="sr">${esc(title)}</span>${lcd('roll', 1400, 80, { text: 'HELLO', test: '', once: '', after: 1.3 })}</h3><p class="meter"><i></i></p></div>
   <span class="when" aria-hidden="true"><span class="big">${seg('88:88')}<span class="half"><span>AM</span><span>PM</span></span></span></span></div>`;
 
 // player is the whole box: name plate, display, buttons, and the tray, shut
