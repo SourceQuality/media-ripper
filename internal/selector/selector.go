@@ -552,20 +552,28 @@ func SelectFromCatalog(disc *makemkv.Disc, id *metadata.Identity, entries map[in
 	}
 	var feature *makemkv.Title
 	var versions []Pick // the ones not picked
+	// An episode without a season is taken to be of the disc's, unless the
+	// catalogue has that one: it is a special then.
+	listed := map[[2]int]bool{}
+	for _, e := range entries {
+		if e.Season > 0 && strings.EqualFold(e.Type, "Episode") {
+			listed[[2]int{e.Season, e.Episode}] = true
+		}
+	}
 	for _, t := range disc.Titles {
 		e, ok := entries[t.ID]
 		if !ok {
 			e = CatalogEntry{}
 		}
 		switch {
-		case id.Kind == metadata.KindTV && strings.EqualFold(e.Type, "Episode") && e.Episode > 0:
+		case id.Kind == metadata.KindTV && strings.EqualFold(e.Type, "Episode") && e.Episode > 0 && !(e.Season == 0 && listed[[2]int{id.Season, e.Episode}]):
 			season := e.Season
 			if season == 0 {
 				season = id.Season
 			}
 			p := Pick{Title: t, Season: season, Episode: e.Episode, EpisodeTitle: e.Title,
 				Reason: fmt.Sprintf("%s: S%02dE%02d", source, season, e.Episode)}
-			n := slices.IndexFunc(sel.Picks, func(o Pick) bool { return o.Season == season && o.Episode == e.Episode })
+			n := slices.IndexFunc(sel.Picks, func(o Pick) bool { return Versions(o, p) })
 			switch {
 			case n < 0:
 				sel.Picks = append(sel.Picks, p)
@@ -592,7 +600,7 @@ func SelectFromCatalog(disc *makemkv.Disc, id *metadata.Identity, entries map[in
 		sel.Picks = append(sel.Picks, Pick{Title: feature, Reason: source + ": main movie"})
 	}
 	for _, v := range versions {
-		n := slices.IndexFunc(sel.Picks, func(p Pick) bool { return p.Season == v.Season && p.Episode == v.Episode })
+		n := slices.IndexFunc(sel.Picks, func(p Pick) bool { return Versions(p, v) })
 		sel.Skipped = append(sel.Skipped, Skipped{TitleID: v.Title.ID, Duration: v.Title.Duration, Season: v.Season, Episode: v.Episode, EpisodeTitle: v.EpisodeTitle,
 			Reason: fmt.Sprintf("other version of S%02dE%02d, title %d selected", v.Season, v.Episode, sel.Picks[n].Title.ID)})
 	}

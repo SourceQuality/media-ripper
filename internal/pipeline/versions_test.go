@@ -2,14 +2,17 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sourcequality/media-ripper/internal/arr"
 	"github.com/sourcequality/media-ripper/internal/config"
 	"github.com/sourcequality/media-ripper/internal/discdb"
 	"github.com/sourcequality/media-ripper/internal/makemkv"
@@ -301,14 +304,18 @@ func TestVersionRefused(t *testing.T) {
 	if l, s := e.has(it); !slices.Equal(l, []int{1000, 5000}) || !slices.Equal(s, []int{2000, 3000, 4000}) {
 		t.Fatalf("library %v, staged %v", l, s)
 	}
+	if want := "not imported: other version refused: "; !strings.HasPrefix(j.Outputs[1].Import, want) || len(j.Outputs[1].Import) == len(want) {
+		t.Fatal(j.Outputs[1].Import)
+	}
 	if onlyHeld(j) || len(j.Outputs[1].Library) > 0 || len(j.Outputs[2].Library) > 0 || !importFailed(j) {
 		t.Fatalf("%+v", j.Outputs)
 	}
-	app.set(func() { app.refuses = "" })
+	// The other one is tried next.
+	app.set(func() { app.refuses = "Sonogram - With" })
 	if _, err := e.m.RetryImport(context.Background(), "disc"); err != nil {
 		t.Fatal(err)
 	}
-	e.expect(t, it, []int{1000, 3000, 5000}, []int{2000, 4000}, "imported", waits(3000), "imported", waits(5000), "imported")
+	e.expect(t, it, []int{1000, 2000, 5000}, []int{3000, 4000}, "imported", "imported", waits(2000), waits(5000), "imported")
 }
 
 func TestLabelsWithVersions(t *testing.T) {
@@ -335,7 +342,7 @@ func TestLabelsWithVersions(t *testing.T) {
 		}
 		return checkLabels(s, &dec)
 	}
-	if err := try("rip", true, true); err == nil || err.Error() != "S01E01 is selected twice" {
+	if err := try("rip", true, true); err == nil || err.Error() != "episode 1 is selected twice" {
 		t.Fatal(err)
 	}
 	for _, err := range []error{try("rip", true, false), try("rip", false, true), try("eject", true, true), try("contribute", true, true)} {
@@ -379,5 +386,76 @@ func TestRipOneVersion(t *testing.T) {
 		if j.Stage != StageDone || len(j.Outputs) != 1 || filepath.Base(j.Outputs[0].Path) != "Friends - S01E01 - "+title+".mkv" {
 			t.Fatalf("%s: stage %s, outputs %+v, log %v", version, j.Stage, j.Outputs, j.Log)
 		}
+	}
+}
+
+// A title that nobody chose, and whose library file can't be kept either,
+// still waits.
+func TestChooseVersionsLeavesTheRest(t *testing.T) {
+	ctx := context.Background()
+	e, app, it := twoVersions(t, selector.WithIntro)
+	old := app.hasFile(t, it, "Friends S01E01 old.mkv", "Bluray-1080p Remux", 7000)
+	cutMKV(t, old, 9000, 7000)
+	if _, err := e.m.RetryImport(ctx, "disc"); err != nil {
+		t.Fatal(err)
+	}
+	for _, titles := range [][]int{{1}, {}} { // the second time nothing is left to do
+		j, _ := e.m.Record("disc")
+		if !j.Outputs[0].held() || j.Outputs[0].keepable() {
+			t.Fatalf("%+v", j.Outputs[0])
+		}
+		if _, err := e.m.ChooseFiles(ctx, "disc", e.shown("disc"), titles); (err != nil) != (len(titles) == 0) {
+			t.Fatalf("%v: %v", titles, err)
+		}
+		if !exists(old) {
+			t.Fatal("replaced a file that nobody chose")
+		}
+		e.expect(t, it, []int{2000, 5000, 7000}, []int{1000}, waits(7000)+", incomplete", "imported", otherKept, otherKept, "imported")
+	}
+}
+
+// The library has two episodes in one file: it stays or goes for both.
+func TestChooseVersionsSharedFile(t *testing.T) {
+	ctx := context.Background()
+	e, app, it := twoVersions(t, selector.WithIntro)
+	app.hasFile(t, it, "Friends S01E02-E03 old.mkv", "Bluray-1080p Remux", 7000)
+	if _, err := e.m.RetryImport(ctx, "disc"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.m.ChooseFiles(ctx, "disc", e.shown("disc"), []int{3}); err == nil || err.Error() != "S01E02 and S01E03 are in one library file, replace both or neither" {
+		t.Fatal(err)
+	}
+	if l, s := e.has(it); !slices.Equal(l, []int{1000, 7000}) || len(s) != 4 {
+		t.Fatalf("library %v, staged %v", l, s)
+	}
+	if _, err := e.m.ChooseFiles(ctx, "disc", e.shown("disc"), []int{1, 3}); err != nil {
+		t.Fatal(err)
+	}
+	e.expect(t, it, []int{1000, 2000, 4000}, nil, "imported", "imported", otherKept, "imported", otherKept)
+}
+
+// An import that the check finds done later took the other version's place.
+func TestFoundVersionReplacesTheOther(t *testing.T) {
+	e, _, _ := twoVersions(t, selector.WithIntro)
+	j, _ := e.m.Record("disc")
+	j.Outputs[2].Import = "imported"
+	raw, _ := json.Marshal(historyRecord(j))
+	raw, _ = json.Marshal(markFound(raw, arr.Sonarr, map[string]int64{j.Outputs[1].Path: 2000}))
+	if err := json.Unmarshal(raw, &j); err != nil {
+		t.Fatal(err)
+	}
+	if j.Outputs[1].Import != "imported" || j.Outputs[2].Import != otherKept {
+		t.Fatalf("%+v", j.Outputs)
+	}
+}
+
+// A correction of the season gives both versions of an episode one number.
+func TestCorrectSeasonOfVersions(t *testing.T) {
+	e, _, _ := twoVersions(t, selector.WithIntro)
+	j, _ := e.m.Record("disc")
+	to := toTV
+	to.Season = 2
+	if got, want := e.m.fillEpisodes(j, to).Episodes, (map[int]int{0: 1, 1: 2, 2: 2, 3: 3, 4: 3}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v, want %v", got, want)
 	}
 }

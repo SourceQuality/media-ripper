@@ -235,9 +235,13 @@ export const fileName = (j, o) => { const p = picksOf(j).find(p => p.title.id ==
 export const versionsOf = (j, o) => picksOf(j).some(p => p.title.id === o.title_id && p.episode && !p.extra) ? j.outputs.filter(v => v.title_id !== o.title_id && !v.extra && fileName(j, v) === fileName(j, o)) : [];
 export const hasVersions = j => contested(j).some(o => versionsOf(j, o).some(v => !kept(v)));
 
+// How many titles these files are of: versions of an episode count as one.
+export const titlesOf = (j, outs) => new Set(outs.map(o => isTV(j) && !o.extra && picksOf(j).some(p => p.title.id === o.title_id && p.episode) ? fileName(j, o) : o.path)).size;
+export const libraryKept = j => titlesOf(j, (j.outputs || []).filter(o => o.import === 'library file kept'));
+
 // What became of a disc, in a few words.
 export const outcome = j => {
-  const total = picksOf(j).length, all = j.outputs || [], outs = all.filter(o => !kept(o)), given = all.filter(o => o.import === 'library file kept').length, unit = isTV(j) ? 'episode' : 'title';
+  const total = picksOf(j).length, all = j.outputs || [], outs = all.filter(o => !kept(o)), given = libraryKept(j), unit = isTV(j) ? 'episode' : 'title';
   if (j.contribute && j.stage === 'done') return { mark: 'done', text: 'Saved for TheDiscDB, not ripped' };
   if (waitingPart(j)) return { mark: 'part', text: `Disc ${j.part.number} of ${j.part.total} ripped` };
   if (j.part?.state === 'joined' && !all.some(o => !o.extra)) return { mark: 'done', text: 'Joined with other discs' };
@@ -245,8 +249,8 @@ export const outcome = j => {
     case 'done': {
       const bad = outs.filter(o => /^not /.test(o.import || '')).length;
       if (failure(j) === 'library') {
-        const main = outs.filter(o => !o.extra), n = main.filter(held).length;
-        return { mark: 'warn', text: n < main.length ? `${n} of ${plural(main.length, unit)} ${libraryState(j).toLowerCase()}` : libraryState(j) };
+        const main = outs.filter(o => !o.extra), n = titlesOf(j, main.filter(held)), of = titlesOf(j, main);
+        return { mark: 'warn', text: n < of ? `${n} of ${plural(of, unit)} ${libraryState(j).toLowerCase()}` : libraryState(j) };
       }
       if (bad) return { mark: 'warn', text: `${bad} of ${plural(outs.length, 'file')} not imported` };
       if (j.backup && !outs.length) return { mark: 'done', text: 'Disc backup saved' };

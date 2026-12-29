@@ -7,7 +7,7 @@ const text = x => esc(x).replace(/ ([KMGT]?B)\b/g, '&nbsp;$1');
 const WITH = 'With intro', WITHOUT = 'Without intro';
 // versionOf says which version a title's name is about, as TheDiscDB writes it.
 const versionOf = p => {
-  const name = p.episode_title || '', intro = String.raw`( the| an)? ?(intro(duction)?|opening|theme)\b`;
+  const name = p.episode_title || '', intro = String.raw`( the| an)? ?(intro|opening|theme)\b`;
   if (new RegExp(String.raw`\b(no|without|w/o|minus)${intro}`, 'i').test(name)) return WITHOUT;
   return new RegExp(String.raw`(\b(with|incl(uding|udes|\.)?)|w/)${intro}`, 'i').test(name) ? WITH : '';
 };
@@ -19,16 +19,17 @@ export const chooseVersions = (j, imported, done) => {
   const about = o => [versionOf(pick(o)) || pick(o).episode_title, fmtDur(pick(o).title.duration), fmtBytes(o.size)].filter(Boolean).join(', ');
   for (const o of outs) (episodes[fileName(j, o)] ||= []).push(o);
   // Of each episode the library's file comes first, then the rips. The first
-  // may be this disc's as well.
+  // may be this disc's as well. If it is off, not whole or not checked, choosing
+  // it leaves the rips waiting.
   const rows = Object.entries(episodes).map(([code, rips]) => {
     const { library } = rips[0], own = versionsOf(j, rips[0]).find(v => library.some(f => f.size === v.size)), off = !rips.every(keepable);
     return { code, options: [
-      { off, size: library.reduce((n, f) => n + (f.on_disk || f.size), 0), version: own ? versionOf(pick(own)) : '', text: own && !off ? about(own) : libraryText(rips[0]) },
+      { off, size: library.reduce((n, f) => n + (f.on_disk || f.size), 0), version: own ? versionOf(pick(own)) : '', text: own ? [about(own), off && (library.some(f => f.unread) ? 'not checked' : 'incomplete')].filter(Boolean).join(', ') : libraryText(rips[0]) },
       ...rips.map(o => ({ title: o.title_id, size: o.size, version: versionOf(pick(o)), text: about(o) })),
     ] };
   });
-  const radio = (r, x, n) => `<label class="check"><input type="radio" name="${esc(r.code)}" value="${n}"${x.off ? ' disabled' : ''}${n === (r.options[0].off ? 1 : 0) ? ' checked' : ''}> ${text(x.text)}</label>`;
-  const both = [WITH, WITHOUT].filter(v => rows.some(r => r.options.some(x => x.version === v && !x.off)));
+  const radio = (r, x, n) => `<label class="check"><input type="radio" name="${esc(r.code)}" value="${n}"${n ? '' : ' checked'}> ${text(x.text)}</label>`;
+  const both = [WITH, WITHOUT].filter(v => rows.some(r => r.options.some(x => x.version === v)));
   const why = [...new Set(files.filter(f => f.unread).map(f => f.unread_why || ''))].filter(Boolean).join('; ');
   const d = dialog(`<h2>Two versions per episode</h2>
     <p>${esc(heading(j))}. The library keeps one file per episode.</p>
@@ -42,14 +43,16 @@ export const chooseVersions = (j, imported, done) => {
   const count = (name, some) => some.length && `${plural(some.length, name)} (${fmtBytes(some.reduce((n, x) => n + x.size, 0))})`;
   const sum = list => [count('library file', list.filter(x => !('title' in x))), count('new rip', list.filter(x => 'title' in x))].filter(Boolean).join(', ');
   const show = () => {
-    const stay = rows.map(r => r.options[chosen(r)]), go = rows.flatMap(r => r.options.filter((x, n) => n !== chosen(r)));
-    $('[data-sum]', d).innerHTML = `<b class="good">Keep:</b> ${text(sum(stay))}<br><b class="bad">Delete:</b> ${text(sum(go))}`;
+    const stay = rows.map(r => r.options[chosen(r)]), waits = r => r.options[0].off && !chosen(r);
+    const go = rows.filter(r => !waits(r)).flatMap(r => r.options.filter((x, n) => n !== chosen(r))), wait = rows.filter(waits).flatMap(r => r.options.slice(1));
+    $('[data-sum]', d).innerHTML = `<b class="good">Keep:</b> ${text(sum(stay))}<br><b class="bad">Delete:</b> ${text(sum(go) || 'nothing')}${wait.length ? `<br><b>Not imported:</b> ${text(sum(wait))}` : ''}`;
+    $('[data-apply]', d).disabled = rows.every(waits);
   };
   d.addEventListener('change', show);
   for (const b of $$('[data-version]', d)) {
     b.addEventListener('click', () => {
       for (const r of rows) {
-        const n = r.options.findIndex(x => x.version === b.dataset.version && !x.off);
+        const n = r.options.findIndex(x => x.version === b.dataset.version);
         if (n >= 0) input(r, n).checked = true;
       }
       show();
@@ -62,7 +65,7 @@ export const chooseVersions = (j, imported, done) => {
     const r = await during(e.currentTarget, titles.length ? 'Importing…' : 'Deleting…', () => post(jobURL(j.id, '/choose-files'), { library: files, titles }));
     d.close();
     if (r && titles.length) imported(r);
-    else if (r) toast(r.running ? 'Deleting' : `${plural(rows.length, 'library file')} kept`);
+    else if (r) toast(r.running ? 'Deleting' : `${plural(rows.filter(r => !r.options[0].off).length, 'library file')} kept`);
     done();
   });
 };

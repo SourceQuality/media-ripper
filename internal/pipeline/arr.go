@@ -272,9 +272,6 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 	markImports(job, func(o *Output) {
 		name := filepath.Base(o.Path)
 		if aside[o.Path] {
-			if !found[name] {
-				o.Import, o.Library, o.Lacks, o.Replace = "not imported: other version selected", nil, nil, false
-			}
 			return
 		}
 		if _, ok := res.Held[name]; ok {
@@ -296,6 +293,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 		}
 	})
 	markReplaced(job, in)
+	markAside(job, aside, found)
 	warnHeld(job)
 	for _, o := range job.Snapshot().Outputs {
 		if slices.Contains(in, o.Path) && len(o.Library) > 0 {
@@ -645,7 +643,7 @@ func markImports(job *Job, mark func(o *Output)) {
 // try.
 func markFailed(job *Job, why string) {
 	markImports(job, func(o *Output) {
-		if !o.held() {
+		if !o.held() && !strings.HasPrefix(o.Import, otherRefused) {
 			o.Import = "not imported: " + why
 		}
 	})

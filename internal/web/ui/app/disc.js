@@ -165,8 +165,8 @@ const wireLabels = (form, j, refresh) => {
       const what = k === 'main' ? [filmName(id), name].filter(Boolean).join(', ') : k === 'episode' ? `S${pad(f(li, 'season').value)}E${pad(f(li, 'episode').value || 0)}${name ? ' ' + name : ''}` : name || `Title ${li.dataset.title}`;
       return `<li><span>${esc(what || `Title ${li.dataset.title}`)}</span><span class="dim">${esc(k === 'extra' ? f(li, 'category').selectedOptions[0].text : k === 'main' ? 'Movie' : f(li, 'kind').selectedOptions[0].text)}</span></li>`;
     }).join('');
-    const eps = on.filter(li => f(li, 'kind').value === 'episode' && +f(li, 'episode').value).map(li => `S${pad(f(li, 'season').value)}E${pad(f(li, 'episode').value)}`), twice = eps.find((c, i) => eps.indexOf(c) !== i);
-    $('[data-twice]', form).textContent = twice ? `${twice} is selected twice.` : '';
+    const eps = on.filter(li => f(li, 'kind').value === 'episode' && +f(li, 'episode').value).map(li => +f(li, 'episode').value), twice = eps.find((c, i) => eps.indexOf(c) !== i);
+    $('[data-twice]', form).textContent = twice ? `Episode ${twice} is selected twice.` : '';
     const go = $('[data-decide="rip"]', form);
     if (!('busy' in go.dataset)) go.disabled = !on.length || !!twice;
   };

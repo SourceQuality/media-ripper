@@ -580,9 +580,15 @@ func (m *Manager) fillEpisodes(s Job, e ReviewEdit) ReviewEdit {
 	if next <= 0 {
 		next = 1
 	}
+	given := map[[2]int]int{} // versions of an episode keep one number
 	for _, p := range main {
-		e.Episodes[p.Title.ID] = next
-		next++
+		was := [2]int{p.Season, p.Episode}
+		n, ok := given[was]
+		if !ok || p.Episode == 0 {
+			n, given[was] = next, next
+			next++
+		}
+		e.Episodes[p.Title.ID] = n
 	}
 	return e
 }

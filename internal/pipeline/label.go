@@ -281,7 +281,7 @@ func checkLabels(s Job, dec *LabelDecision) error {
 	for _, l := range s.Labels {
 		known[l.TitleID] = true
 	}
-	ripping, episodes := 0, map[string]bool{}
+	ripping, episodes := 0, map[int]bool{}
 	for i := range dec.Labels {
 		l := &dec.Labels[i]
 		if !known[l.TitleID] {
@@ -299,11 +299,11 @@ func checkLabels(s Job, dec *LabelDecision) error {
 			if l.Rip && (l.Season <= 0 || l.Episode <= 0) {
 				return fmt.Errorf("title %d needs a season and episode number", l.TitleID)
 			}
-			if code := fmt.Sprintf("S%02dE%02d", l.Season, l.Episode); l.Rip && dec.Action == "rip" {
-				if episodes[code] {
-					return fmt.Errorf("%s is selected twice", code)
+			if l.Rip && dec.Action == "rip" { // all go in as one season
+				if episodes[l.Episode] {
+					return fmt.Errorf("episode %d is selected twice", l.Episode)
 				}
-				episodes[code] = true
+				episodes[l.Episode] = true
 			}
 		default:
 			return fmt.Errorf("title %d: unknown kind %q", l.TitleID, l.Kind)

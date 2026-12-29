@@ -254,10 +254,11 @@ func (m *Manager) ReplaceLibrary(ctx context.Context, id string, shown []AppFile
 	if s, ok := m.Record(id); ok && hasVersions(s) {
 		return Job{}, errVersions
 	}
-	return m.replaceLibrary(ctx, id, shown)
+	return m.replaceLibrary(ctx, id, shown, nil)
 }
 
-func (m *Manager) replaceLibrary(ctx context.Context, id string, shown []AppFile) (Job, error) {
+// replaceLibrary is ReplaceLibrary for some titles, nil for all.
+func (m *Manager) replaceLibrary(ctx context.Context, id string, shown []AppFile, titles []int) (Job, error) {
 	return m.retryImport(ctx, id, true, func(job *Job) error {
 		s := job.Snapshot()
 		if !slices.ContainsFunc(s.Outputs, Output.contested) {
@@ -268,7 +269,7 @@ func (m *Manager) replaceLibrary(ctx context.Context, id string, shown []AppFile
 		}
 		job.set(func(j *Job) {
 			for i, o := range j.Outputs {
-				j.Outputs[i].Replace = o.contested()
+				j.Outputs[i].Replace = o.contested() && (titles == nil || slices.Contains(titles, o.TitleID))
 			}
 		})
 		// Recorded first: a restart carries on with the choice.

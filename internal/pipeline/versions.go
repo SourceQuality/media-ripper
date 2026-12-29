@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/sourcequality/media-ripper/internal/metadata"
 	"github.com/sourcequality/media-ripper/internal/selector"
@@ -18,6 +20,10 @@ import (
 // otherKept marks a file that was given up for another version of the same
 // episode, from the same disc.
 const otherKept = "other version kept"
+
+// otherRefused begins what is said of a version that was not tried, because the
+// app refused the one that was. It goes first the next time.
+const otherRefused = "not imported: other version refused"
 
 var errVersions = errors.New("disc has two versions of an episode, reload the page to choose")
 
@@ -49,7 +55,7 @@ func hasVersions(s Job) bool {
 
 // setAside finds the files among those to import that must not go in, because
 // another version of the episode does: the one that a person chose, or else
-// the one that the settings want.
+// the one that the settings want, unless the app has refused that before.
 func setAside(s Job, send []string, want string) map[string]bool {
 	aside := map[string]bool{}
 	outs := slices.DeleteFunc(mainOutputs(s.Outputs), func(o Output) bool { return !slices.Contains(send, o.Path) })
@@ -59,7 +65,9 @@ func setAside(s Job, send []string, want string) map[string]bool {
 				continue
 			}
 			first := a.Replace
-			if a.Replace == b.Replace {
+			if na, nb := strings.HasPrefix(a.Import, otherRefused), strings.HasPrefix(b.Import, otherRefused); a.Replace == b.Replace && na != nb {
+				first = na
+			} else if a.Replace == b.Replace {
 				first = selector.Prefer(pickOf(s, a), pickOf(s, b), want)
 			}
 			if first {
@@ -81,13 +89,36 @@ func pickOf(s Job, o Output) selector.Pick {
 // markReplaced marks the disc's files that the library no longer has, because
 // another version of the episode, now in, took their place.
 func markReplaced(job *Job, in []string) {
+	job.set(func(j *Job) { replacedBy(*j, in) })
+}
+
+// replacedBy is markReplaced for a record.
+func replacedBy(s Job, in []string) {
+	for i, o := range s.Outputs {
+		if o.Import == "imported" && !slices.Contains(in, o.Path) && slices.ContainsFunc(s.Outputs, func(v Output) bool {
+			return slices.Contains(in, v.Path) && sameEpisode(s, o, v)
+		}) {
+			s.Outputs[i].Import = otherKept
+		}
+	}
+}
+
+// markAside says why the files set aside are not in when the library has
+// nothing of their episode: the version chosen was not taken.
+func markAside(job *Job, aside, found map[string]bool) {
 	job.set(func(j *Job) {
 		for i, o := range j.Outputs {
-			if o.Import == "imported" && !slices.Contains(in, o.Path) && slices.ContainsFunc(j.Outputs, func(v Output) bool {
-				return slices.Contains(in, v.Path) && sameEpisode(*j, o, v)
-			}) {
-				j.Outputs[i].Import = otherKept
+			if !aside[o.Path] || found[filepath.Base(o.Path)] {
+				continue
 			}
+			why := ""
+			for _, v := range j.Outputs {
+				if !aside[v.Path] && sameEpisode(*j, o, v) {
+					why = ": " + strings.TrimPrefix(v.Import, "not imported: ")
+				}
+			}
+			o.Import, o.Library, o.Lacks, o.Replace = otherRefused+why, nil, nil, false
+			j.Outputs[i] = o
 		}
 	})
 }
@@ -95,7 +126,7 @@ func markReplaced(job *Job, in []string) {
 // ChooseFiles settles a disc that has several versions of an episode. The rips
 // of these titles go in the place of the library's files. The disc's other
 // files that wait for a choice are deleted from the staging folder, as by
-// KeepLibrary and with its checks. shown are the library files that the person
+// KeepLibrary and with its checks; those it would not delete still wait. shown are the library files that the person
 // chose about, in the order of the outputs.
 func (m *Manager) ChooseFiles(ctx context.Context, id string, shown []AppFile, titles []int) (Job, error) {
 	s, ok := m.Record(id)
@@ -120,7 +151,26 @@ func (m *Manager) ChooseFiles(ctx context.Context, id string, shown []AppFile, t
 	if len(chosen) != len(titles) {
 		return Job{}, errChoiceChanged
 	}
-	if len(rest) > 0 {
+	// A library file can hold two episodes: it can't stay for one and go for
+	// the other.
+	for _, o := range rest {
+		if slices.ContainsFunc(chosen, func(c Output) bool { return sameEpisode(s, o, c) }) {
+			continue
+		}
+		for _, c := range chosen {
+			if slices.ContainsFunc(o.Library, func(f AppFile) bool {
+				return slices.ContainsFunc(c.Library, func(w AppFile) bool { return w.ID == f.ID })
+			}) {
+				return Job{}, fmt.Errorf("%s and %s are in one library file, replace both or neither", codeOf(s, o), codeOf(s, c))
+			}
+		}
+	}
+	// One whose library file is not whole or not checked still waits, unless
+	// another version of it goes in.
+	giveUp := slices.ContainsFunc(rest, func(o Output) bool {
+		return o.keepable() || slices.ContainsFunc(chosen, func(c Output) bool { return sameEpisode(s, o, c) })
+	})
+	if giveUp || len(chosen) == 0 {
 		var err error
 		if s, err = m.keepLibrary(ctx, id, shown, titles); err != nil || len(chosen) == 0 {
 			return s, err
@@ -132,7 +182,7 @@ func (m *Manager) ChooseFiles(ctx context.Context, id string, shown []AppFile, t
 			}
 		}
 	}
-	return m.replaceLibrary(ctx, id, shown)
+	return m.replaceLibrary(ctx, id, shown, titles)
 }
 
 // staysInstead reports whether a rip can be given up because another version

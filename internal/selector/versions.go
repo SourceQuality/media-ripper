@@ -2,6 +2,7 @@ package selector
 
 import (
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -21,8 +22,9 @@ const (
 )
 
 var (
-	noIntroName   = regexp.MustCompile(`(?i)\b(no|without|w/o|minus)( the| an)? (intro(duction)?|opening|theme)\b`)
-	withIntroName = regexp.MustCompile(`(?i)(\b(with|incl(uding|udes|\.)?)|w/)( the| an)? ?(intro(duction)?|opening|theme)\b`)
+	noIntroName   = regexp.MustCompile(`(?i)\b(no|without|w/o|minus)( the| an)? (intro|opening|theme)( titles| credits| song)?\b`)
+	withIntroName = regexp.MustCompile(`(?i)(\b(with|incl(uding|udes|\.)?)|w/)( the| an)? ?(intro|opening|theme)( titles| credits| song)?\b`)
+	nameSigns     = regexp.MustCompile(`[^\pL\pN]+`)
 )
 
 // VersionOf says which version of an episode a catalogue's name is about:
@@ -35,6 +37,23 @@ func VersionOf(name string) string {
 		return WithIntro
 	}
 	return ""
+}
+
+// Versions reports whether two titles of a catalogue are the same episode, with
+// and without its intro or twice alike. Those of one number with other names,
+// such as its two parts, are not.
+func Versions(a, b Pick) bool {
+	if a.Season != b.Season || a.Episode != b.Episode {
+		return false
+	}
+	na, nb := plainName(a.EpisodeTitle), plainName(b.EpisodeTitle)
+	return na == nb || na == "" || nb == ""
+}
+
+// plainName is an episode's name without what it says of the version.
+func plainName(name string) string {
+	name = noIntroName.ReplaceAllString(name, "")
+	return strings.ToLower(nameSigns.ReplaceAllString(withIntroName.ReplaceAllString(name, ""), ""))
 }
 
 // Prefer reports whether a is to be taken over b, another version of the same

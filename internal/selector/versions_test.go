@@ -117,3 +117,36 @@ func TestPrefer(t *testing.T) {
 		}
 	}
 }
+
+// Titles of one episode number that are not the same episode are all picked.
+func TestSelectFromCatalogNotVersions(t *testing.T) {
+	disc := &makemkv.Disc{Titles: []*makemkv.Title{
+		title(0, 22*time.Minute, 5, []int{1}, "a"), title(1, 30*time.Minute, 5, []int{2}, "b"),
+	}}
+	id := &metadata.Identity{Kind: metadata.KindTV, Title: "x", Season: 1}
+	pick := func(a, b CatalogEntry) (ids []int) {
+		sel, err := SelectFromCatalog(disc, id, map[int]CatalogEntry{0: a, 1: b}, "TheDiscDB", WithIntro)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range sel.Picks {
+			ids = append(ids, p.Title.ID)
+		}
+		return ids
+	}
+	ep := func(season int, name string) CatalogEntry {
+		return CatalogEntry{Type: "Episode", Title: name, Season: season, Episode: 1}
+	}
+	if got := pick(ep(1, "Finale, Part 1"), ep(1, "Finale, Part 2")); len(got) != 2 {
+		t.Errorf("parts: %v", got)
+	}
+	if got := pick(ep(1, "Pilot"), ep(1, "Pilot (with introduction by Rod Serling)")); len(got) != 2 {
+		t.Errorf("another cut: %v", got)
+	}
+	if got := pick(ep(1, "Pilot"), ep(0, "Unaired Pilot")); len(got) != 1 || got[0] != 0 {
+		t.Errorf("special: %v", got)
+	}
+	if got := pick(ep(0, "Pilot"), ep(0, "Pilot - With Opening Titles")); len(got) != 1 || got[0] != 1 {
+		t.Errorf("no season: %v", got)
+	}
+}
