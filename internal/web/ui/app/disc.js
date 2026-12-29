@@ -126,9 +126,9 @@ const labelForm = (j, previews) => {
       <p class="small care" data-guide-note role="status" hidden></p>
       <ul class="title-list label">${(j.labels || []).map(l => {
         const id = l.title_id, t = titles[id] || {}, playable = previews && /\.mpls$/i.test(t.source || '');
-        return `<li data-title="${id}" data-dur="${secs(l.duration)}" data-size="${t.size_bytes || 0}">
+        return `<li data-title="${id}" data-dur="${secs(l.duration)}" data-size="${t.size_bytes || 0}"${l.guess && l.guess !== 'previous label' ? ' data-guess' : ''}>
         <label class="check"><input data-f="rip" type="checkbox"${l.rip ? ' checked' : ''}${l.kind === 'skip' ? ' disabled' : ''}> Rip</label>
-        <div class="name"><strong>Title ${id}, ${esc(fmtDur(l.duration))}</strong><span class="small soft">${esc([t.size, t.video, t.source].filter(Boolean).join(', '))}</span>${l.guess ? `<span class="small soft">${esc(cap(l.guess))}</span>` : ''}</div>
+        <div class="name"><strong>Title ${id}, ${esc(fmtDur(l.duration))}</strong><span class="small soft">${esc([t.size, t.video, t.source].filter(Boolean).join(', '))}</span>${l.guess ? `<span class="small soft" data-why>${esc(cap(l.guess))}</span>` : ''}</div>
         <div class="does">${playable ? playButton(id) : ''}</div>
         <div class="what"><select data-f="kind" aria-label="What title ${id} is">${options(KINDS, l.kind)}</select>
           <span data-ep class="actions"${l.kind === 'episode' ? '' : ' hidden'}>Season <input data-f="season" type="number" min="1" value="${l.season || j.identity?.season || 1}" aria-label="Season"> episode <input data-f="episode" type="number" min="1" value="${l.episode || ''}" aria-label="Episode"></span>
@@ -141,13 +141,28 @@ const labelForm = (j, previews) => {
   </form>`;
 };
 
+const FEATURE = 40 * 60; // seconds: a shorter title is no movie
+const longest = rows => rows.filter(li => +li.dataset.dur >= FEATURE).sort((a, b) => b.dataset.dur - a.dataset.dur)[0];
+
 const wireLabels = (form, j, refresh) => {
   const rows = $$('li[data-title]', form), f = (li, n) => $(`[data-f="${n}"]`, li);
-  const box = $('[data-ident-box]', form), search = wireIdentity(form, rows.map(li => +li.dataset.dur), undefined, box.open);
+  const hasMain = () => rows.some(li => f(li, 'kind').value === 'main' && f(li, 'rip').checked);
+  const offered = new Set(rows.filter(li => 'guess' in li.dataset)); // labels nobody has changed
+  const offer = (li, kind, rip, why) => { f(li, 'kind').value = kind; f(li, 'kind').onchange(); f(li, 'rip').checked = rip; $('[data-why]', li).textContent = why; };
+  const box = $('[data-ident-box]', form), search = wireIdentity(form, rows.map(li => +li.dataset.dur), x => {
+    // The offered labels were for a show: the movie is among those titles.
+    if (x.kind !== 'movie' || hasMain()) return;
+    const free = rows.filter(li => offered.has(li) && /episode|extra/.test(f(li, 'kind').value));
+    const same = longest(free.filter(li => fits('movie', x.runtime, +li.dataset.dur))), movie = same || longest(free);
+    if (!movie) return;
+    for (const li of free) if (li !== movie && f(li, 'kind').value === 'episode') offer(li, 'extra', false, 'Not selected');
+    offer(movie, 'main', true, same ? 'Length matches' : 'Longest title');
+  }, box.open);
   let searched = box.open;
   box.addEventListener('toggle', () => { if (box.open && !searched) { searched = true; search(); } });
   for (const li of rows) {
     const kind = f(li, 'kind');
+    li.addEventListener('change', () => offered.delete(li));
     kind.onchange = () => {
       const k = kind.value;
       f(li, 'rip').disabled = k === 'skip'; if (k === 'skip') f(li, 'rip').checked = false;
@@ -176,7 +191,11 @@ const wireLabels = (form, j, refresh) => {
   });
   const decide = async (action, btn) => {
     if (action === 'eject' && !await ask('Eject without ripping?', 'No titles will be ripped.', 'Eject')) return;
-    const id = readIdentity(form), body = { action, labels: labels() };
+    const id = readIdentity(form), body = { action, labels: labels() }, movie = longest(rows);
+    if (action === 'rip' && id.kind === 'movie' && movie && !hasMain()) {
+      const state = f(movie, 'rip').checked ? `is labeled ${f(movie, 'kind').selectedOptions[0].text}` : 'is not selected';
+      if (!await ask('No main movie selected', `Title ${movie.dataset.title}, ${fmtDur(movie.dataset.dur * 1e9)}, ${state}.`, 'Rip without main movie')) return;
+    }
     if (id.title) body.identity = id;
     during(btn, 'Sending…', async () => {
       await post(jobURL(j.id, '/labels'), body);
