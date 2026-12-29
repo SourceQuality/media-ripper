@@ -179,13 +179,14 @@ func limitJoin(ctx context.Context, timeout time.Duration) (limited context.Cont
 	if timeout <= 0 {
 		return ctx, func(int64) {}, func() { cancel(nil) }
 	}
+	stall := joinStall // once: a last check can still run when the join is over
 	var mu sync.Mutex
 	size, last := int64(0), time.Now()
 	var t *time.Timer
 	check := func() {
 		mu.Lock()
 		defer mu.Unlock()
-		if left := joinStall - time.Since(last); left > 0 {
+		if left := stall - time.Since(last); left > 0 {
 			t.Reset(left)
 			return
 		}
