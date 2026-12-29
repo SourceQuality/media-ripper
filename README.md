@@ -435,14 +435,21 @@ priority, and only while the page is open in front of someone. If it cannot be
 made there is no picture, and the rip goes on as if nobody had asked.
 
 **Clearing failed discs.** Clear removes a disc's record, with its log, its
-scan and what was saved for TheDiscDB. It never deletes a ripped file. After a
-failed copy, put the disc back in to finish it from the titles that were kept.
-After a failed import, the files stay in the staging folder and are no longer
-offered for a retry, which is why Clear failed asks about those separately; the
-disc is ripped again when it goes back in. Discs with anything imported, that
-wait for a review, belong to an unfinished movie or are being worked on are
-never cleared. `POST /api/history/clear` with `{"ids":["20261228-181401-123"]}`
-does the same and answers how many went and how many were kept.
+scan, what was saved for TheDiscDB and its files in the staging folder. The
+dialog lists those files with their sizes and says which are not in the library.
+A staged rip can be the only copy, and deleting it cannot be undone. Library
+files are never deleted, nor files that another disc's record, a review or an
+unfinished movie needs. While Radarr or Sonarr imports a file, does not answer
+or has the staged file itself in its library, the record and its files stay.
+After a failed copy, put the disc back in to finish it from the titles that were
+kept. After a failed import, the disc is ripped again when it goes back in,
+which is why Clear failed asks about those separately. Discs with anything
+imported, that wait for a review, belong to an unfinished movie or are being
+worked on are never cleared. `POST /api/history/clear` with `{"ids":["20261228-181401-123"]}`
+does the same and answers how many went and how many were kept, or
+`{"running":true}` until `GET /api/history/clear` has the answer. A record with
+staged files is only cleared when `"files"` holds the list that
+`POST /api/history/clear/files` gives for the same ids.
 
 `POST /api/jobs/{id}/keep-library` and `/replace-library` settle a disc whose
 files the library already has: the first deletes the rips from the staging

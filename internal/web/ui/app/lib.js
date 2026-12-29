@@ -60,8 +60,8 @@ export const limit = ms => AbortSignal.timeout?.(ms);
 export const get = (url, signal) => api('GET', url, undefined, signal);
 export const post = (url, body) => api('POST', url, body);
 // untilDone starts something that may take minutes and waits for how it ends.
-export const untilDone = async (method, url) => {
-  let r = await api(method, url);
+export const untilDone = async (method, url, body) => {
+  let r = await api(method, url, body);
   while (r.running) r = await get(url);
   return r;
 };

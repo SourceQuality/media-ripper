@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,9 +15,28 @@ import (
 
 func (e *env) clear(t *testing.T, want int, ids ...string) {
 	t.Helper()
-	if n, _, err := e.m.ClearRecords(ids); err != nil || n != want {
-		t.Fatalf("cleared %d of %v, want %d (err %v)", n, ids, want, err)
+	if res := e.clearAll(t, ids...); res.Cleared != want {
+		t.Fatalf("cleared %+v of %v, want %d", res, ids, want)
 	}
+}
+
+// clearAll clears records with the files that a person would be shown.
+func (e *env) clearAll(t *testing.T, ids ...string) ClearResult {
+	t.Helper()
+	files, err := e.m.StagedFiles(ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.m.ClearRecords(context.Background(), ids, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func there(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // Clearing a failed copy loses the retry, not the rip: the disc put back in
@@ -66,10 +86,11 @@ func TestClearFailedCopyKeepsRip(t *testing.T) {
 	}
 }
 
-// A failed import can be cleared; what it left in staging stays there, and
+// A failed import can be cleared; what it left in staging goes with it, and
 // the disc is ripped again when it goes back in.
 func TestClearFailedImport(t *testing.T) {
-	e, _ := radarrEnv(t, func(*http.Request) bool { return true })
+	var up atomic.Bool
+	e, _ := radarrEnv(t, func(*http.Request) bool { return !up.Load() })
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	go e.m.Run(ctx)
@@ -87,8 +108,8 @@ func TestClearFailedImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, kept, err := e.m.ClearRecords([]string{j.ID, "unknown"}); n != 0 || kept != 1 || err != nil {
-		t.Errorf("cleared %d, kept %d, %v during a retry", n, kept, err)
+	if res := e.clearAll(t, j.ID, "unknown"); res != (ClearResult{Kept: 1}) || !there(j.Outputs[0].Path) {
+		t.Errorf("%+v during a retry", res)
 	}
 	release()
 	// Nor the other way round.
@@ -108,12 +129,13 @@ func TestClearFailedImport(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	up.Store(true)
 	e.clear(t, 1, j.ID)
 	if _, ok := e.m.Record(j.ID); ok {
 		t.Fatal("record still there")
 	}
-	if _, err := os.Stat(j.Outputs[0].Path); err != nil {
-		t.Fatalf("staged file gone: %v", err)
+	if there(j.Outputs[0].Path) || there(filepath.Dir(j.Outputs[0].Path)) {
+		t.Fatal("staged file left behind")
 	}
 	tried := map[string]int{}
 	e.m.retryFailedImports(ctx, arr.Radarr, tried, time.Now().Add(24*time.Hour))
@@ -260,4 +282,83 @@ func TestClearRecordsKeepsTheRest(t *testing.T) {
 		}
 	}
 	e.clear(t, 0, "failed", "imported")
+}
+
+// Only files in the staging folder go, and none that anything else needs or
+// that the person was not shown.
+func TestClearDeletesOnlyItsStagedFiles(t *testing.T) {
+	e, app := twoFilms(t)
+	at := func(p string) string { return filepath.Join(e.out, "_incoming", p) }
+	mine := e.failed(t, "mine", film("Wrong Movie", 2000, 1), timedOut, "Mine/a.mkv", 1000, "_extras/mine/Mine/Trailers/t.mkv", 100, "Shared/s.mkv", 10, "Mine/again.mkv", 30)
+	e.failed(t, "other", film("Right Movie", 2001, 2), timedOut, "Shared/s.mkv", 10)
+	write(t, at("Mine/again.mkv"), 31) // another rip by now
+	write(t, at("Mine/notes.txt"), 5)
+	library := filepath.Join(e.out, "movies", "Library", "l.mkv")
+	write(t, library, 50)
+	outside := Job{ID: "outside", Stage: StageFailed, Outputs: []Output{{Path: library, Size: 50}, {Path: at("../movies/Library/l.mkv"), Size: 50}, {Path: at("") + "/../movies/Library/l.mkv", Size: 50}}}
+	if err := e.st.AppendHistory(historyRecord(outside)); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := e.m.StagedFiles([]string{"mine", "outside"})
+	if err != nil || len(files) != 2 || files[0].Path != mine.Outputs[0].Path || files[0].Size != 1000 || files[0].Library != "none" {
+		t.Fatalf("files = %+v, %v", files, err)
+	}
+	// Not shown, or not all of them: everything stays.
+	for _, shown := range [][]StagedFile{nil, files[:1]} {
+		res, err := e.m.ClearRecords(context.Background(), []string{"mine"}, shown)
+		if err != nil || res.Cleared != 0 || res.Kept != 1 || res.Files != 0 || res.Error == "" || !there(files[0].Path) {
+			t.Fatalf("%+v, %v", res, err)
+		}
+	}
+	// Nor while Radarr does not answer, or has the staged file as its own.
+	app.set(func() { app.down = true })
+	if res := e.clearAll(t, "mine"); res.Cleared != 0 || res.Error == "" || !there(files[0].Path) {
+		t.Fatalf("%+v while Radarr was away", res)
+	}
+	app.set(func() { app.down = false })
+	app.add(1, true)
+	app.set(func() {
+		app.ghosts = map[int][]map[string]any{1: {{"id": 9, "path": files[0].Path, "size": 1000}}}
+	})
+	if res := e.clearAll(t, "mine"); res.Cleared != 0 || !there(files[0].Path) {
+		t.Fatalf("%+v of a library file", res)
+	}
+	app.set(func() { app.ghosts = nil })
+
+	if res := e.clearAll(t, "mine", "outside"); res != (ClearResult{Cleared: 2, Files: 2, Bytes: 1100}) {
+		t.Fatalf("%+v", res)
+	}
+	for p, want := range map[string]bool{files[0].Path: false, at("_extras"): false, at("Shared/s.mkv"): true, at("Mine/again.mkv"): true, at("Mine/notes.txt"): true, library: true} {
+		if there(p) != want {
+			t.Errorf("%s: there = %v, want %v", p, !want, want)
+		}
+	}
+	// The last record that lists a file takes it along.
+	if res := e.clearAll(t, "other"); res.Files != 1 || there(at("Shared")) {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// A share that is not mounted has no files, which does not mean that they are
+// gone.
+func TestClearWithoutStagingFolder(t *testing.T) {
+	e, _ := twoFilms(t)
+	e.failed(t, "a", film("Wrong Movie", 2000, 1), timedOut, "A/a.mkv", 1000)
+	away := e.out + "-away"
+	if err := os.Rename(e.out, away); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(e.out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.m.StagedFiles([]string{"a"}); err != errNoStaging {
+		t.Fatal(err)
+	}
+	if _, err := e.m.ClearRecords(context.Background(), []string{"a"}, nil); err != errNoStaging {
+		t.Fatal(err)
+	}
+	if _, ok := e.m.Record("a"); !ok {
+		t.Fatal("cleared")
+	}
 }
