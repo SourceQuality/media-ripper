@@ -72,7 +72,8 @@ export const jobURL = (id, rest = '') => `/api/jobs/${encodeURIComponent(id)}${r
 // morph changes only what differs between the page and the new HTML, so
 // buttons keep their focus, half-typed text stays and nothing flickers.
 // Elements with data-key are matched by it; data-keep ones are left alone
-// once they are there; data-busy ones are waiting for an answer.
+// once they are there; data-busy ones are waiting for an answer. A list that
+// folds stays as it is: open says only how a new one starts.
 export const morph = (el, html) => {
   const t = document.createElement('template');
   t.innerHTML = html;
@@ -99,8 +100,8 @@ const sync = (a, b) => {
     if (cur.nodeType !== 1) { if (cur.nodeValue !== n.nodeValue) cur.nodeValue = n.nodeValue; return; }
     const picked = n.nodeName === 'SELECT' ? n.value : undefined;
     if (cur.hasAttribute('data-keep') || cur.hasAttribute('data-busy')) return;
-    for (const at of [...cur.attributes]) if (!n.hasAttribute(at.name) && !(at.name === 'open' && /^(DETAILS|DIALOG)$/.test(cur.nodeName))) cur.removeAttribute(at.name);
-    for (const at of n.attributes) if (cur.getAttribute(at.name) !== at.value) cur.setAttribute(at.name, at.value);
+    for (const at of [...cur.attributes]) if (!n.hasAttribute(at.name) && at.name !== 'open') cur.removeAttribute(at.name);
+    for (const at of n.attributes) if (cur.getAttribute(at.name) !== at.value && at.name !== 'open') cur.setAttribute(at.name, at.value);
     sync(cur, n);
     // The choice a person made in a list outlives the attribute; follow the server unless they are in it.
     if (cur.nodeName === 'SELECT' && cur !== document.activeElement && picked !== undefined) cur.value = picked;
