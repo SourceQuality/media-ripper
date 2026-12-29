@@ -136,6 +136,8 @@ type Job struct {
 	// Activities are the steps moving data right now. A rip and the
 	// delivery of an earlier title can run at the same time.
 	Activities []Activity `json:"activities,omitempty"`
+	// WaitingSpace: the next title does not fit in the workspace yet.
+	WaitingSpace bool `json:"waiting_space,omitempty"`
 	// PendingTitle is a person's correction waiting to be applied when the
 	// copying is done ("The Matrix (1999)").
 	PendingTitle string `json:"pending_title,omitempty"`
@@ -185,6 +187,24 @@ type Job struct {
 	ejectTries   int
 	// counted: countDisc has run, before the job went on without its drive.
 	counted bool
+	// ahead: its season counts it already, before its files are in the library
+	// (countAhead).
+	ahead bool
+	// record is its resume record.
+	record *resume
+	// held are the titles it has ripped into the workspace and not copied yet;
+	// reserved is what the title being ripped takes there (waitForSpace).
+	// rewriteWaits: post-processing waits for room there (waitToRewrite).
+	// copiesLast: no title is copied before all are ripped, which they are not
+	// yet (needsOCR).
+	held     map[int]rippedTitle
+	reserved int64
+	// queued: it is carried on once the jobs before it are copied
+	// (finishEjected).
+	rewriteWaits, copiesLast, queued bool
+	// retried: the library is back and the kept rips are copied one after the
+	// other, this one now (retryFailedDeliveries).
+	retried bool
 	// copyWaiting: a title is waiting for another job's copy to finish.
 	copyWaiting bool
 	// view is the title being ripped, for the live picture.
@@ -384,6 +404,7 @@ func (j *Job) Snapshot() Job {
 		Identity: j.Identity, Selection: j.Selection, Error: j.Error, Current: j.Current, Total: j.Total, Ejected: j.Ejected, Catalog: j.Catalog, CatalogDisc: j.CatalogDisc, Backup: j.Backup,
 		CatalogMatched: j.CatalogMatched, CatalogCompared: j.CatalogCompared, ContentHash: j.ContentHash, HashMatched: j.HashMatched,
 		PendingTitle: j.PendingTitle, Part: j.Part, titleChange: j.titleChange, cut: j.cut, again: j.again, restarting: j.restarting, readFailed: j.readFailed, moved: j.moved, removed: j.removed, cancelled: j.cancelled, Renumbered: j.Renumbered,
+		WaitingSpace: j.WaitingSpace, record: j.record, ahead: j.ahead,
 	}
 	c.Warnings = append([]string(nil), j.Warnings...)
 	c.Activities = append([]Activity(nil), j.Activities...)

@@ -25,6 +25,9 @@ func display(s Job) *panel.State {
 		p.Kind, p.Word, p.Tone = "label", "LABEL", "you"
 	case StageRipping:
 		p.Kind, p.Word, p.Percent, p.Left = "read", "READING", s.Overall, readLeft(s)
+		if s.WaitingSpace {
+			p.Kind, p.Word, p.Left = "queue", "QUEUED", 0
+		}
 	case StagePostProcess, StageDelivering, StageHandoff:
 		p.Percent = 100
 		switch {
@@ -32,6 +35,8 @@ func display(s Job) *panel.State {
 			p.Kind, p.Word = "find", "IMPORTING"
 		case joining:
 			p.Kind, p.Word = "join", "JOINING"
+		case s.WaitingSpace:
+			p.Kind, p.Word = "queue", "QUEUED"
 		case s.Stage == StagePostProcess:
 			p.Kind, p.Word = "copy", "PROCESSING"
 		case strings.Contains(s.Message, "waiting"):

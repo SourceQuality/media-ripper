@@ -189,12 +189,11 @@ func (m *Manager) waitImports() {
 	m.imports.Wait()
 }
 
-// importApart imports a job whose disc has left the drive on its own, so
-// that the drive takes the next disc meanwhile. It reports whether it does;
-// the job is then no longer the drive's.
+// importApart is copyApart for a job whose disc only left the drive once its
+// files were copied: the drive does not wait for the import.
 func (m *Manager) importApart(jobCtx context.Context, job *Job) bool {
 	s := job.Snapshot()
-	if len(s.Outputs) == 0 || job.rt.arrFor(s.Identity) == nil || !m.awaitEject(jobCtx, job) {
+	if len(s.Outputs) == 0 || job.rt.arrFor(s.Identity) == nil || !m.awaitEject(jobCtx, job, nil) {
 		return false
 	}
 	ctx, end, err := m.startImport()
@@ -206,33 +205,7 @@ func (m *Manager) importApart(jobCtx context.Context, job *Job) bool {
 	m.keepImport(job)
 	ctx, cancel := context.WithCancel(ctx)
 	job.set(func(j *Job) { j.cancel = cancel })
-	m.setFinishing(job, true)
-	r := m.runnerOf(job)
-	if r != nil {
-		r.release(job)
-	}
-	go func() {
-		defer end()
-		defer cancel()
-		defer m.setFinishing(job, false)
-		defer func() {
-			if r != nil {
-				r.keepLast(job)
-			}
-		}()
-		stop := make(chan struct{})
-		go m.liveProgress(ctx, job, stop)
-		defer func() {
-			if rec := recover(); rec != nil {
-				m.log.Error("job panicked", "job", job.ID, "panic", rec)
-				job.set(func(j *Job) { j.Error = fmt.Sprintf("internal error: %v", rec) })
-				job.setStage(StageFailed, "internal error")
-			}
-			close(stop)
-			m.finish(ctx, ejectedDrive{path: job.Drive}, job)
-		}()
-		m.settle(ctx, job)
-	}()
+	m.goApart(ctx, cancel, end, job, func() { m.settle(ctx, job) })
 	return true
 }
 

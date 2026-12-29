@@ -2,7 +2,9 @@ package web
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -46,16 +48,17 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 
 	snap := s.Manager.Snapshot()
 	gauge("media_ripper_drive_busy", "1 while a drive has a job running.", "gauge")
-	gauge("media_ripper_activity_bytes_per_second", "Current speed of each running rip, remux or copy.", "gauge")
 	for _, d := range snap.Drives {
 		busy := 0
 		if d.Job != nil && !d.Job.Stage.Terminal() {
 			busy = 1
-			for _, a := range d.Job.Activities {
-				fmt.Fprintf(&b, "media_ripper_activity_bytes_per_second{drive=\"%s\",kind=\"%s\"} %.0f\n", q(d.Path), q(a.Kind), a.Speed)
-			}
 		}
 		fmt.Fprintf(&b, "media_ripper_drive_busy{drive=\"%s\",model=\"%s\",status=\"%s\"} %d\n", q(d.Path), q(d.Model), q(d.Status), busy)
+	}
+	gauge("media_ripper_activity_bytes_per_second", "Current speed of the running rips, remuxes and copies, by the drive the disc was in.", "gauge")
+	speeds := activitySpeeds(snap)
+	for _, k := range slices.SortedFunc(maps.Keys(speeds), func(a, b activityKey) int { return strings.Compare(a.drive+a.kind, b.drive+b.kind) }) {
+		fmt.Fprintf(&b, "media_ripper_activity_bytes_per_second{drive=\"%s\",kind=\"%s\"} %.0f\n", q(k.drive), q(k.kind), speeds[k])
 	}
 	if st := snap.Storage; st != nil {
 		ok := 0
@@ -78,3 +81,23 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 }
 
 func stageOf(s string) pipeline.Stage { return pipeline.Stage(s) }
+
+type activityKey struct{ drive, kind string }
+
+// activitySpeeds sums the speeds up: a drive's earlier discs are processed and
+// copied while it reads the next one.
+func activitySpeeds(snap pipeline.Snapshot) map[activityKey]float64 {
+	jobs := slices.Clone(snap.Finishing)
+	for _, d := range snap.Drives {
+		if d.Job != nil && !d.Job.Stage.Terminal() && !slices.ContainsFunc(jobs, func(j pipeline.Job) bool { return j.ID == d.Job.ID }) {
+			jobs = append(jobs, *d.Job)
+		}
+	}
+	speeds := map[activityKey]float64{}
+	for _, j := range jobs {
+		for _, a := range j.Activities {
+			speeds[activityKey{j.Drive, a.Kind}] += a.Speed
+		}
+	}
+	return speeds
+}

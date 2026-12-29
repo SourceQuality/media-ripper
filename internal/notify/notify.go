@@ -43,6 +43,9 @@ type Event struct {
 	Summary string `json:"summary,omitempty"`
 	// Final marks the last progress update of a job: buttons go away.
 	Final bool `json:"final,omitempty"`
+	// NoneMissing marks a part of a film (type part) whose other discs are
+	// ripped or being ripped: none is to be put in next.
+	NoneMissing bool `json:"none_missing,omitempty"`
 	// ImportFailed marks a finished disc with files Radarr/Sonarr did not
 	// import: its message offers a retry.
 	ImportFailed bool `json:"import_failed,omitempty"`
@@ -227,6 +230,9 @@ func ntfyTitle(ev Event) string {
 	case "review":
 		return "Review needed: " + name
 	case "part":
+		if ev.NoneMissing {
+			return "Disc ripped: " + name
+		}
 		return "Next disc needed: " + name
 	case "label":
 		return "Labels needed: " + name

@@ -111,7 +111,7 @@ type FilmDone struct {
 // Media Ripper, also one whose set was removed. With the film in Radarr the
 // records read as if it had been joined here. No ripped disc is deleted.
 func (m *Manager) MarkFilmDone(ctx context.Context, id string) (FilmDone, error) {
-	set, known, discs, err := m.filmDiscs(id)
+	set, known, discs, err := m.waitingDiscs(id)
 	if err != nil {
 		return FilmDone{}, err
 	}
@@ -132,7 +132,10 @@ func (m *Manager) MarkFilmDone(ctx context.Context, id string) (FilmDone, error)
 		return FilmDone{}, errors.New("discs are being joined")
 	}
 	defer m.releaseJoin(id)
-	if _, _, discs, err = m.filmDiscs(id); err != nil { // Radarr took a while to answer
+	if _, coming, _ := m.filmDiscs(id, ""); len(coming) > 0 { // it would open the film again
+		return FilmDone{}, errors.New("a disc of this movie is still being ripped or copied")
+	}
+	if _, _, discs, err = m.waitingDiscs(id); err != nil { // Radarr took a while to answer
 		return FilmDone{}, err
 	}
 	for _, s := range discs {
@@ -175,9 +178,9 @@ func (m *Manager) MarkFilmDone(ctx context.Context, id string) (FilmDone, error)
 	return done, nil
 }
 
-// filmDiscs returns a film's set, if there still is one, and the records of
+// waitingDiscs returns a film's set, if there still is one, and the records of
 // the discs that wait for it, the last one first.
-func (m *Manager) filmDiscs(id string) (set store.FilmSet, known bool, discs []Job, err error) {
+func (m *Manager) waitingDiscs(id string) (set store.FilmSet, known bool, discs []Job, err error) {
 	set, known = m.deps.Store.FilmSet(id)
 	recs, err := m.records()
 	if err != nil {

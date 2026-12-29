@@ -188,9 +188,7 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 				next = p.Episode + 1
 			}
 		}
-		if next > m.deps.Store.NextEpisode(seriesKey(s.Identity), s.Identity.Season) {
-			_ = m.deps.Store.SetNextEpisode(seriesKey(s.Identity), s.Identity.Season, next, s.Identity.Disc)
-		}
+		_ = m.deps.Store.Advance(seriesKey(s.Identity), s.Identity.Season, next, s.Identity.Disc)
 	}
 	unlock()
 	planned()
@@ -310,6 +308,8 @@ func episodeName(id *metadata.Identity, ep int) string {
 // job's warnings; otherwise they go, as for a new import.
 func (m *Manager) restage(job *Job, keepWarnings bool) (err error) {
 	defer m.holdFiles(job.ID)()
+	namesMu.Lock()
+	defer namesMu.Unlock()
 	var undo [][2]string
 	var emptied []string
 	defer func() {

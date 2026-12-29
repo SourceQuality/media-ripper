@@ -58,7 +58,7 @@ func TestCheckSpace(t *testing.T) {
 				_ = rs.markDelivered(p.Title.ID, Output{Path: f, Size: 1})
 			}
 		}
-		warn, err := checkSpace(dir, "/lib", sel, rs, 0, space)
+		warn, err := checkSpace(dir, "/lib", sel, rs, 0, usage{}, false, space)
 		switch {
 		case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)):
 			t.Errorf("%s: err = %v, want %q", c.name, err, c.wantErr)
@@ -142,10 +142,10 @@ func TestCheckSpaceCountsTheBackup(t *testing.T) {
 	}
 	sel := &selector.Selection{Picks: []selector.Pick{{Title: &makemkv.Title{ID: 1, SizeBytes: 5e9}}}}
 	rs := openResume(t.TempDir(), &Job{Fingerprint: "fp"}, true)
-	if _, err := checkSpace(t.TempDir(), "/lib", sel, rs, 0, space); err != nil {
+	if _, err := checkSpace(t.TempDir(), "/lib", sel, rs, 0, usage{}, false, space); err != nil {
 		t.Fatalf("titles alone fit: %v", err)
 	}
-	if _, err := checkSpace(t.TempDir(), "/lib", sel, rs, 45e9, space); err == nil || !strings.Contains(err.Error(), "library") {
+	if _, err := checkSpace(t.TempDir(), "/lib", sel, rs, 45e9, usage{}, false, space); err == nil || !strings.Contains(err.Error(), "library") {
 		t.Fatalf("a 45 GB backup does not fit in 40 GB: %v", err)
 	}
 }

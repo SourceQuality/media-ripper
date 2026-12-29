@@ -143,7 +143,7 @@ func (m *Manager) detectPart(job *Job, id *metadata.Identity, sel *selector.Sele
 	if number == 0 && s.CatalogDisc != nil {
 		number = s.CatalogDisc.Index
 	}
-	if total := m.awaitedPart(id, number); total > 0 {
+	if total := m.awaitedPart(id, number, s.Fingerprint); total > 0 {
 		return &DiscPart{Number: number, Total: total, Auto: true}
 	}
 	if share < 0.25 || share > 0.8 || absDur(length-id.Runtime) <= job.rt.cfg.Selection.MovieRuntimeTolerance.D() {
@@ -158,11 +158,8 @@ func (m *Manager) detectPart(job *Job, id *metadata.Identity, sel *selector.Sele
 // awaitedPart returns how many discs a film has when it waits for this disc
 // number and the listed length says nothing: a person has put a disc as long
 // as the whole listed film down as one part, so the listing is a shorter cut.
-func (m *Manager) awaitedPart(id *metadata.Identity, number int) int {
-	set, ok := m.deps.Store.FilmSet(filmSetID(id))
-	if !ok {
-		return 0
-	}
+func (m *Manager) awaitedPart(id *metadata.Identity, number int, fp string) int {
+	set, _, _ := m.filmDiscs(filmSetID(id), fp)
 	awaited, longCut := false, false
 	for _, n := range set.Missing() {
 		awaited = awaited || n == number
@@ -206,19 +203,23 @@ func maybeHalf(s Job, cfg *config.Config) bool {
 }
 
 // hasWholeFilm reports whether another disc already gave the whole film. It
-// may still be on its way into Radarr.
+// may still be on its way into the library.
 func (m *Manager) hasWholeFilm(id *metadata.Identity) bool {
+	long := func(d time.Duration) bool { return float64(d) > 0.8*float64(id.Runtime) }
+	same := func(j Job) bool {
+		return j.Part == nil && j.Identity != nil && j.Identity.Kind == metadata.KindMovie && filmSetID(j.Identity) == filmSetID(id)
+	}
 	whole := func(j Job) bool {
-		if j.Part != nil || j.Identity == nil || j.Identity.Kind != metadata.KindMovie || filmSetID(j.Identity) != filmSetID(id) {
-			return false
-		}
-		return slices.ContainsFunc(mainOutputs(j.Outputs), func(o Output) bool { return float64(o.Duration) > 0.8*float64(id.Runtime) })
+		return same(j) && slices.ContainsFunc(mainOutputs(j.Outputs), func(o Output) bool { return long(o.Duration) })
 	}
 	m.mu.Lock()
 	working := slices.Clone(m.finishing)
 	m.mu.Unlock()
-	if slices.ContainsFunc(working, func(j *Job) bool { return whole(j.Snapshot()) }) {
-		return true
+	for _, job := range working {
+		j := m.asCorrected(job.Snapshot())
+		if whole(j) || same(j) && !j.Stage.Terminal() && !maybeHalf(j, job.rt.cfg) && slices.ContainsFunc(mainPicks(j.Selection), func(p selector.Pick) bool { return long(p.Title.Duration) }) {
+			return true
+		}
 	}
 	hist, err := m.deps.Store.History(0)
 	if err != nil {
@@ -496,16 +497,13 @@ func (m *Manager) joinFilm(ctx context.Context, job *Job, set store.FilmSet) err
 	if asParts {
 		outs, err = m.placeParts(ctx, job, set, dest)
 	} else {
-		if !cfg.Output.Overwrite {
-			dest = uniquePath(dest)
-		}
 		src := inputs[0]
 		if len(inputs) > 1 {
 			if src, err = m.joinFiles(ctx, job, set, inputs, size); err != nil {
 				return err
 			}
 		}
-		if size, err = moveFile(ctx, src, dest, os.FileMode(cfg.Output.FileMode), nil); err == nil {
+		if dest, size, err = moveFree(ctx, src, dest, os.FileMode(cfg.Output.FileMode), cfg.Output.Overwrite); err == nil {
 			outs = []Output{{Path: dest, Size: size, TitleID: main[0].Title.ID, Duration: length}}
 		}
 	}
@@ -629,8 +627,10 @@ type FilmSetView struct {
 	store.FilmSet
 	Discs   []FilmDisc `json:"discs"`
 	Missing []int      `json:"missing"`
-	Joining bool       `json:"joining,omitempty"`
-	Folder  string     `json:"folder"`
+	// Coming are the missing discs that are being ripped or copied.
+	Coming  []int  `json:"coming,omitempty"`
+	Joining bool   `json:"joining,omitempty"`
+	Folder  string `json:"folder"`
 	// InRadarr is Radarr's file of a film that could not be joined here.
 	InRadarr *AppFile `json:"in_radarr,omitempty"`
 }
@@ -649,6 +649,7 @@ func (m *Manager) FilmSets() []FilmSetView {
 		if v.Missing == nil {
 			v.Missing = []int{}
 		}
+		_, v.Coming, _ = m.filmDiscs(f.ID, "")
 		m.mu.Lock()
 		v.Joining = m.joining[f.ID]
 		if file, ok := m.filmFiles[f.ID]; ok && f.Error != "" {
@@ -806,25 +807,28 @@ func (m *Manager) doneEvent(job *Job) notify.Event {
 		ev.Outputs = append(ev.Outputs, o.Path)
 	}
 	if typ == "part" {
-		ev.Summary = m.partLine(s)
+		var missing bool
+		ev.Summary, missing = m.partLine(s)
+		ev.NoneMissing = !missing
 	}
 	return ev
 }
 
-// partLine tells people what a film's disc is and which to put in next.
-func (m *Manager) partLine(s Job) string {
+// partLine tells people what a film's disc is and which to put in next, if
+// any is missing.
+func (m *Manager) partLine(s Job) (line string, missing bool) {
 	if !s.Part.open() || s.Identity == nil {
-		return ""
+		return "", false
 	}
-	set, _ := m.deps.Store.FilmSet(filmSetID(s.Identity))
+	set, _, reading := m.filmDiscs(filmSetID(s.Identity), s.Fingerprint)
 	set.Total = max(set.Total, s.Part.Total)
-	if set.Parts == nil {
-		set.Parts = map[int]store.FilmPart{}
-	}
 	set.Parts[s.Part.Number] = store.FilmPart{JobID: s.ID}
-	line := fmt.Sprintf("Disc %d of %d.", s.Part.Number, set.Total)
-	if missing := set.Missing(); len(missing) > 0 {
-		return line + fmt.Sprintf(" Insert %s next.", discList(missing))
+	line = fmt.Sprintf("Disc %d of %d.", s.Part.Number, set.Total)
+	if next := set.Missing(); len(next) > 0 {
+		return line + fmt.Sprintf(" Insert %s next.", discList(next)), true
 	}
-	return line + " All discs ripped."
+	if len(reading) > 0 {
+		return line + fmt.Sprintf(" Ripping %s.", discList(reading)), false
+	}
+	return line + " All discs ripped.", false
 }

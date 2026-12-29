@@ -99,6 +99,7 @@ func TestImportEndpoints(t *testing.T) {
 			t.Fatalf("a slow check: %d %s", code, body)
 		}
 	}
+	answerWait = was // from here on the answers count, however slow the disk is
 	close(done)
 	if code, body := do("GET", "/api/imports/check", ""); code != 200 || !strings.Contains(body, `"imported": 1`) || !strings.Contains(body, `"missing": 0`) {
 		t.Fatalf("check: %d %s", code, body)

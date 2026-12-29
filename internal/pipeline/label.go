@@ -145,7 +145,7 @@ func (m *Manager) longestAsMovie(job *Job, disc *makemkv.Disc, sel *selector.Sel
 	if sel != nil && len(sel.Picks) > 0 {
 		return selector.Pick{}, false
 	}
-	movie, err := selector.Select(disc, &id, m.selectOptions(job.rt.cfg, &id))
+	movie, err := selector.Select(disc, &id, m.selectOptions(job.rt.cfg, job.Fingerprint, &id))
 	if err != nil {
 		return selector.Pick{}, false
 	}
