@@ -506,7 +506,7 @@ func TestLongestTitleOfferedAsMovie(t *testing.T) {
 	guess := func(id metadata.Identity, change func(*selector.Selection)) []TitleLabel {
 		job := newJob("/dev/fake0", e.m.rt.Load())
 		job.Identity = &id
-		sel, err := selector.Select(disc, &id, e.m.selectOptions(e.cfg, &id))
+		sel, err := selector.Select(disc, &id, e.m.selectOptions(e.cfg, "", &id))
 		if change != nil {
 			change(sel)
 		} else if err == nil {

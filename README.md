@@ -91,8 +91,9 @@ For each drive, in a loop:
 5. **Rip** with MakeMKV. No re-encode. All audio and subtitle tracks are kept
    unless you restrict languages.
 6. **Eject** as soon as the last title is ripped and record the disc, so
-   reinserting it does not rip it twice. The rest happens with the drive
-   free.
+   reinserting it does not rip it twice. The drive takes the next disc while
+   the rest is done. Copies to the library run one at a time. If the working
+   folder has no room for the next disc yet, that disc waits for the copies.
 7. **Remux** (optional, stream copy only) to set the file title and apply the
    language filter, with mkvmerge or ffmpeg. A custom command slot is there
    if you ever want to transcode.
@@ -164,7 +165,7 @@ Radarr and Sonarr copy a large film for as long as the disks take, one
 import at a time. media-ripper waits while the app says that it is at work
 or that the import is queued: `arr.import_timeout` (default 10m) plus the
 time the files take at 5 MB/s, about 4 hours for 80 GB. Time in the queue
-does not count, up to 24 hours. The drive takes the next disc meanwhile. If
+does not count, up to 24 hours. If
 the time does run out, or an import failed for another reason and the app finished it anyway,
 the disc is marked imported once the app has the file, compared by size and
 looked up on its disk. That is checked a minute after the start, every 15

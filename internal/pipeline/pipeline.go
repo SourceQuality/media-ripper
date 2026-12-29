@@ -120,6 +120,10 @@ type Manager struct {
 	// deliverSlot lets one copy run at a time: copies share the link to
 	// the library, and two take longer than one after the other.
 	deliverSlot chan struct{}
+	// spaceMu lets one job at a time set room in the workspace aside
+	// (reserve); space looks at a disk.
+	spaceMu sync.Mutex
+	space   spaceFunc
 	// driveRetries holds, per drive (runner.key), the disc that failed with
 	// the drive disconnecting.
 	driveRetries map[string]*driveRetry
@@ -180,7 +184,7 @@ func New(deps Deps) *Manager {
 	if deps.Port == nil {
 		deps.Port = drive.Port
 	}
-	m := &Manager{deps: deps, log: deps.Logger, started: time.Now(), deliverSlot: make(chan struct{}, 1),
+	m := &Manager{deps: deps, log: deps.Logger, started: time.Now(), deliverSlot: make(chan struct{}, 1), space: diskSpace,
 		fileReads: map[string]*fileReads{}, stillSlot: make(chan struct{}, 1), playSlots: make(chan struct{}, maxPlaying), liveMaking: make(chan struct{}, 1)}
 	m.beta.wake = make(chan struct{}, 1)
 	m.live = &notify.LiveMessages{File: filepath.Join(deps.Config.StateDir(), "discord-messages.json")}
@@ -317,6 +321,7 @@ func (m *Manager) Run(ctx context.Context) error {
 
 	var wg sync.WaitGroup
 	m.resumeFilmSets()
+	paused := m.pausedRips() // before a drive takes the next disc
 	wg.Add(10)
 	go func() {
 		defer wg.Done()
@@ -337,7 +342,7 @@ func (m *Manager) Run(ctx context.Context) error {
 	}()
 	go func() {
 		defer wg.Done()
-		m.finishEjected(ctx)
+		m.finishEjected(ctx, paused)
 	}()
 	go func() {
 		defer wg.Done()
@@ -457,6 +462,9 @@ type DriveStatus struct {
 	Job       *Job   `json:"job,omitempty"`
 	LastError string `json:"last_error,omitempty"`
 	Ignored   bool   `json:"ignored,omitempty"` // disc present but already handled
+	// Finishing is the job, going on without a drive, that the disc in this
+	// one belongs to.
+	Finishing string `json:"finishing,omitempty"`
 	// NextDisc is how the next disc is handled instead of the configured
 	// mode: "contribute" (TheDiscDB only) or "label".
 	NextDisc string `json:"next_disc,omitempty"`
@@ -551,6 +559,12 @@ func (m *Manager) Rescan(path string) error {
 	if j := r.current(); j != nil && !j.Snapshot().Stage.Terminal() {
 		return errors.New("drive is busy")
 	}
+	r.mu.Lock()
+	again := r.again
+	r.mu.Unlock()
+	if again != "" {
+		return errors.New("disc is still being copied")
+	}
 	r.force()
 	return nil
 }
@@ -578,6 +592,7 @@ func (m *Manager) Cancel(jobID string) error {
 			j.mu.Unlock()
 			if c != nil {
 				c()
+				m.dropCopy(j)
 				return nil
 			}
 		}
@@ -607,7 +622,9 @@ type runner struct {
 	lastErr   string
 	lastState drive.Status
 	lastLabel string
-	ignored   bool
+	// again is the unfinished job (Finishing) of the disc in the drive.
+	again   string
+	ignored bool
 	// next is how the next disc is handled instead of the configured mode:
 	// "contribute" (TheDiscDB only: scanned and kept, not ripped) or
 	// "label" (held for a person to label its titles first). It was chosen at
@@ -656,7 +673,7 @@ func (r *runner) force() {
 
 func (r *runner) status() DriveStatus {
 	r.mu.Lock()
-	s := DriveStatus{Path: r.path, Model: r.model, LastError: r.lastErr, Label: r.lastLabel, Ignored: r.ignored, NextDisc: r.next}
+	s := DriveStatus{Path: r.path, Model: r.model, LastError: r.lastErr, Label: r.lastLabel, Ignored: r.ignored, Finishing: r.again, NextDisc: r.next}
 	// The job first, then the tray: a job marks itself ejected only after
 	// the eject, so the two never disagree.
 	if r.job != nil {
@@ -774,7 +791,7 @@ func (r *runner) loop(ctx context.Context) {
 		r.lastErr = ""
 		if st != drive.DiscOK {
 			r.handled = ""
-			r.lastLabel = ""
+			r.lastLabel, r.again = "", ""
 			r.ignored = false
 			r.mu.Unlock()
 			if (st == drive.TrayOpen || st == drive.NoDisc) && r.settled() {
@@ -791,8 +808,10 @@ func (r *runner) loop(ctx context.Context) {
 			// Drive is still spinning up; try again next tick.
 			continue
 		}
+		again := r.m.finishingID(fp)
+		finishing := again != ""
 		r.mu.Lock()
-		r.lastLabel = label
+		r.lastLabel, r.again = label, again
 		r.mu.Unlock()
 		if id, ok := r.m.takeFolderRequest(fp); ok {
 			// Put back in to read its folder for TheDiscDB, not to rip.
@@ -807,7 +826,6 @@ func (r *runner) loop(ctx context.Context) {
 		}
 		rec, known := r.m.deps.Store.Disc(fp)
 		ripped := known && !forced && !contribute && !cfg.Eject.ReripSameDisc && !r.m.reripWanted(fp)
-		finishing := r.m.finishingDisc(fp)
 		if finishing && !ripped {
 			continue // its paused job is still being finished
 		}
@@ -910,12 +928,20 @@ func (m *Manager) ScanOnly(ctx context.Context, path string) (*Job, error) {
 // was ejected afterwards.
 func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected bool) {
 	cfg := job.rt.cfg
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	apart := false // goes on without the drive (goApart)
+	// The drive's context ends the job's until then.
+	drv := ctx
+	ctx, cancel := context.WithCancel(context.WithoutCancel(drv))
+	detach := context.AfterFunc(drv, cancel)
+	defer func() {
+		if !apart {
+			detach()
+			cancel()
+		}
+	}()
 	job.set(func(j *Job) { j.cancel = cancel })
 	log := m.log.With("drive", job.Drive, "job", job.ID)
 
-	apart := false // handed over to importApart
 	defer func() {
 		if apart {
 			ejected = true
@@ -1024,7 +1050,7 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 	if err := rs.begin(job.ID, job.StartedAt); err != nil {
 		log.Warn("resume state", "err", err)
 	}
-	job.set(func(j *Job) { j.cut, j.carriedOn = nil, j.cut != nil }) // taken over
+	job.set(func(j *Job) { j.cut, j.carriedOn, j.record = nil, j.cut != nil, rs }) // taken over
 	backupOnly := cfg.Output.Backup == "only"
 	var backupBytes int64
 	if cfg.Output.Backup != "off" {
@@ -1038,7 +1064,13 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 	if backupOnly {
 		spaceSel = &selector.Selection{}
 	}
-	if warning, err := checkSpace(workDir, cfg.Output.Path, spaceSel, rs, backupBytes, diskSpace); err != nil {
+	others := m.usage(job)
+	if m.keptForLater() {
+		others.gives += m.keptBytes(job)
+	}
+	// Nothing is copied before all titles are ripped.
+	copiesLast := needsOCR(job.rt, job.Snapshot())
+	if warning, err := checkSpace(workDir, cfg.Output.Path, spaceSel, rs, backupBytes, others, copiesLast, m.spaceOf(cfg)); err != nil {
 		m.fail(job, fmt.Errorf("not enough space: %w", err))
 		return
 	} else if warning != "" {
@@ -1060,53 +1092,45 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 	// done marks picks an earlier attempt already delivered.
 	done := make([]bool, len(sel.Picks))
 	finishPick := func(i int) error {
-		file, err := m.postProcess(ctx, job, sel.Picks[i], files[i])
-		if err != nil {
-			return err
+		err := m.copyTitle(ctx, job, rs, disc, sel.Picks[i], files[i])
+		if err == nil {
+			job.letGo(sel.Picks[i].Title.ID)
 		}
-		out, err := m.deliver(ctx, job, disc, sel.Picks[i], file)
-		if err != nil {
-			return err
-		}
-		out.RippedAs = filepath.Base(files[i])
-		job.set(func(j *Job) {
-			for k := range j.Outputs {
-				if j.Outputs[k].Path == out.Path {
-					j.Outputs[k].RippedAs = out.RippedAs
-				}
-			}
-		})
-		if err := rs.markDelivered(sel.Picks[i].Title.ID, out); err != nil {
-			log.Warn("resume state", "err", err)
-		}
-		return nil
+		return err
 	}
 
 	var (
-		work  chan int
-		wg    sync.WaitGroup
-		bgMu  sync.Mutex
-		bgErr error
+		work     chan int      // nil: nothing in the background
+		finished chan struct{} // closed when the background is done
+		bgMu     sync.Mutex
+		bgErr    error
 	)
 	bgFailed := func() error {
 		bgMu.Lock()
 		defer bgMu.Unlock()
 		return bgErr
 	}
-	stopWorker := func() {
+	allRipped := sync.OnceFunc(func() {
 		if work != nil {
 			close(work)
-			wg.Wait()
-			work = nil
+		}
+	})
+	stopWorker := func() {
+		allRipped()
+		if work != nil {
+			<-finished
 		}
 	}
 	// Runs before the deferred finish, which removes the workspace.
-	defer stopWorker()
-	if !needsOCR(job.rt, job.Snapshot()) {
-		work = make(chan int, len(sel.Picks))
-		wg.Add(1)
+	defer func() {
+		if !apart {
+			stopWorker()
+		}
+	}()
+	if !copiesLast {
+		work, finished = make(chan int, len(sel.Picks)), make(chan struct{})
 		go func() {
-			defer wg.Done()
+			defer close(finished)
 			for i := range work {
 				if ctx.Err() != nil || bgFailed() != nil {
 					continue
@@ -1120,7 +1144,7 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 		}()
 	}
 
-	job.set(func(j *Job) { j.ripping = true })
+	job.set(func(j *Job) { j.ripping, j.copiesLast = true, copiesLast })
 	for i, pick := range sel.Picks {
 		if backupOnly {
 			break
@@ -1142,12 +1166,25 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 		if file, ok := rs.ripped(pick.Title.ID); ok {
 			job.logf("%s already ripped; reusing %s", pickName(pick), filepath.Base(file))
 			files[i] = file
+			job.hold(pick.Title, rs.processed(pick.Title.ID))
 		} else {
+			waited, err := m.waitForSpace(ctx, job, pick.Title, workDir, bgFailed)
+			if errors.Is(err, errCopyFailed) {
+				break
+			}
+			if err == nil && waited {
+				err = stillIn(d, job)
+			}
+			if err != nil {
+				m.fail(job, err)
+				return
+			}
 			file, err := m.ripPick(ctx, job, disc, pick, workDir, i, len(sel.Picks))
 			if err != nil {
 				m.fail(job, err)
 				return
 			}
+			job.hold(pick.Title, false)
 			files[i] = file
 			if err := rs.markRipped(pick.Title.ID, file); err != nil {
 				log.Warn("resume state", "err", err)
@@ -1167,7 +1204,7 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 			job.logf("full-disc backup failed: %v", err)
 		}
 	}
-	job.set(func(j *Job) { j.ripping = false })
+	job.set(func(j *Job) { j.ripping, j.copiesLast = false, false })
 	if bgFailed() == nil && ctx.Err() == nil {
 		// While the disc is still in: for contributing it to TheDiscDB.
 		m.keepFolder(ctx, job, d.Path())
@@ -1187,7 +1224,7 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 			job.logf("ejected")
 			log.Info("ejected", "stage", "ripped")
 			ev := m.event(job, "ready")
-			if line := m.partLine(job.Snapshot()); line != "" {
+			if line, _ := m.partLine(job.Snapshot()); line != "" {
 				ev.Summary = fmt.Sprintf("**%s** ripped. %s", ev.Title, line)
 			}
 			job.rt.notifier.Send(ctx, ev)
@@ -1199,36 +1236,58 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 		job.setStage(StageDone, "done")
 		return false
 	}
-	if work != nil {
+	allRipped()
+	if work == nil {
+		m.ocrIdentify(ctx, job, disc, sel, files)
+		if ctx.Err() == nil {
+			if err := rs.markTitleCard(); err != nil {
+				log.Warn("resume state", "err", err)
+			}
+		}
+	}
+	// copied has every title in the library, under the right name, and reports
+	// whether the job goes on from there.
+	copied := func() bool {
 		stopWorker()
 		if err := bgFailed(); err != nil {
 			m.fail(job, err)
-			return
+			return false
 		}
-		if ctx.Err() != nil {
-			job.setStage(StageCancelled, "cancelled")
-			return
-		}
-	} else {
-		m.ocrIdentify(ctx, job, disc, sel, files)
 		for i := range sel.Picks {
 			if ctx.Err() != nil {
 				job.setStage(StageCancelled, "cancelled")
-				return
+				return false
 			}
-			if done[i] {
+			if work != nil || done[i] {
 				continue
 			}
 			job.set(func(j *Job) { j.Current = i + 1 })
 			if err := finishPick(i); err != nil {
 				m.fail(job, err)
-				return
+				return false
 			}
 		}
+		if !m.applyTitleChange(job) {
+			job.setStage(StageDone, "done")
+			return false
+		}
+		return true
 	}
-	if !m.applyTitleChange(job) {
-		job.setStage(StageDone, "done")
-		return false
+	if apart = m.copyApart(ctx, cancel, detach, job, finished, func() {
+		defer stopWorker() // also when it is cut short
+		if !copied() {
+			return
+		}
+		if s := job.Snapshot(); len(s.Outputs) > 0 && job.rt.arrFor(s.Identity) != nil {
+			m.countDisc(job)
+			m.keepImport(job)
+		}
+		m.settle(ctx, job)
+	}); apart {
+		return true
+	}
+	if !copied() {
+		return
 	}
 	if apart = m.importApart(ctx, job); apart {
 		return true
@@ -1257,6 +1316,7 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 	workDir := workDir(cfg, job)
 
 	m.forgetStills(job.ID)
+	job.set(func(j *Job) { j.held, j.reserved = nil, 0 })
 	if m.pausedByShutdown(snap) {
 		m.pauseForRestart(ctx, d, job)
 		return snap.Ejected
@@ -1307,6 +1367,11 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		}
 		job.rt.notifier.Send(context.WithoutCancel(ctx), ev)
 	case snap.Stage == StageFailed || snap.Stage == StageCancelled:
+		if snap.Stage == StageCancelled {
+			if err := m.deps.Store.UncountLast(snap.Fingerprint); err != nil {
+				log.Warn("record series progress", "err", err)
+			}
+		}
 		if !cfg.Output.KeepWorkspaceOnError && !cfg.Output.Resume {
 			_ = os.RemoveAll(workDir)
 		}
@@ -1385,8 +1450,10 @@ func dropWork(dir string, s Job) {
 
 // countDisc remembers a disc as ripped, and where its season goes on, once.
 func (m *Manager) countDisc(job *Job) {
-	var counted, carriedOn bool
-	job.set(func(j *Job) { counted, j.counted, carriedOn = j.counted, true, j.carriedOn })
+	var counted, carriedOn, ahead, left bool
+	job.set(func(j *Job) {
+		counted, j.counted, carriedOn, ahead, left = j.counted, true, j.carriedOn, j.ahead, j.reripLeft
+	})
 	if counted {
 		return
 	}
@@ -1397,6 +1464,15 @@ func (m *Manager) countDisc(job *Job) {
 	}
 	if err := m.deps.Store.MarkDisc(store.DiscRecord{Fingerprint: s.Fingerprint, Label: s.Label, Title: displayTitleSnap(s), Outputs: outs}); err != nil {
 		m.log.Warn("record disc", "job", s.ID, "err", err)
+	}
+	if ahead && left {
+		return // it keeps its episodes until it is ripped again
+	}
+	if ahead { // unless a person has set the season to another episode since
+		if _, err := m.deps.Store.SettleAhead(s.Fingerprint); err != nil {
+			m.log.Warn("record series progress", "job", s.ID, "err", err)
+		}
+		return
 	}
 	// Without its drive or carried on, later discs of the season may be done
 	// already.
@@ -1409,11 +1485,11 @@ func (m *Manager) countEpisodes(s Job, onlyLater bool) {
 	if s.Selection == nil || s.Selection.Kind != metadata.KindTV || s.Selection.NextEpisode <= 0 || s.Identity == nil {
 		return
 	}
-	series, season, next := seriesKey(s.Identity), s.Identity.Season, s.Selection.NextEpisode
-	if onlyLater && next <= m.deps.Store.NextEpisode(series, season) {
-		return
+	count := m.deps.Store.SetNextEpisode
+	if onlyLater {
+		count = m.deps.Store.Advance
 	}
-	if err := m.deps.Store.SetNextEpisode(series, season, next, s.Identity.Disc); err != nil {
+	if err := count(seriesKey(s.Identity), s.Identity.Season, s.Selection.NextEpisode, s.Identity.Disc); err != nil {
 		m.log.Warn("record series progress", "job", s.ID, "err", err)
 	}
 }
@@ -1592,7 +1668,7 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 
 	// 3. Select.
 	job.setStage(StageSelecting, "selecting titles")
-	opts := m.selectOptions(cfg, id)
+	opts := m.selectOptions(cfg, job.Fingerprint, id)
 	var sel *selector.Selection
 	if labels := labelsOf(confirmed); isConfirmed && confirmed.Rerip && len(labels) > 0 {
 		// Every title as it was labeled in the review, extras included.
@@ -1802,27 +1878,58 @@ func extraLabel(p selector.Pick) string {
 	return strings.TrimSuffix(p.Extra, "s") + ": " + name
 }
 
-func (m *Manager) postProcess(ctx context.Context, job *Job, pick selector.Pick, file string) (string, error) {
+// copyTitle post-processes a ripped title, copies it to the library and
+// records that. A title an earlier attempt has processed is only copied.
+func (m *Manager) copyTitle(ctx context.Context, job *Job, rs *resume, disc *makemkv.Disc, pick selector.Pick, file string) error {
+	id := pick.Title.ID
+	rippedAs := rs.rippedAs(id, file)
+	if !rs.processed(id) {
+		var err error
+		if file, err = m.postProcess(ctx, job, rs, pick, file); err != nil {
+			return err
+		}
+	}
+	job.processed(id)
+	out, err := m.deliver(ctx, job, disc, pick, file)
+	if err != nil {
+		return err
+	}
+	out.RippedAs = rippedAs
+	job.set(func(j *Job) {
+		for k := range j.Outputs {
+			if j.Outputs[k].Path == out.Path {
+				j.Outputs[k].RippedAs = out.RippedAs
+			}
+		}
+	})
+	if err := rs.markDelivered(id, out); err != nil {
+		m.log.Warn("resume state", "job", job.ID, "err", err)
+	}
+	return nil
+}
+
+func (m *Manager) postProcess(ctx context.Context, job *Job, rs *resume, pick selector.Pick, file string) (string, error) {
 	cfg := job.rt.cfg
 	if cfg.PostProcess.Mode == "none" {
 		return file, nil
 	}
+	if err := m.waitToRewrite(ctx, job, pick, file); err != nil {
+		return "", err
+	}
 	job.stepStage(StagePostProcess, "remuxing "+pickName(pick))
 	var rate meter
 	defer job.untrack("remux")
-	res, err := postprocess.Run(ctx, file, mkvTitle(job, pick), postprocess.Options{
-		Progress: func(done, total int64) {
-			job.track(&rate, "remux", pickName(pick), done, total)
-		},
-		Mode:          cfg.PostProcess.Mode,
-		Tool:          cfg.PostProcess.Tool,
-		Languages:     cfg.Selection.Languages,
-		SetTitle:      cfg.PostProcess.SetTitle,
-		CustomCommand: cfg.PostProcess.CustomCommand,
-		CustomExt:     cfg.PostProcess.CustomExt,
-		Timeout:       cfg.PostProcess.Timeout.D(),
-		Logger:        m.log,
-	})
+	opts := postOptions(cfg)
+	opts.Logger = m.log
+	opts.Progress = func(done, total int64) {
+		job.track(&rate, "remux", pickName(pick), done, total)
+	}
+	opts.Written = func(output string) {
+		if err := rs.markProcessed(pick.Title.ID, output); err != nil {
+			m.log.Warn("resume state", "job", job.ID, "err", err)
+		}
+	}
+	res, err := postprocess.Run(ctx, file, mkvTitle(job, pick), opts)
 	if err != nil {
 		return "", fmt.Errorf("postprocess: %w", err)
 	}
@@ -1832,6 +1939,18 @@ func (m *Manager) postProcess(ctx context.Context, job *Job, pick selector.Pick,
 		job.logf("postprocess with %s", res.Tool)
 	}
 	return res.Output, nil
+}
+
+func postOptions(cfg *config.Config) postprocess.Options {
+	return postprocess.Options{
+		Mode:          cfg.PostProcess.Mode,
+		Tool:          cfg.PostProcess.Tool,
+		Languages:     cfg.Selection.Languages,
+		SetTitle:      cfg.PostProcess.SetTitle,
+		CustomCommand: cfg.PostProcess.CustomCommand,
+		CustomExt:     cfg.PostProcess.CustomExt,
+		Timeout:       cfg.PostProcess.Timeout.D(),
+	}
 }
 
 func mkvTitle(job *Job, pick selector.Pick) string {
@@ -1878,22 +1997,53 @@ func (m *Manager) deliver(ctx context.Context, job *Job, disc *makemkv.Disc, pic
 	if err != nil {
 		return Output{}, err
 	}
-	if !cfg.Output.Overwrite || m.beingImported(dest) {
-		dest = uniquePath(dest)
+	plain := dest
+	free := func() string {
+		if cfg.Output.Overwrite && !m.beingImported(plain) {
+			return plain
+		}
+		return uniquePath(plain)
 	}
-	if err := mkdirAll(filepath.Dir(dest), os.FileMode(cfg.Output.DirMode)); err != nil {
-		return Output{}, fmt.Errorf("create %s: %w", filepath.Dir(dest), err)
+	var record *resume
+	job.set(func(j *Job) { record = j.record })
+	if record != nil { // a copy that was cut off may have had another name
+		if was := record.cutOff(pick.Title.ID); was != "" {
+			_ = os.Remove(was + ".part")
+		}
 	}
+	out := Output{TitleID: pick.Title.ID, Duration: pick.Title.Duration, Extra: pick.Extra}
 	var rate meter
-	size, err := moveFile(ctx, file, dest, os.FileMode(cfg.Output.FileMode), func(done, total int64) {
-		job.track(&rate, "copy", pickName(pick), done, total)
-	})
+	place := func(from string, size int64) (string, error) {
+		namesMu.Lock()
+		defer namesMu.Unlock()
+		out.Path, out.Size = free(), size
+		if record != nil { // a crash from here on does not lose the file
+			if err := record.markPlaced(out.TitleID, out, from != file); err != nil {
+				m.log.Warn("resume state", "job", job.ID, "err", err)
+			}
+		}
+		return out.Path, os.Rename(from, out.Path)
+	}
+	var size int64
+	for try := 1; ; try++ {
+		dest = free()
+		if err := mkdirAll(filepath.Dir(dest), os.FileMode(cfg.Output.DirMode)); err != nil {
+			return Output{}, fmt.Errorf("create %s: %w", filepath.Dir(dest), err)
+		}
+		dest, size, err = moveFileAs(ctx, file, dest, os.FileMode(cfg.Output.FileMode), place, func(done, total int64) {
+			job.track(&rate, "copy", pickName(pick), done, total)
+		})
+		// The folder is gone again when the last file in it was moved away
+		// meanwhile, by a corrected title or an import.
+		if try == 3 || !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+	}
 	job.untrack("copy")
 	if err != nil {
 		return Output{}, fmt.Errorf("deliver %s: %w", dest, err)
 	}
 	job.logf("delivered %s (%.2f GB)", dest, float64(size)/1e9)
-	out := Output{Path: dest, Size: size, TitleID: pick.Title.ID, Duration: pick.Title.Duration, Extra: pick.Extra}
 	job.set(func(j *Job) { j.Outputs = append(j.Outputs, out) })
 	return out, nil
 }
@@ -1935,26 +2085,34 @@ func uniquePath(p string) string {
 // moveFile renames when possible, otherwise copies through a temp name,
 // verifies the size and removes the source. Returns the final size.
 func moveFile(ctx context.Context, src, dst string, mode os.FileMode, progress func(done, total int64)) (int64, error) {
+	_, size, err := moveFileAs(ctx, src, dst, mode, func(from string, _ int64) (string, error) { return dst, os.Rename(from, dst) }, progress)
+	return size, err
+}
+
+// moveFileAs is moveFile with place to give the finished file, from, its name,
+// which it returns also when that failed. dst is the name that is expected.
+func moveFileAs(ctx context.Context, src, dst string, mode os.FileMode, place func(from string, size int64) (string, error), progress func(done, total int64)) (string, int64, error) {
 	st, err := os.Stat(src)
 	if err != nil {
-		return 0, err
+		return dst, 0, err
 	}
 	// Rename when the workspace and library share a filesystem. Any failure,
 	// EXDEV or otherwise (network filesystems reject renames for odd reasons),
 	// falls back to a verified copy.
-	if err := os.Rename(src, dst); err == nil {
+	dst, err = place(src, st.Size())
+	if err == nil {
 		_ = os.Chmod(dst, mode)
-		return st.Size(), nil
+		return dst, st.Size(), nil
 	}
 	tmp := dst + ".part"
 	in, err := os.Open(src)
 	if err != nil {
-		return 0, err
+		return dst, 0, err
 	}
 	defer in.Close()
 	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
 	if err != nil {
-		return 0, err
+		return dst, 0, err
 	}
 	n, err := copyCtx(ctx, &syncingWriter{f: out}, in, func(done int64) {
 		if progress != nil {
@@ -1966,23 +2124,24 @@ func moveFile(ctx context.Context, src, dst string, mode os.FileMode, progress f
 	}
 	if err != nil {
 		abandon(out, tmp)
-		return 0, err
+		return dst, 0, err
 	}
 	if err := out.Close(); err != nil {
 		_ = os.Remove(tmp)
-		return 0, err
+		return dst, 0, err
 	}
 	if n != st.Size() {
 		_ = os.Remove(tmp)
-		return 0, fmt.Errorf("copied %d of %d bytes", n, st.Size())
+		return dst, 0, fmt.Errorf("copied %d of %d bytes", n, st.Size())
 	}
-	if err := os.Rename(tmp, dst); err != nil {
+	path, err := place(tmp, n)
+	if err != nil {
 		_ = os.Remove(tmp)
-		return 0, err
+		return dst, 0, err
 	}
-	_ = os.Chmod(dst, mode) // the umask applied when it was created
+	_ = os.Chmod(path, mode) // the umask applied when it was created
 	_ = os.Remove(src)
-	return n, nil
+	return path, n, nil
 }
 
 // copySyncEvery bounds what a copy leaves in the kernel's write cache. Left

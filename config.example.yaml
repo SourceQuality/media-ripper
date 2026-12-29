@@ -24,8 +24,9 @@ mode: auto
 poll_interval: 3s
 
 # Local scratch space for rips in progress and state. Needs room for one
-# full disc per drive (up to ~100 GB for UHD). Put it on local disk, not the
-# network share.
+# full disc per drive (up to ~100 GB for UHD), and for one more to rip a disc
+# while the last one is copied; without it the next disc waits. Put it on
+# local disk, not the network share.
 workspace: /var/lib/media-ripper
 
 output:
@@ -229,7 +230,7 @@ sheet:
 eject:
   on_success: true
   # Open the tray as soon as the last title is ripped, before remuxing,
-  # delivery and the Radarr/Sonarr import. The drive is free sooner.
+  # delivery and the Radarr/Sonarr import. The next disc is ripped meanwhile.
   after_rip: true
   # Open the tray when a rip fails. A cancel from the web UI leaves the disc
   # in so you can change settings and press Rescan.

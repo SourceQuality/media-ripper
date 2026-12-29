@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -267,5 +268,25 @@ func TestMetricsAndStats(t *testing.T) {
 	}
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain; version=0.0.4") {
 		t.Errorf("content type %q", ct)
+	}
+}
+
+// Discs that are copied without their drive count for it, together with the
+// one it reads: two samples with the same labels are not valid.
+func TestActivitySpeeds(t *testing.T) {
+	act := func(kind string, speed float64) []pipeline.Activity {
+		return []pipeline.Activity{{Kind: kind, Speed: speed}}
+	}
+	read := pipeline.Job{ID: "c", Drive: "/dev/sr0", Stage: pipeline.StageRipping, Activities: append(act("rip", 30), act("copy", 1)...)}
+	got := activitySpeeds(pipeline.Snapshot{
+		Drives: []pipeline.DriveStatus{{Path: "/dev/sr0", Job: &read}, {Path: "/dev/sr1"}},
+		Finishing: []pipeline.Job{
+			{ID: "a", Drive: "/dev/sr0", Stage: pipeline.StageDelivering, Activities: act("copy", 20)},
+			{ID: "b", Drive: "/dev/sr1", Stage: pipeline.StagePostProcess, Activities: act("remux", 200)},
+		},
+	})
+	want := map[activityKey]float64{{"/dev/sr0", "rip"}: 30, {"/dev/sr0", "copy"}: 21, {"/dev/sr1", "remux"}: 200}
+	if !maps.Equal(got, want) {
+		t.Fatalf("%v, want %v", got, want)
 	}
 }
