@@ -416,9 +416,10 @@ const finishingOf = s => [...s.status.drives.map(d => d.job).filter(j => j && !t
   .map(withoutDrive);
 
 const finishing = (j, s) => {
-  const v = jobView(j, null, s), tape = v.word === 'COPYING';
-  return `<li data-key="${esc(j.id)}"${tape ? ' class="tape"' : ''}>${tape ? cassette(v.pct, 'Working folder', 'Library') : ring(v.kind, v.pct ?? null)}<div><p class="state"><span class="sr">${esc(cap(v.word.toLowerCase()))}${tape && v.pct != null ? `, ${Math.floor(v.pct)}%` : ''}</span>${seg(v.word)}${tape && v.pct != null ? seg(Math.floor(v.pct) + '%') : ''}</p><a href="${link(j)}"><strong>${esc(v.title)}</strong></a><span class="dim">${esc(v.lines[0])}</span>${j.pending_title ? `<span class="dim">Will be imported as ${esc(j.pending_title)}</span>` : ''}
-    ${canRetitle(j) ? `<button class="plain" data-do="title" data-id="${esc(j.id)}">Change title</button>` : ''}</div>${tape && picksOf(j).length < 2 ? '' : titleLines(j)}</li>`;
+  // Radarr and Sonarr report no progress, so their reels are half full.
+  const v = jobView(j, null, s), copy = v.word === 'COPYING', tape = copy || v.word === 'IMPORTING';
+  return `<li data-key="${esc(j.id)}"${tape ? ' class="tape"' : ''}>${tape ? (copy ? cassette(v.pct, 'Working folder', 'Library') : cassette(50, 'Staging folder', isTV(j) ? 'Sonarr' : 'Radarr')) : ring(v.kind, v.pct ?? null)}<div><p class="state"><span class="sr">${esc(cap(v.word.toLowerCase()))}${tape && v.pct != null ? `, ${Math.floor(v.pct)}%` : ''}</span>${seg(v.word)}${tape && v.pct != null ? seg(Math.floor(v.pct) + '%') : ''}</p><a href="${link(j)}"><strong>${esc(v.title)}</strong></a><span class="dim">${esc(v.lines[0])}</span>${j.pending_title ? `<span class="dim">Will be imported as ${esc(j.pending_title)}</span>` : ''}
+    ${canRetitle(j) ? `<button class="plain" data-do="title" data-id="${esc(j.id)}">Change title</button>` : ''}</div>${copy && picksOf(j).length < 2 ? '' : titleLines(j)}</li>`;
 };
 
 const recentOf = j => {
