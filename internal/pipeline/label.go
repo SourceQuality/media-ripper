@@ -14,6 +14,7 @@ import (
 	"github.com/sourcequality/media-ripper/internal/makemkv"
 	"github.com/sourcequality/media-ripper/internal/metadata"
 	"github.com/sourcequality/media-ripper/internal/selector"
+	"github.com/sourcequality/media-ripper/internal/store"
 )
 
 // Manual mode: a scanned disc stays in the drive while a person labels
@@ -40,7 +41,9 @@ type TitleLabel struct {
 	Category string `json:"category,omitempty"`
 	Season   int    `json:"season,omitempty"`
 	Episode  int    `json:"episode,omitempty"`
-	Rip      bool   `json:"rip"`
+	// EpisodeEnd is the last episode of a title that holds several.
+	EpisodeEnd int  `json:"episode_end,omitempty"`
+	Rip        bool `json:"rip"`
 	// Guess says where an offered label came from; empty once a person
 	// has labelled the title.
 	Guess string `json:"guess,omitempty"`
@@ -75,6 +78,20 @@ func extraFolder(l TitleLabel) string {
 	return "Featurettes"
 }
 
+// labelsOf are the labels remembered with a disc.
+func labelsOf(dm store.DiscMatch) []TitleLabel {
+	var ls []TitleLabel
+	if len(dm.Labels) == 0 || json.Unmarshal(dm.Labels, &ls) != nil {
+		return nil
+	}
+	return ls
+}
+
+// editOf is a remembered match as the correction it came from.
+func editOf(dm store.DiscMatch) *ReviewEdit {
+	return &ReviewEdit{Kind: metadata.Kind(dm.Kind), Title: dm.Title, Year: dm.Year, TMDBID: dm.TMDBID, TVDBID: dm.TVDBID, Season: dm.Season, Part: dm.Part, Parts: dm.Parts}
+}
+
 // trailerMax is the longest a title is offered as a trailer.
 const trailerMax = 3*time.Minute + 30*time.Second
 
@@ -105,12 +122,9 @@ func (m *Manager) guessLabels(job *Job, disc *makemkv.Disc, sel *selector.Select
 		picks[p.Title.ID], main = p, p.Title.Duration
 	}
 	saved := map[int]TitleLabel{}
-	if dm, ok := m.deps.Store.DiscMatch(s.Fingerprint); ok && len(dm.Labels) > 0 {
-		var ls []TitleLabel
-		if json.Unmarshal(dm.Labels, &ls) == nil {
-			for _, l := range ls {
-				saved[l.TitleID] = l
-			}
+	if dm, ok := m.deps.Store.DiscMatch(s.Fingerprint); ok {
+		for _, l := range labelsOf(dm) {
+			saved[l.TitleID] = l
 		}
 	}
 	var out []TitleLabel
@@ -351,33 +365,60 @@ func checkLabels(s Job, dec *LabelDecision) error {
 // applyLabels turns a person's labels into the disc's selection, and
 // remembers them for the next time this disc goes in.
 func (m *Manager) applyLabels(job *Job, disc *makemkv.Disc, dec LabelDecision) (*selector.Selection, error) {
+	if err := m.labelSelection(job, disc, dec); err != nil {
+		return nil, err
+	}
+	job.set(func(j *Job) { j.Labelled = true })
+	s := job.Snapshot()
+	if err := m.deps.Store.SetDiscMatch(s.Fingerprint, matchOf(s)); err != nil {
+		m.log.Warn("remember labels", "err", err)
+	}
+	job.logf("labeled manually, ripping %d title(s)", len(s.Selection.Picks))
+	return s.Selection, nil
+}
+
+// notSelected is why a title without a name was left out by a person.
+const notSelected = "not selected"
+
+// labelSelection gives a job the identity and the titles that a person's
+// labels say. An episode that keeps its number keeps its name.
+func (m *Manager) labelSelection(job *Job, disc *makemkv.Disc, dec LabelDecision) error {
 	s := job.Snapshot()
 	edit := dec.Identity
 	if edit == nil {
 		if s.Identity == nil || !s.Identity.Identified() {
-			return nil, errors.New("select a title for the disc")
+			return errors.New("select a title for the disc")
 		}
 		id := s.Identity
 		edit = &ReviewEdit{Kind: id.Kind, Title: id.Title, Year: id.Year, TMDBID: id.TMDBID, TVDBID: id.TVDBID, Season: id.Season}
 	}
 	if err := validPart(edit); err != nil {
-		return nil, err
+		return err
 	}
 	byID := map[int]*makemkv.Title{}
 	for _, t := range disc.Titles {
 		byID[t.ID] = t
 	}
+	before := map[int]selector.Pick{}
+	if s.Selection != nil && s.Identity != nil && s.Identity.Kind == metadata.KindTV && edit.Kind == metadata.KindTV && sameSeries(s.Identity, *edit) {
+		for _, p := range s.Selection.Picks {
+			before[p.Title.ID] = p
+		}
+	}
+	labels := slices.Clone(dec.Labels)
 	base := selector.Selection{Kind: edit.Kind}
 	edit.Episodes = map[int]int{}
 	next := 0
+	ends := map[int]int{} // by title
 	var extras []selector.Pick
-	for _, l := range dec.Labels {
+	for i, l := range labels {
 		t := byID[l.TitleID]
 		if t == nil {
 			continue
 		}
+		labels[i].Duration = t.Duration // told apart by it from another disc's
 		if !l.Rip {
-			why := "not selected"
+			why := notSelected
 			if l.Name != "" {
 				why = fmt.Sprintf("labeled %s: %s", l.Kind, l.Name)
 			}
@@ -398,11 +439,17 @@ func (m *Manager) applyLabels(job *Job, disc *makemkv.Disc, dec LabelDecision) (
 			if edit.Season <= 0 {
 				edit.Season = l.Season
 			}
-			next = max(next, l.Episode+1)
+			if was := before[t.ID]; was.Season == l.Season && was.Episode == l.Episode {
+				labels[i].EpisodeEnd = was.EpisodeEnd
+			}
+			if labels[i].EpisodeEnd > l.Episode {
+				ends[t.ID] = labels[i].EpisodeEnd
+			}
+			next = max(next, l.Episode+1, ends[t.ID]+1)
 		}
 	}
 	if len(base.Picks) == 0 && len(extras) == 0 {
-		return nil, errors.New("no title to rip")
+		return errors.New("no title to rip")
 	}
 	if edit.Kind == "" {
 		edit.Kind = metadata.KindMovie
@@ -413,11 +460,11 @@ func (m *Manager) applyLabels(job *Job, disc *makemkv.Disc, dec LabelDecision) (
 	if len(base.Picks) > 0 {
 		job.set(func(j *Job) { j.Selection = &base })
 		if err := applyEdit(job, edit); err != nil {
-			return nil, err
+			return err
 		}
 	} else { // only extras: the disc's identity, as given
 		if strings.TrimSpace(edit.Title) == "" {
-			return nil, errors.New("select a title for the disc")
+			return errors.New("select a title for the disc")
 		}
 		id := metadata.Identity{Kind: edit.Kind, Title: edit.Title, Year: edit.Year, TMDBID: edit.TMDBID, TVDBID: edit.TVDBID, Season: edit.Season, Confidence: 1, Source: sourceManual}
 		if s.Identity != nil {
@@ -429,18 +476,21 @@ func (m *Manager) applyLabels(job *Job, disc *makemkv.Disc, dec LabelDecision) (
 		if len(base.Picks) != 1 {
 			j.Part = nil // several cuts, or only extras
 		}
-		j.Labels, j.Labelled = dec.Labels, true
+		j.Labels = labels
 		if next > 0 {
 			j.Selection.NextEpisode = next
 		}
 		sort.SliceStable(j.Selection.Picks, func(a, b int) bool { return j.Selection.Picks[a].Episode < j.Selection.Picks[b].Episode })
+		for i, p := range j.Selection.Picks {
+			j.Selection.Picks[i].EpisodeEnd = ends[p.Title.ID]
+			if was := before[p.Title.ID]; was.Episode > 0 && was.Season == p.Season && was.Episode == p.Episode {
+				if was.EpisodeTitle != "" {
+					j.Selection.Picks[i].EpisodeTitle = was.EpisodeTitle
+				}
+			}
+		}
 		// The feature and episodes first; extras after them.
 		j.Selection.Picks = append(j.Selection.Picks, extras...)
 	})
-	s = job.Snapshot()
-	if err := m.deps.Store.SetDiscMatch(s.Fingerprint, matchOf(s)); err != nil {
-		m.log.Warn("remember labels", "err", err)
-	}
-	job.logf("labeled manually, ripping %d title(s)", len(s.Selection.Picks))
-	return s.Selection, nil
+	return nil
 }

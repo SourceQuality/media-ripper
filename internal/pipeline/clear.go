@@ -20,7 +20,7 @@ import (
 // disc reached the library.
 func clearable(s Job) bool {
 	switch s.Stage {
-	case StageFailed, StageCancelled, StageSkipped, StageReview: // the store keeps a review still open
+	case StageFailed, StageCancelled, StageSkipped, StageDiscarded, StageReview: // the store keeps a review still open
 		return true
 	}
 	return importFailed(s) && !partlyIn(s)
@@ -123,7 +123,7 @@ func (m *Manager) ClearRecords(ctx context.Context, ids []string, shown []Staged
 		// the button to rip it again, and a kept rip is only picked up when
 		// the disc is not turned away.
 		_, noRip := m.keptRip(j, (*resume).recorded)
-		if noRip == nil || (j.Stage == StageDone || j.Stage == StageReview) && !ripped[j.Fingerprint] {
+		if noRip == nil || (j.Stage == StageDone || j.Stage == StageDiscarded || j.Stage == StageReview) && !ripped[j.Fingerprint] {
 			again = append(again, j.Fingerprint)
 		}
 		if j.Identity != nil && j.Identity.Kind == metadata.KindTV {

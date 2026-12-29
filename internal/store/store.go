@@ -238,6 +238,21 @@ func (s *Store) Advance(series string, season, next, disc int) error {
 	return s.saveJSON("series.json", s.series)
 }
 
+// Rewind has a season go on from an earlier episode, if it goes on from next
+// now and counts no disc ahead.
+func (s *Store) Rewind(series string, season, next, to, disc int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := seriesKey(series, season)
+	p, ok := s.series[key]
+	if !ok || p.NextEpisode != next || len(p.Ahead) > 0 {
+		return nil
+	}
+	p.NextEpisode, p.LastDisc, p.UpdatedAt = to, disc, time.Now()
+	s.series[key] = p
+	return s.saveJSON("series.json", s.series)
+}
+
 // StartEpisode returns the episode number a disc starts from: its own when
 // the season counts the disc ahead, else where the season goes on.
 func (s *Store) StartEpisode(fp, series string, season int) int {
