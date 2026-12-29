@@ -1,6 +1,6 @@
 // One disc: what it is, what came of it, and everything a person can do
 // about it, from checking its titles to adding it to TheDiscDB.
-import { $, $$, esc, get, post, api, jobURL, heading, outcome, verification, terminal, isMovie, isTV, picksOf, outputsOf, pickCode, pickName, importFailed, failure, held, kept, contested, chooseText, importing, fileState, canRetitle, waitingPart, shareOf, filmName, listWords, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, pad, toast, ask, during } from './lib.js';
+import { $, $$, esc, get, post, api, jobURL, heading, outcome, verification, terminal, isMovie, isTV, picksOf, outputsOf, pickCode, pickName, importFailed, failure, held, kept, contested, chooseText, importing, fileState, canRetitle, waitingPart, doneButton, shareOf, filmName, listWords, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, pad, toast, ask, during } from './lib.js';
 import { identityHTML, readIdentity, wireIdentity, runtimeOf, fits, nameOfIdentity } from './identity.js';
 import { stageText, nameOf, readyAt } from './now.js';
 import { clearButton } from './discs.js';
@@ -300,12 +300,15 @@ export const render = (d, s) => {
   const facts = [['Disc label', j.label], ['Disc type', j.disc_type], ['Catalog', j.catalog], ['TheDiscDB match', j.hash_matched ? 'Content hash' : j.content_hash ? 'None' : ''],
     ['Content hash', j.content_hash], ['Fingerprint', j.fingerprint], ['Backup', j.backup?.path], ['Drive', [name !== j.drive && name, j.drive].filter(Boolean).join(', ')], ['Started', fmtWhen(j.started_at)], ['Duration', j.elapsed && fmtElapsed(j.elapsed)]].filter(f => f[1]);
   const state = live ? `${o.text}${j.ejected ? '' : `, ${name}`}${pct > 0 && pct < 100 ? `, ${Math.floor(pct)}%` : ''}${at ? `, done at ${clock(at).text}` : ''}` : o.text;
+  // A movie that will not be joined here any more: that failed, or its set was removed.
+  const set = waitingPart(j) && (s.status.film_sets.find(f => f.id === j.part.set) || { id: j.part.set, title: j.identity?.title, year: j.identity?.year, error: 'removed' });
   const actions = [
     j.retry_delivery || (j.stage === 'failed' && s.history.some(h => h.id === j.id && h.retry_delivery)) ? `<button class="you" data-do="redeliver" data-id="${esc(j.id)}">Retry copy</button>` : '',
     j.stage === 'done' && contested(j).length ? `<button class="you" data-do="library" data-id="${esc(j.id)}">${chooseText(j)}</button>` : '',
     importFailed(j) && failure(j) !== 'library' ? `<button class="you" data-do="retry-import" data-id="${esc(j.id)}">Retry import</button>` : '',
     canRetitle(j) ? `<button data-do="title" data-id="${esc(j.id)}">Change title</button>` : '',
     j.stage === 'done' && !j.contribute && j.fingerprint ? `<button data-do="forget" data-fp="${esc(j.fingerprint)}">Allow re-rip</button>` : '',
+    set && set.error && !set.joining ? doneButton(set, !!set.in_radarr) : '',
     j.part ? '<a class="btn" href="#/sets">Show all discs</a>' : '',
     clearButton(s.history.find(h => h.id === j.id && h.stage === j.stage) || j, s),
     live && !j.ejected ? `<button class="danger" data-do="cancel" data-id="${esc(j.id)}" data-name="${esc(heading(j))}">Cancel</button>` : ''].join('');

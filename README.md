@@ -445,14 +445,21 @@ priority, and only while the page is open in front of someone. If it cannot be
 made there is no picture, and the rip goes on as if nobody had asked.
 
 **Clearing failed discs.** Clear removes a disc's record, with its log, its
-scan and what was saved for TheDiscDB. It never deletes a ripped file. After a
-failed copy, put the disc back in to finish it from the titles that were kept.
-After a failed import, the files stay in the staging folder and are no longer
-offered for a retry, which is why Clear failed asks about those separately; the
-disc is ripped again when it goes back in. Discs with anything imported, that
-wait for a review, belong to an unfinished movie or are being worked on are
-never cleared. `POST /api/history/clear` with `{"ids":["20261228-181401-123"]}`
-does the same and answers how many went and how many were kept.
+scan, what was saved for TheDiscDB and its files in the staging folder. The
+dialog lists those files with their sizes and says which are not in the library.
+A staged rip can be the only copy, and deleting it cannot be undone. Library
+files are never deleted, nor files that another disc's record, a review or an
+unfinished movie needs. While Radarr or Sonarr imports a file, does not answer
+or has the staged file itself in its library, the record and its files stay.
+After a failed copy, put the disc back in to finish it from the titles that were
+kept. After a failed import, the disc is ripped again when it goes back in,
+which is why Clear failed asks about those separately. Discs with anything
+imported, that wait for a review, belong to an unfinished movie or are being
+worked on are never cleared. `POST /api/history/clear` with `{"ids":["20261228-181401-123"]}`
+does the same and answers how many went and how many were kept, or
+`{"running":true}` until `GET /api/history/clear` has the answer. A record with
+staged files is only cleared when `"files"` holds the list that
+`POST /api/history/clear/files` gives for the same ids.
 
 `POST /api/jobs/{id}/keep-library` and `/replace-library` settle a disc whose
 files the library already has: the first deletes the rips from the staging
@@ -464,6 +471,7 @@ seconds is answered with 202 and `"running": true`, and goes on; `GET` on the
 same two addresses gives the outcome.
 `GET /api/status`, `/api/history`, `/api/series`, `/api/film-sets` and
 `/api/config` give the same as JSON (`PUT /api/config` saves);
+`POST /api/film-sets/{id}/done` marks a multi-disc movie as done;
 `POST /api/series/next` with `{"series":"tmdb:1668","season":1,"next":5}` sets
 the episode the next disc of a season starts with, and `/api/series/reset`
 starts the season over. `/api/jobs/{id}/live` is the picture of a running rip
@@ -567,6 +575,11 @@ which goes into the library (or to Radarr) like any film.
   say which disc it is.
 - **On the Sets page** you can finish a film without a missing disc, add or
   remove a disc, or remove the set (the files stay in `_parts`).
+- **Joined elsewhere:** when discs could not be joined here and you did it
+  yourself, press **Mark as done**, on the Sets page or a disc's own page. The
+  discs then count as ripped, also after the set was removed. When Radarr has
+  a file of the movie about as large as the discs together, the front page
+  offers it. Ripped discs that are still in `_parts` are not deleted.
 
 Joining needs `mkvmerge` (mkvtoolnix; in the Docker image and installed by the
 Debian installer). Nothing is re-encoded, and chapters carry on from disc to

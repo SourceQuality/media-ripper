@@ -220,15 +220,11 @@ func TestCheckImportsLeavesRecordsInUse(t *testing.T) {
 	e.check(t, ImportCheck{})
 	release()
 	release2()
-	if n, _, err := e.m.ClearRecords([]string{"sent"}); n != 1 || err != nil {
-		t.Fatalf("cleared %d, %v", n, err)
-	}
+	e.clear(t, 1, "sent")
 	clearing := e.m.claimRecords([]string{"busy"})
 	e.check(t, ImportCheck{})
 	e.m.releaseRecords(clearing)
-	if n, _, err := e.m.ClearRecords([]string{"busy"}); n != 1 || err != nil {
-		t.Fatalf("cleared %d, %v", n, err)
-	}
+	e.clear(t, 1, "busy")
 	e.check(t, ImportCheck{})
 	if h, _ := e.st.History(0); len(h) != 0 {
 		t.Fatalf("a cleared record is back: %s", h)
@@ -271,8 +267,11 @@ func TestStagedCopiesKept(t *testing.T) {
 	e.failed(t, "again", film("Wrong Movie", 2000, 1), timedOut, "Wrong Movie (2000)/a.mkv", 1000)
 	_ = os.Chtimes(in.Outputs[0].Path, past, past)
 	count(0) // another disc's import needs it
-	if n, _, _ := e.m.ClearRecords([]string{"again"}); n != 1 {
-		t.Fatal("not cleared")
+	if res := e.clearAll(t, "again"); res.Cleared != 0 || !strings.HasPrefix(res.Error, "Radarr uses the staged file") {
+		t.Fatalf("cleared = %+v", res)
+	}
+	if _, err := e.st.RemoveHistory(func(id string, _ json.RawMessage) bool { return id == "again" }); err != nil {
+		t.Fatal(err)
 	}
 	count(1)
 	e.cfg.Arr.Radarr.ImportMode = "copy"

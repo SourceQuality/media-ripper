@@ -300,11 +300,15 @@ func runMkvmerge(ctx context.Context, input, output, title string, opts Options)
 		var ee *exec.ExitError
 		if errors.As(err, &ee) && ee.ExitCode() == 1 {
 			if opts.Logger != nil {
-				opts.Logger.Warn("mkvmerge warnings", "output", tail(string(out)))
+				opts.Logger.Warn("mkvmerge warnings", "output", mkvmergeWarnings(string(out)))
 			}
 			return nil
 		}
-		return fmt.Errorf("mkvmerge: %w: %s", err, tail(string(out)))
+		failed := mkvmergeFailed(err, string(out))
+		if opts.Logger != nil {
+			opts.Logger.Warn("mkvmerge failed", "err", err, "output", failed.Output)
+		}
+		return failed
 	}
 	return nil
 }

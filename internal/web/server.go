@@ -46,7 +46,7 @@ type Server struct {
 	Stopping func() bool
 
 	// What a person started and may ask for again.
-	importCheck, stagedDelete task
+	importCheck, stagedDelete, clearing task
 
 	mu              sync.Mutex
 	restartRequired []string
@@ -66,6 +66,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/status", s.status)
 	mux.HandleFunc("GET /api/history", s.history)
 	mux.HandleFunc("POST /api/history/clear", s.clearHistory)
+	mux.HandleFunc("GET /api/history/clear", s.clearing.answer)
+	mux.HandleFunc("POST /api/history/clear/files", s.clearFiles)
 	mux.HandleFunc("GET /api/series", s.series)
 	mux.HandleFunc("GET /api/config", s.getConfig)
 	mux.HandleFunc("PUT /api/config", s.putConfig)
@@ -88,6 +90,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/film-sets", s.filmSets)
 	mux.HandleFunc("POST /api/film-sets/{id}/finish", s.finishFilmSet)
 	mux.HandleFunc("POST /api/film-sets/{id}/discs", s.filmSetDiscs)
+	mux.HandleFunc("POST /api/film-sets/{id}/done", s.filmSetDone)
 	mux.HandleFunc("DELETE /api/film-sets/{id}", s.forgetFilmSet)
 	mux.HandleFunc("GET /api/setup-check", s.setupCheck)
 	mux.HandleFunc("POST /api/update/check", s.checkUpdate)
@@ -260,26 +263,49 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h)
 }
 
-// clearHistory removes the records of discs that came to nothing:
-// {"ids": ["20261228-181401-123"]}. Files are not touched.
-func (s *Server) clearHistory(w http.ResponseWriter, r *http.Request) {
+// clearBody is which records to clear, and the staged files that go with them
+// as /api/history/clear/files gave them.
+func clearBody(w http.ResponseWriter, r *http.Request) (ids []string, files []pipeline.StagedFile, ok bool) {
 	var in struct {
-		IDs []string `json:"ids"`
+		IDs   []string              `json:"ids"`
+		Files []pipeline.StagedFile `json:"files"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&in)
+	if err == nil && len(in.IDs) == 0 {
+		err = errors.New("ids required")
 	}
-	if len(in.IDs) == 0 {
-		writeErr(w, http.StatusBadRequest, errors.New("ids required"))
-		return
-	}
-	cleared, kept, err := s.Manager.ClearRecords(in.IDs)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
+		writeErr(w, http.StatusBadRequest, err)
+	}
+	return in.IDs, in.Files, err == nil
+}
+
+// clearFiles lists the staged files that clearing records would delete.
+func (s *Server) clearFiles(w http.ResponseWriter, r *http.Request) {
+	ids, _, ok := clearBody(w, r)
+	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"cleared": cleared, "kept": kept})
+	files, err := s.Manager.StagedFiles(ids)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": files})
+}
+
+// clearHistory removes the records of discs that came to nothing, with their
+// files in the staging folder: {"ids": ["20261228-181401-123"], "files": [...]}.
+func (s *Server) clearHistory(w http.ResponseWriter, r *http.Request) {
+	ids, files, ok := clearBody(w, r)
+	if !ok {
+		return
+	}
+	if s.clearing.running() {
+		writeErr(w, http.StatusConflict, errors.New("already clearing records"))
+		return
+	}
+	s.runTask(w, r, &s.clearing, func(ctx context.Context) (any, error) { return s.Manager.ClearRecords(ctx, ids, files) })
 }
 
 func (s *Server) series(w http.ResponseWriter, r *http.Request) {
@@ -525,6 +551,17 @@ func (s *Server) filmSetDiscs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// filmSetDone closes a film that was finished outside Media Ripper; its files
+// stay.
+func (s *Server) filmSetDone(w http.ResponseWriter, r *http.Request) {
+	done, err := s.Manager.MarkFilmDone(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, done)
+}
+
 // forgetFilmSet stops waiting for a film's discs; its files stay.
 func (s *Server) forgetFilmSet(w http.ResponseWriter, r *http.Request) {
 	folder, err := s.Manager.ForgetFilmSet(r.PathValue("id"))
@@ -668,6 +705,20 @@ func (t *task) start(m *pipeline.Manager, fn func(ctx context.Context) (any, err
 	}
 	t.done = done
 	return nil
+}
+
+func (t *task) running() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.done == nil {
+		return false
+	}
+	select {
+	case <-t.done:
+		return false
+	default:
+		return true
+	}
 }
 
 // answer gives the outcome, or 202 while it is still running.

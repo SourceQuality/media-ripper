@@ -71,6 +71,8 @@ func fakeRadarr(t *testing.T, root string, pathPrefix string) (*httptest.Server,
 			folderFor(w, r)
 		case r.URL.Path == "/api/v3/moviefile":
 			_ = json.NewEncoder(w).Encode(heldFiles(filepath.Join(root, "The Matrix (1999)")))
+		case r.URL.Path == "/api/v3/command" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`[]`))
 		case r.URL.Path == "/api/v3/command" && r.Method == http.MethodPost:
 			var body struct {
 				Name       string `json:"name"`
