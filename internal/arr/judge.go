@@ -29,6 +29,8 @@ type candidate struct {
 	judged  bool           // by the quality in file, not by the app's guess
 	season  any
 	eps     []Episode
+	// other reports whether the library has another edition than this file's.
+	other func(edition string) bool
 }
 
 var errNoMovie, errNoEpisode = errors.New("no matching movie"), errors.New("no matching series episode")
@@ -162,6 +164,9 @@ func (x *candidate) place(have []File, qualities []Quality, replace map[int]int6
 	}
 	if !slices.ContainsFunc(have, func(f File) bool { size, ok := replace[f.ID]; return !ok || size != f.Size }) {
 		return take
+	}
+	if x.other != nil && slices.ContainsFunc(have, func(f File) bool { return x.other(f.Edition) }) {
+		return hold
 	}
 	weight := weightOf(qualities, qualityName(x.file["quality"]))
 	better := weight > 0 && !slices.ContainsFunc(have, func(f File) bool {

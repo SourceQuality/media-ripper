@@ -49,6 +49,8 @@ const wireReview = (form, j, refresh) => {
   const number = () => { let n = +firstInput.value || 1; for (const li of rows) if (isKept(li)) f(li, 'ep').value = n++; };
 
   const show = () => {
+    const cut = $('[data-i="edition"]', form); // of the only title
+    cut.disabled = rows.filter(isKept).length > 1; cut.closest('label').hidden = cut.disabled;
     const id = readIdentity(form), tv = id.kind === 'tv', run = runtimeOf(form), name = nameOfIdentity(id);
     const longest = Math.max(run, ...rows.map(li => +li.dataset.dur), 1), kept = rows.filter(isKept), left = rows.length - kept.length;
     for (const li of rows) {
@@ -61,7 +63,7 @@ const wireReview = (form, j, refresh) => {
     const eps = tv ? kept.map(episode) : [], twice = eps.find((n, i) => n && eps.indexOf(n) !== i), split = id.parts > 0;
     const wrong = !id.title ? 'Select a title.' : !kept.length ? 'Select at least one title to import.' : tv && !id.season ? 'Enter a season.' : tv && eps.some(n => !n) ? 'Enter an episode number for each selected title.' : twice ? `Episode ${twice} is used twice.` : split && id.part > id.parts ? 'Disc number is higher than the disc count.' : '';
     $('[data-head]', form).textContent = name || 'No title selected';
-    $('[data-files]', form).innerHTML = kept.map(li => { const n = $('[data-ep-name]', li), known = n.textContent !== n.dataset.epName; return `<li>${esc(tv ? `S${pad(id.season)}E${pad(episode(li))}${known ? ' ' + n.textContent : ''}` : kept.length > 1 ? `Title ${li.dataset.title}, ${fmtDur(li.dataset.dur * 1e9)}` : filmName(id))}</li>`; }).join('');
+    $('[data-files]', form).innerHTML = kept.map(li => { const n = $('[data-ep-name]', li), known = n.textContent !== n.dataset.epName; return `<li>${esc(tv ? `S${pad(id.season)}E${pad(episode(li))}${known ? ' ' + n.textContent : ''}` : kept.length > 1 ? `Title ${li.dataset.title}, ${fmtDur(li.dataset.dur * 1e9)}` : name)}</li>`; }).join('');
     const waits = Array.from({ length: id.parts }, (_, i) => i + 1).filter(n => n !== id.part);
     $('[data-note]', form).textContent = wrong || (split ? `Waiting for disc ${listWords(waits)}` : tv ? `Next disc starts at episode ${Math.max(...eps) + 1}` : '');
     $('[data-left]', form).textContent = left ? `${plural(left, 'title')} not selected. Files stay in staging.` : '';
@@ -270,7 +272,7 @@ const titleRows = j => {
   return [...titles].sort((a, b) => ripped(a) - ripped(b)).map(t => {
     const p = picks[t.id], o = outs[t.id], skip = skips[t.id];
     const state = !p ? `<span class="soft">Not ripped${skip ? ': ' + esc(skip.reason) : ''}</span>`
-      : `<strong>${esc(pickCode(p, isMovie(j)))}${p.episode || p.extra ? ' ' + esc(pickName(p, j)) : ''}</strong><br><span class="small soft">${esc(cap(p.reason))}</span>`;
+      : `<strong>${esc(pickCode(p, isMovie(j)))}${p.episode || p.extra ? ' ' + esc(pickName(p, j)) : p.edition ? ', ' + esc(p.edition) : ''}</strong><br><span class="small soft">${esc(cap(p.reason))}</span>`;
     const file = !o ? '' : `<code>${esc(o.path)}</code><br><span class="small ${/^Not /.test(fileState(j, o)) ? 'care' : 'good'}">${esc(fileState(j, o))}</span>${o.ripped_as ? `<span class="small soft">, ripped as ${esc(o.ripped_as)}</span>` : ''}`;
     return `<tr data-key="${t.id}"><td>${state}</td><td class="num">${esc(fmtDur(t.duration))}</td><td class="num">${esc(t.size || fmtBytes(t.size_bytes))}</td>
       <td class="small soft">Title ${t.id}, <code>${esc(t.source || '')}</code><br>${plural(t.chapters || 0, 'chapter')}${t.audio != null ? `, ${t.audio} audio, ${plural(t.subtitles || 0, 'subtitle')}` : ''}${t.video ? ', ' + esc(t.video) : ''}</td><td>${file}</td></tr>`;

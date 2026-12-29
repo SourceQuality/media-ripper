@@ -170,10 +170,16 @@ export const doneButton = (f, main) => `<button${main ? ' class="you"' : ''} dat
 const withYear = (t, y) => y ? `${t} (${y})` : t;
 export const filmName = f => withYear(f.title, f.year);
 
+// The cut of a movie with one title, e.g. Final Cut, or of one of its files.
+export const editionOf = (j, o) => {
+  if (!isMovie(j)) return '';
+  const main = (j.selection?.picks || []).filter(p => !p.extra);
+  return (main.length === 1 ? main[0] : o && main.find(p => p.title.id === o.title_id))?.edition || '';
+};
 export const heading = j => {
   const id = j.identity || {};
   if (isTV(j)) return `${id.title}, season ${id.season || 1}${id.disc ? `, disc ${id.disc}` : ''}`;
-  if (isMovie(j)) return withYear(id.title, id.year) + (j.part ? `, disc ${j.part.number}` : '');
+  if (isMovie(j)) return withYear(id.title, id.year) + (editionOf(j) ? `, ${editionOf(j)}` : '') + (j.part ? `, disc ${j.part.number}` : '');
   return j.label || 'Unidentified disc';
 };
 export const verified = j => !!(j.hash_matched || (j.catalog_matched > 0 && j.catalog_matched === j.catalog_compared) || j.identity?.source === 'manual');
@@ -197,8 +203,8 @@ export const held = o => !o.extra && !!o.library?.length && !o.replace && /^not 
 export const kept = o => o.import === 'library file kept';
 // The two files of such a title: the new rip, and what the library has in its
 // place, or had.
-export const ripText = o => [o.quality, fmtBytes(o.size)].filter(Boolean).join(', ');
-export const libraryText = (o, now = true) => o.library.map(f => [f.quality, fmtBytes(f.on_disk || f.size), f.cut_off ? 'incomplete' : now && f.unread && 'not checked'].filter(Boolean).join(', ')).join(' and ') + (o.library_lacks?.length ? `, no ${listWords(o.library_lacks)}` : '');
+export const ripText = (o, j) => [j && editionOf(j, o), o.quality, fmtBytes(o.size)].filter(Boolean).join(', ');
+export const libraryText = (o, now = true) => o.library.map(f => [f.edition, f.quality, fmtBytes(f.on_disk || f.size), f.cut_off ? 'incomplete' : now && f.unread && 'not checked'].filter(Boolean).join(', ')).join(' and ') + (o.library_lacks?.length ? `, no ${listWords(o.library_lacks)}` : '');
 // The titles that wait for a choice, or whose replacement failed.
 export const contested = j => (j.outputs || []).filter(o => !o.extra && o.library?.length && /^not imported/.test(o.import || ''));
 // The library's file can stay in place of the rip: it was checked and is whole.
