@@ -144,10 +144,19 @@ func TestPagesServed(t *testing.T) {
 	st, _ := store.Open(t.TempDir())
 	srv := httptest.NewServer((&Server{Manager: pipeline.New(pipeline.Deps{Config: &cfg, Store: st}), Store: st}).Handler())
 	defer srv.Close()
-	for path, typ := range map[string]string{"/": "text/html", "/style.css": "text/css", "/theme.js": "javascript", "/history.html": "text/html", "/settings.html": "text/html",
+	files := map[string]string{"/": "text/html", "/style.css": "text/css", "/theme.js": "javascript", "/history.html": "text/html", "/settings.html": "text/html",
 		"/app/main.js": "javascript", "/app/lib.js": "javascript", "/app/now.js": "javascript", "/app/disc.js": "javascript", "/app/discs.js": "javascript",
 		"/app/sets.js": "javascript", "/app/checklist.js": "javascript", "/app/settings.js": "javascript", "/app/identity.js": "javascript",
-		"/app/display.js": "javascript", "/app/lcd.js": "javascript", "/app/pictures.js": "javascript", "/fonts/science-gothic-latin.woff2": "font/woff2"} {
+		"/app/display.js": "javascript", "/app/lcd.js": "javascript", "/app/pictures.js": "javascript", "/app/art.js": "javascript", "/fonts/science-gothic-latin.woff2": "font/woff2"}
+	// Each theme is a stylesheet, and but for LCD a module.
+	for _, name := range []string{"hifi", "vcr", "lcd", "video-store", "dvd", "xmb", "media-center", "streaming"} {
+		files["/themes/"+name+".css"] = "text/css"
+		if name != "lcd" {
+			files["/app/themes/"+name+".js"] = "javascript"
+		}
+	}
+	files["/app/themes/parts.js"], files["/app/folds.js"] = "javascript", "javascript"
+	for path, typ := range files {
 		resp, err := http.Get(srv.URL + path)
 		if err != nil {
 			t.Fatal(err)

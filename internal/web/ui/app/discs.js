@@ -94,7 +94,8 @@ export const actions = {
 
 // ---- the list ----
 
-const row = (g, s) => {
+// entry is what the shelf says about a disc, or about the discs of one set.
+const entry = (g, s) => {
   const j = g[0], id = j.identity || {}, set = setOf(j), film = set && j.part, outs = g.map(outcome);
   const waiting = film && g.some(waitingPart) && s.status.film_sets.find(f => (id.tmdb_id && f.tmdb_id === id.tmdb_id) || f.title === id.title);
   const chips = set && (g.length > 1 || film);
@@ -109,17 +110,22 @@ const row = (g, s) => {
   }
   else if (!chips) text = text.replace(/, [\d.]+ [KMGT]B$/, '');
   const sorted = [...g].sort((a, b) => numberOf(a) - numberOf(b)), types = [...new Set(g.map(typeOf).filter(Boolean))];
-  return `<tr data-key="${esc(j.id)}"><th scope="row"><a href="${to}">${esc(name)}</a>${chips ? `<span class="chips">${sorted.map(x => `<a class="chip" href="${link(x)}">${numberOf(x) ? `Disc ${numberOf(x)}` : esc(x.label || 'Disc')}</a>`).join('')}${(waiting?.missing || []).filter(n => !waiting.coming?.includes(n)).map(n => `<span class="chip gone">Disc ${n} missing</span>`).join('')}</span>` : ''}</th>
-    <td class="what ${needsYou(j) ? 'you' : mark === 'warn' ? 'care' : mark === 'failed' ? 'bad' : ''}">${esc(text)}</td><td class="wide">${esc(types.join(', '))}</td><td class="num wide">${esc(fmtBytes(g.reduce((n, x) => n + sizeOf(x), 0)))}</td>
-    <td class="num when${view.filter === 'failed' ? ' wide' : ''}">${live ? 'Now' : esc(fmtWhen(j.finished_at || j.started_at))}</td>${view.filter === 'failed' ? `<td class="num">${clearButton(j, s)}</td>` : ''}</tr>`;
+  return { key: j.id, job: j, name, href: to, text, live, pct: live ? pct : null, cls: needsYou(j) ? 'you' : mark === 'warn' ? 'care' : mark === 'failed' ? 'bad' : '', types: types.join(', '), size: fmtBytes(g.reduce((n, x) => n + sizeOf(x), 0)),
+    when: live ? 'Now' : fmtWhen(j.finished_at || j.started_at), clear: view.filter === 'failed' ? clearButton(j, s) : '',
+    chips: !chips ? [] : [...sorted.map(x => ({ name: numberOf(x) ? `Disc ${numberOf(x)}` : x.label || 'Disc', href: link(x) })), ...(waiting?.missing || []).filter(n => !waiting.coming?.includes(n)).map(n => ({ name: `Disc ${n} missing`, gone: true }))] };
 };
+export const chipsHTML = r => r.chips.length ? `<span class="chips">${r.chips.map(c => c.gone ? `<span class="chip gone">${esc(c.name)}</span>` : `<a class="chip" href="${c.href}">${esc(c.name)}</a>`).join('')}</span>` : '';
+const row = r => `<tr data-key="${esc(r.key)}"><th scope="row"><a href="${r.href}">${esc(r.name)}</a>${chipsHTML(r)}</th>
+    <td class="what ${r.cls}">${esc(r.text)}</td><td class="wide">${esc(r.types)}</td><td class="num wide">${esc(r.size)}</td>
+    <td class="num when${view.filter === 'failed' ? ' wide' : ''}">${esc(r.when)}</td>${view.filter === 'failed' ? `<td class="num">${r.clear}</td>` : ''}</tr>`;
 
 const found = s => {
   const q = view.text.trim().toLowerCase(), test = FILTERS.find(f => f[0] === view.filter)[2];
   return s.all.filter(j => test(j) && (!q || [heading(j), j.label, ...picksOf(j).map(p => p.episode_title)].some(x => (x || '').toLowerCase().includes(q))));
 };
 
-export const render = s => {
+// model is the page for a theme that draws the discs its own way (app/themes).
+export const model = s => {
   const sets = new Map(), rows = [], failed = view.filter === 'failed';
   for (const j of found(s)) {
     const key = setOf(j);
@@ -131,14 +137,26 @@ export const render = s => {
   // What can be done to all the failed discs listed.
   const bulk = failed ? [rows.some(g => g.some(importFailed)) && checkButton, rows.some(g => g.some(clearable)) && '<button data-do="clear-failed">Clear failed</button>'].filter(Boolean) : [];
   const st = s.stats, ripped = st ? (st.discs.done || 0) + (st.discs.review || 0) : 0;
-  return `<div class="stack" data-key="discs">
+  const list = rows.slice(0, view.shown).map(g => entry(g, s));
+  return { failed, rows: list, pick: list.find(r => r.key === view.pick) || list[0], tabs: tabs('all'),
+    stats: ripped ? `${plural(ripped, 'disc')} ripped, ${fmtBytes(st.bytes)}, ${Math.round(st.video_seconds / 3600)} hours, ${st.verified} verified, ${plural(st.imported, 'title')} imported${st.busy_seconds > 0 ? `, ${(st.bytes / st.busy_seconds / 1e6).toFixed(0)} MB/s average` : ''}` : '',
+    find: `<label class="f grow"><span>Search</span><input type="search" id="find-disc" value="${esc(view.text)}" placeholder="Title, episode or disc label"></label>`,
+    show: `<span class="choice" role="group" aria-label="Show">${FILTERS.map(([v, n]) => `<button data-do="filter" data-filter="${v}" aria-pressed="${v === view.filter}">${n}</button>`).join('')}</span>`,
+    bulk: bulk.length ? `<div class="actions" data-key="bulk"><strong>${rows.length} failed</strong>${bulk.join('')}</div>` : '',
+    none: rows.length ? '' : `<p class="lead" data-key="none">${s.all.length ? 'No matches' : 'No discs yet'}</p>`,
+    more: rows.length > view.shown ? `<div class="actions" data-key="more"><button data-do="more">Show ${Math.min(60, rows.length - view.shown)} more of ${rows.length}</button></div>` : '' };
+};
+// frame is the page around the discs, the same in every theme.
+export const frame = (m, list) => `<div class="stack" data-key="discs">
     <div class="pagehead"><h1>Shelf</h1>${tabs('all')}</div>
-    ${ripped ? `<p class="lead" data-key="stats">${plural(ripped, 'disc')} ripped, ${fmtBytes(st.bytes)}, ${Math.round(st.video_seconds / 3600)} hours, ${st.verified} verified, ${plural(st.imported, 'title')} imported${st.busy_seconds > 0 ? `, ${(st.bytes / st.busy_seconds / 1e6).toFixed(0)} MB/s average` : ''}</p>` : ''}
-    <div class="filters" data-key="filters"><label class="f grow"><span>Search</span><input type="search" id="find-disc" value="${esc(view.text)}" placeholder="Title, episode or disc label"></label>
-      <span class="choice" role="group" aria-label="Show">${FILTERS.map(([v, n]) => `<button data-do="filter" data-filter="${v}" aria-pressed="${v === view.filter}">${n}</button>`).join('')}</span></div>
-    ${bulk.length ? `<div class="actions" data-key="bulk"><strong>${rows.length} failed</strong>${bulk.join('')}</div>` : ''}
-    ${rows.length ? `<table class="shelf" data-key="shelf"><thead><tr><th scope="col">Title</th><th scope="col">Status</th><th scope="col" class="wide">Disc</th><th scope="col" class="num wide">Size</th><th scope="col" class="num${failed ? ' wide' : ''}">Date</th>${failed ? '<th scope="col"><span class="sr">Clear</span></th>' : ''}</tr></thead><tbody>${rows.slice(0, view.shown).map(g => row(g, s)).join('')}</tbody></table>`
-      : `<p class="lead" data-key="none">${s.all.length ? 'No matches' : 'No discs yet'}</p>`}
-    ${rows.length > view.shown ? `<div class="actions" data-key="more"><button data-do="more">Show ${Math.min(60, rows.length - view.shown)} more of ${rows.length}</button></div>` : ''}
+    ${m.stats ? `<p class="lead" data-key="stats">${m.stats}</p>` : ''}
+    <div class="filters" data-key="filters">${m.find}
+      ${m.show}</div>
+    ${m.bulk}
+    ${m.none || list}
+    ${m.more}
   </div>`;
+export const render = s => {
+  const m = model(s);
+  return frame(m, `<table class="shelf" data-key="shelf"><thead><tr><th scope="col">Title</th><th scope="col">Status</th><th scope="col" class="wide">Disc</th><th scope="col" class="num wide">Size</th><th scope="col" class="num${m.failed ? ' wide' : ''}">Date</th>${m.failed ? '<th scope="col"><span class="sr">Clear</span></th>' : ''}</tr></thead><tbody>${m.rows.map(row).join('')}</tbody></table>`);
 };

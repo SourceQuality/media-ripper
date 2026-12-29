@@ -8,7 +8,8 @@ import * as discPage from './disc.js';
 import * as settings from './settings.js';
 import { openTitle } from './identity.js';
 import { chooseFile } from './library.js';
-import { watchLive, tune } from './pictures.js';
+import { watchLive, onScreen, tune } from './pictures.js';
+import { lost } from './art.js';
 import { start } from './lcd.js';
 import { folded } from './folds.js';
 
@@ -26,17 +27,21 @@ const route = () => {
   return { name: ['discs', 'checklist', 'sets', 'settings'].includes(name) ? name : 'now', id };
 };
 
+// skin is the module of the theme, but for LCD: how it draws the Drives page
+// and the shelf from their models. theme is from theme.js.
+let skin = null;
+const skins = {};
 const show = html => { morph(view, html); start(); };
 const draw = () => {
   if (!s.status || page.name === 'settings') return;
-  if (page.name === 'now') show(now.render(s));
+  if (page.name === 'now') show(skin ? skin.home(now.model(s)) : now.render(s));
   else if (page.name === 'sets') show(sets.render(s, draw));
   else if (page.name === 'checklist') show(checklist.render(s));
   else if (page.id) {
     if (detail?.id !== page.id) { show('<p class="soft" data-key="loading">Loading…</p>'); return; }
     show(detail.job ? discPage.render(detail, s) : `<div data-key="gone" class="stack"><p><a href="#/discs">Back to Shelf</a></p><p class="panel quiet">${detail.error === 'not found' ? 'Disc not found' : 'Could not load disc. Retrying…'}</p></div>`);
     if (detail.job) discPage.wire(view, detail, reload);
-  } else show(discs.render(s));
+  } else show(skin ? skin.shelf(discs.model(s)) : discs.render(s));
 };
 
 const chrome = () => {
@@ -76,6 +81,8 @@ const refresh = async force => {
     if (force || key !== historyKey || Date.now() - historyAt > 300000) { await loadHistory(); historyKey = key; }
     s.all = [...s.jobs, ...s.history.filter(h => !s.jobs.some(j => j.id === h.id))];
     now.follow(s, draw);
+    // Match disc year goes by the disc on the television, else by one on its way.
+    if (!editing()) theme.follow((onScreen(s)?.job || s.jobs.find(j => j.identity?.year))?.identity?.year);
     if (page.name === 'discs' && page.id) await loadDetail(force);
     // The Drives page wants them for a disc of a season, whose display has the
     // others, and again when one of those is done.
@@ -221,9 +228,21 @@ document.addEventListener('click', e => {
   if (!b) return;
   const name = b.dataset.do;
   if (actions[name]) actions[name](b);
+  else if (skin?.actions?.[name]) { skin.actions[name](b); draw(); }
   else if (discs.actions[name]) discs.actions[name](b, s, reload);
   else if (checklist.actions[name]) checklist.actions[name](b, s, loadList, draw);
   else if (discPage.actions[name]) discPage.actions[name](b, detail, reload);
+});
+// Some themes show one disc of the shelf beside the others. There a click on
+// another one shows that, and a second click opens its page.
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[data-pick]'), side = $('[data-picked]');
+  if (!a || !side || side.dataset.picked === a.dataset.pick || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const box = side.getBoundingClientRect();
+  if (!box.height || box.bottom < 80 || box.top > innerHeight - 80) return;
+  e.preventDefault();
+  discs.view.pick = a.dataset.pick;
+  draw();
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'find-disc') { discs.view.text = e.target.value; discs.view.shown = 60; draw(); }
@@ -258,6 +277,7 @@ document.addEventListener('toggle', e => {
 // A picture that cannot be made says so instead of showing a broken one.
 document.addEventListener('error', e => {
   const img = e.target;
+  if (img.matches?.('.art img')) { lost(img.getAttribute('src')); img.remove(); return; }
   if (!img.matches?.('.stills img, .frame img, .tv img')) return;
   if (img.closest('.stills figure')) img.closest('figure').remove();
   else img.replaceWith(Object.assign(document.createElement('em'), { textContent: 'No picture' }));
@@ -274,6 +294,9 @@ get('/api/auth/status').then(a => {
   b.onclick = () => post('/api/auth/logout').then(() => { now.signedOut(); location.href = '/login.html?bye'; }, e => toast(e.message, true));
 }).catch(() => {});
 
+theme.ready = async n => { if (n !== 'lcd') skins[n] ||= await import(`./themes/${n}.js`); };
+theme.changed = () => { skin = skins[theme.name] || null; if (page.name === 'now' || page.name === 'discs' && !page.id) view.replaceChildren(); draw(); };
+theme.failed = () => toast('Theme not loaded', true);
+
 show('<p class="soft" data-key="loading">Loading…</p>');
-go();
-refresh();
+theme.ready(theme.name).then(() => { skin = skins[theme.name] || null; }, () => theme.fallBack()).finally(() => { go(); refresh(); });

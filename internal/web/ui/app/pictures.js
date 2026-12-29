@@ -176,7 +176,7 @@ let tuned = '';
 export const tune = path => { tuned = path; };
 
 const ripping = s => s.status.drives.filter(d => d.job && d.job.stage === 'ripping' && !d.job.waiting_space && !d.last_error);
-const onScreen = s => { const all = ripping(s); return all.find(d => d.path === tuned) || all[0]; };
+export const onScreen = s => { const all = ripping(s); return all.find(d => d.path === tuned) || all[0]; };
 const caption = (j, p) => {
   const pick = picksOf(j).find(x => x.title.id === p.title), what = pick?.episode ? `, episode ${pick.episode}` : '';
   return `${heading(j)}${what}. ${time(p.at)}`;
@@ -186,15 +186,23 @@ const caption = (j, p) => {
 const wide = r => `<circle cx="0" cy="0" r="${r}" fill="none" stroke="currentColor" stroke-width="13" pathLength="240" stroke-dasharray="${r > 40 ? '8.2 1.8' : '17.6 2.4'}"`;
 const saver = () => `<figure class="tv" data-key="saver" aria-hidden="true"><div class="bezel"><div class="thumb saver" data-keep><div class="across"><div class="down">
     <svg viewBox="0 0 128 74"><g transform="translate(64 24) scale(1 .42)">${wide(50)}/>${wide(33)} opacity=".55"/></g><text x="64" y="69" text-anchor="middle" textLength="122" lengthAdjust="spacingAndGlyphs">Media Ripper</text></svg></div></div></div></div>${calm.matches ? '' : `<figcaption>Corner hits: <span id="corners">${corners()}</span></figcaption>`}</figure>`;
+// screenOf is what the television shows: the live picture of a rip, or the
+// logo when none is on. null without a television.
+export const screenOf = (s, nameOf) => {
+  const all = ripping(s), d = onScreen(s);
+  if (!s.status.pictures) return null;
+  if (!d) return s.status.drives.length && !s.status.drives.some(d => d.last_error) ? { saver: saver() } : null;
+  const p = live[d.job.id];
+  return { job: d.job, path: d.path, url: p?.url || '', why: p?.why || 'Loading picture…', caption: `${nameOf(d.path)}, ${p?.url ? caption(d.job, p) : heading(d.job)}`, at: p?.url ? time(p.at) : '',
+    choice: all.length > 1 ? `<div class="choice" role="group" aria-label="Drive">${all.map(x => `<button data-do="tune" data-drive="${esc(x.path)}" aria-pressed="${x === d}">${esc(nameOf(x.path))}</button>`).join('')}</div>` : '' };
+};
+export const liveImg = x => x.url ? `<img alt="Live picture from the rip" src="${esc(x.url)}">` : `<p>${esc(x.why)}</p>`;
 // screenHTML is the television above the players.
 export const screenHTML = (s, nameOf) => {
-  const all = ripping(s), d = onScreen(s);
-  if (!s.status.pictures) return '';
-  if (!d) return s.status.drives.length && !s.status.drives.some(d => d.last_error) ? saver() : '';
-  const p = live[d.job.id];
-  return `<figure class="tv" data-key="tv"><div class="bezel"><div class="thumb">${p?.url ? `<img alt="Live picture from the rip" src="${esc(p.url)}">` : `<p>${esc(p?.why || 'Loading picture…')}</p>`}</div></div>
-    <figcaption>${esc(`${nameOf(d.path)}, ${p?.url ? caption(d.job, p) : heading(d.job)}`)}</figcaption>
-    ${all.length > 1 ? `<div class="choice" role="group" aria-label="Drive">${all.map(x => `<button data-do="tune" data-drive="${esc(x.path)}" aria-pressed="${x === d}">${esc(nameOf(x.path))}</button>`).join('')}</div>` : ''}</figure>`;
+  const x = screenOf(s, nameOf);
+  return !x ? '' : x.saver || `<figure class="tv" data-key="tv"><div class="bezel"><div class="thumb">${liveImg(x)}</div></div>
+    <figcaption>${esc(x.caption)}</figcaption>
+    ${x.choice}</figure>`;
 };
 
 // soFarHTML is the same on a disc's own page, with the pictures before it.

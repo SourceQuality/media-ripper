@@ -157,6 +157,23 @@ type Item struct {
 	raw       map[string]any
 }
 
+// Pictures returns the addresses of an item's poster and wide picture on the
+// site they came from, "" for what it has not.
+func (it Item) Pictures() (poster, wide string) {
+	list, _ := it.raw["images"].([]any)
+	for _, x := range list {
+		img, _ := x.(map[string]any)
+		address, _ := img["remoteUrl"].(string)
+		switch img["coverType"] {
+		case "poster":
+			poster = address
+		case "fanart":
+			wide = address
+		}
+	}
+	return poster, wide
+}
+
 // Season is a season summary from a Sonarr lookup.
 type Season struct {
 	Number       int

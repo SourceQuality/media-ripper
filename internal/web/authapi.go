@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -24,10 +25,14 @@ const (
 var publicPaths = map[string]bool{
 	"/login.html": true, "/login.js": true, "/style.css": true, "/theme.js": true,
 	"/app/display.js": true, "/app/lcd.js": true, "/app/lib.js": true, // the display on the sign-in page
-	"/fonts/science-gothic-latin.woff2": true, "/fonts/science-gothic-latin-ext.woff2": true,
-	"/fonts/atkinson-hyperlegible-next-latin.woff2": true, "/fonts/atkinson-hyperlegible-next-latin-ext.woff2": true,
 	"/healthz":         true,
 	"/api/auth/status": true, "/api/auth/login": true, "/api/auth/setup": true,
+}
+
+// isPublic also has the stylesheets, pictures and fonts of the themes, which
+// the sign-in page wears too.
+func isPublic(p string) bool {
+	return publicPaths[p] || path.Clean(p) == p && (strings.HasPrefix(p, "/themes/") || strings.HasPrefix(p, "/fonts/"))
 }
 
 type authState struct {
@@ -78,7 +83,7 @@ func (s *Server) user(r *http.Request, a config.Auth) (string, bool) {
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a := s.Manager.Config().Auth
-		if !a.Enabled || publicPaths[r.URL.Path] {
+		if !a.Enabled || isPublic(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
