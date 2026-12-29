@@ -353,7 +353,7 @@ const jobButtons = j => (j.stage === 'labelling' ? `<a class="btn you" href="${l
 
 // driveOf is all there is to say about a drive, and what can be done with it.
 const driveOf = (d, s, want) => {
-  const j = d.job && !terminal(d.job.stage) && !d.job.ejected ? d.job : null, base = { d, j, want, key: d.path, name: nameOf(s, d.path), model: modelText(d) };
+  const j = d.job && !terminal(d.job.stage) && !d.job.ejected ? d.job : null, cover = want && { identity: { kind: 'movie', tmdb_id: want.film.tmdb_id } }, base = { d, j, want, cover, key: d.path, name: nameOf(s, d.path), model: modelText(d) };
   if (j) {
     const [led, lamp] = d.last_error ? ['bad', 'Not responding'] : j.stage === 'labelling' ? ['you', 'Needs labels'] : j.waiting_space ? ['off', 'Waiting'] : ['on', 'Reading'];
     return { ...base, led, lamp, v: jobView(j, d, s), speed: (act(j, 'rip', 'backup') || {}).speed || 0, list: j.contribute || j.stage === 'labelling' ? '' : titleLines(j), buttons: jobButtons(j), cancel: cancelButton(j) };

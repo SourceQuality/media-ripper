@@ -59,7 +59,7 @@ const hero = (m, x) => {
 
 const panel = x => {
   const { v } = x, j = x.j || x.ended, open = opened(x), done = v.kind === 'read' && doneAt(v), gold = v.tone === 'you' && !x.phase || open && !j;
-  return `<section class="dv-next ${gold ? 'dv-gilt' : v.tone === 'bad' ? 'dv-fails' : ''} ${j ? 'dv-busy' : ''}" data-key="${esc(x.key)}" aria-label="${esc(x.name)}">${picture(j || x.want?.job, v.title)}${j && !seeks(v) ? '' : silver(seeks(v))}
+  return `<section class="dv-next ${gold ? 'dv-gilt' : v.tone === 'bad' ? 'dv-fails' : ''} ${j ? 'dv-busy' : ''}" data-key="${esc(x.key)}" aria-label="${esc(x.name)}">${picture(j || x.cover, v.title)}${j && !seeks(v) ? '' : silver(seeks(v))}
     <div class="dv-in">${who(x)}<p class="dv-word">${x.phase ? '<i class="dv-fly" aria-hidden="true"><i class="dv-mini"></i></i>' : ''}${esc(v.word)}</p><div class="dv-ask ${v.title.length > 16 ? 'dv-small' : ''}">${chrome(esc(v.title), { gold, small: j || v.title.length > 16, gleam: !j })}</div>${legends(v)}${setDots(x.set)}
       <div class="dv-row"><div class="dv-said">${said(v, 'dv-rp')}${done ? `<p class="dv-at"><b>${esc(done[0])}</b> ${esc(done[1])}${x.speed ? `, ${esc(fmtSpeed(x.speed))}` : ''}</p>` : ''}</div>${percent(v)}</div>${j && !seeks(v) ? parts(x) : ''}${x.list}${choices(x)}</div></section>`;
 };
