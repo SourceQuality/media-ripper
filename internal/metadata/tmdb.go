@@ -264,6 +264,9 @@ func (t *TMDB) Identify(ctx context.Context, hint Hint, disc DiscHints) (*Identi
 	if hint.Junk || hint.Query == "" {
 		return &Identity{Kind: KindUnknown, Hint: hint, Source: "tmdb"}, nil
 	}
+	if id, err := byVolume(ctx, t, hint, disc); id != nil {
+		return id, err
+	}
 	id := &Identity{Kind: KindUnknown, Hint: hint, Source: "tmdb", Season: hint.Season, Disc: hint.Disc}
 
 	// Decide the search order from the label and the shape of the disc.

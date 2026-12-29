@@ -80,6 +80,8 @@ For each drive, in a loop:
 3. **Identify** it: the volume label is cleaned up (`THE_MATRIX_1999`,
    `FRIENDS_S3_D2`, `WB_INCEPTION_BD`) and looked up on TMDB to get the
    movie's runtime or the season's episode list.
+   A volume or part (`DUNE_PART_2`) belongs to the title if there is such a
+   movie, and is the disc number otherwise.
 4. **Select** the right titles. Movies: the title whose length matches the
    TMDB runtime, with Blu-ray decoy playlists collapsed by segment map and
    the real one chosen by chapter count and segment order. TV: every title
@@ -422,6 +424,9 @@ comes from Sonarr when the series is in it, else from TMDB when
 can be played from the disc's page. While you *label* a disc nothing is ripped
 yet, so there the stills come from the disc itself: that takes an ffmpeg with
 libbluray, and works for playlists on Blu-rays, not for DVDs or lone clips.
+If no title was selected automatically, the longest one of 40 minutes or more
+(`selection.min_movie_duration`) is offered as the main movie. Ripping a movie
+disc without a main movie asks first: extras alone are not imported as a movie.
 
 **The picture while it rips.** The drive's panel shows a picture from the
 title being ripped, about every ten seconds. It never reads the disc: it is
