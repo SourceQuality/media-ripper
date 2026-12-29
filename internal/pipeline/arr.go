@@ -164,6 +164,12 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 			return err
 		}
 	}
+	aside := setAside(s, send, cfg.Selection.EpisodeVersion)
+	if len(aside) > 0 {
+		send = slices.DeleteFunc(send, func(p string) bool { return aside[p] })
+		outs = slices.DeleteFunc(slices.Clone(outs), func(o Output) bool { return aside[o.Path] })
+		s.Outputs = outs
+	}
 	res := arr.ImportResult{Rejected: map[string][]string{}, Held: map[string]arr.InPlace{}, ItemID: item.ID}
 	looks := &libraryLooks{m: m}
 	if len(send) == 0 {
@@ -243,7 +249,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 		}
 	}
 	found, err := foundInPlace(ctx, job, client, item, itemID, looks, func(o Output) bool {
-		return slices.ContainsFunc(expect, func(e Output) bool { return e.Path == o.Path }) && !held[o.Path]
+		return aside[o.Path] || slices.ContainsFunc(expect, func(e Output) bool { return e.Path == o.Path }) && !held[o.Path]
 	})
 	if err != nil {
 		return err
@@ -265,6 +271,12 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 	var in []string
 	markImports(job, func(o *Output) {
 		name := filepath.Base(o.Path)
+		if aside[o.Path] {
+			if !found[name] {
+				o.Import, o.Library, o.Lacks, o.Replace = "not imported: other version selected", nil, nil, false
+			}
+			return
+		}
 		if _, ok := res.Held[name]; ok {
 			return
 		}
@@ -283,6 +295,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 			o.Quality, o.Replace = "", false
 		}
 	})
+	markReplaced(job, in)
 	warnHeld(job)
 	for _, o := range job.Snapshot().Outputs {
 		if slices.Contains(in, o.Path) && len(o.Library) > 0 {
@@ -297,7 +310,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 	if len(refused) > 0 {
 		return fmt.Errorf("imported %d of %d files, rejected: %s", len(s.Outputs)-len(res.Rejected)-len(res.Held)-len(refused), len(s.Outputs), strings.Join(refused, ", "))
 	}
-	if len(res.Held) == 0 { // else they follow when a person has chosen
+	if len(res.Held)+len(aside) == 0 { // else they follow when a person has chosen
 		m.placeExtras(job, client, item)
 	}
 	return nil

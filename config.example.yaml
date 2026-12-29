@@ -145,6 +145,10 @@ selection:
   unidentified_strategy: longest
   # Treat a title about twice the episode length as a two-part episode.
   allow_double_episodes: true
+  # Some discs have every episode both with and without its intro. A library
+  # keeps one file per episode, so one is ripped: with_intro | no_intro. The
+  # other stays on the disc.
+  episode_version: with_intro
 
 postprocess:
   # none   = deliver exactly what MakeMKV wrote

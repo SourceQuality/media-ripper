@@ -67,6 +67,7 @@ const SECTIONS = [
     { title: 'Episodes', fields: [
       S('selection.tv_episode_tolerance', 'Runtime tolerance', 'float', { hint: '0.35 = 35%' }), S('selection.min_episode_duration', 'Minimum length', 'duration'),
       S('selection.allow_double_episodes', 'Allow double episodes', 'bool'),
+      S('selection.episode_version', 'Episode version', 'select', { basic: 1, options: [['with_intro', 'With intro'], ['no_intro', 'Without intro']], hint: 'For discs that have both' }),
     ] },
   ] },
   { title: 'Metadata', groups: [

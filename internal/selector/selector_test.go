@@ -234,7 +234,7 @@ func TestSelectFromCatalog(t *testing.T) {
 		1: {Type: "Extra", Title: "Rod Serling interview"},
 		2: {Type: "Episode", Title: "Perchance to Dream", Season: 1, Episode: 9},
 	}
-	sel, err := SelectFromCatalog(disc, id, entries, "TheDiscDB")
+	sel, err := SelectFromCatalog(disc, id, entries, "TheDiscDB", WithIntro)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestSelectFromCatalog(t *testing.T) {
 	}
 
 	movie := &makemkv.Disc{Titles: []*makemkv.Title{title(0, 100*time.Minute, 20, []int{1}, "00800.mpls"), title(1, 5*time.Minute, 1, []int{2}, "00010.mpls")}}
-	sel, err = SelectFromCatalog(movie, &metadata.Identity{Kind: metadata.KindMovie, Title: "x"}, map[int]CatalogEntry{0: {Type: "MainMovie"}, 1: {Type: "Trailer"}}, "TheDiscDB")
+	sel, err = SelectFromCatalog(movie, &metadata.Identity{Kind: metadata.KindMovie, Title: "x"}, map[int]CatalogEntry{0: {Type: "MainMovie"}, 1: {Type: "Trailer"}}, "TheDiscDB", WithIntro)
 	if err != nil || len(sel.Picks) != 1 || sel.Picks[0].Title.ID != 0 {
 		t.Fatalf("movie: %v %+v", err, sel)
 	}

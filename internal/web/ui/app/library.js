@@ -1,12 +1,14 @@
 // A rip that the library already has a file for: the choice between the two.
 // They have one name each, here and elsewhere: the new rip and the library file.
-import { $, $$, esc, post, jobURL, dialog, during, toast, contested, keepable, allCutOff, fileName, isTV, plural, fmtBytes, ripText, libraryText } from './lib.js';
+import { $, $$, esc, post, jobURL, dialog, during, toast, contested, keepable, allCutOff, fileName, isTV, plural, fmtBytes, ripText, libraryText, hasVersions } from './lib.js';
+import { chooseVersions } from './versions.js';
 
 // chooseFile shows both files of each title of a disc and does what a person
 // chooses. imported tells how an import went, done redraws the page.
 export const chooseFile = (j, imported, done) => {
   const outs = contested(j), keep = outs.filter(keepable), files = outs.flatMap(o => o.library);
   if (!outs.length) { done(); return; }
+  if (hasVersions(j)) { chooseVersions(j, imported, done); return; }
   const why = [...new Set(files.filter(f => f.unread).map(f => f.unread_why || ''))].filter(Boolean).join('; ');
   const sum = (list, sizes) => { const n = list.flatMap(sizes).reduce((a, b) => a + (b || 0), 0); return n ? `, ${fmtBytes(n)}` : ''; };
   const which = o => outs.length > 1 ? `${fileName(j, o)}, ` : ''; // of several titles

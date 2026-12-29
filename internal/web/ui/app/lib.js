@@ -191,7 +191,8 @@ export const picksOf = j => j.selection?.picks || [];
 export const importFailed = j => j.stage === 'done' && (j.outputs || []).some(o => /^not (imported|placed)/.test(o.import || ''));
 // The library has a file as good as this one: a person chooses.
 export const held = o => !o.extra && !!o.library?.length && !o.replace && /^not imported/.test(o.import || '');
-export const kept = o => o.import === 'library file kept';
+// Given up for the library's file, or for another version from the same disc.
+export const kept = o => ['library file kept', 'other version kept'].includes(o.import);
 // The two files of such a title: the new rip, and what the library has in its
 // place, or had.
 export const ripText = o => [o.quality, fmtBytes(o.size)].filter(Boolean).join(', ');
@@ -229,10 +230,14 @@ export const pickName = (p, j) => p.extra ? (p.extra_name || `Title ${p.title.id
   : p.episode ? (p.episode_title || '') : isMovie(j) ? heading(j) : (p.title.source_file || '');
 // A title's file by its episode, or by the disc's title.
 export const fileName = (j, o) => { const p = picksOf(j).find(p => p.title.id === o.title_id && !p.extra); return p?.episode ? pickCode(p) : heading(j); };
+// The disc's other files of the same episode, and whether a person has to
+// choose between such versions.
+export const versionsOf = (j, o) => picksOf(j).some(p => p.title.id === o.title_id && p.episode && !p.extra) ? j.outputs.filter(v => v.title_id !== o.title_id && !v.extra && fileName(j, v) === fileName(j, o)) : [];
+export const hasVersions = j => contested(j).some(o => versionsOf(j, o).some(v => !kept(v)));
 
 // What became of a disc, in a few words.
 export const outcome = j => {
-  const total = picksOf(j).length, all = j.outputs || [], outs = all.filter(o => !kept(o)), given = all.length - outs.length, unit = isTV(j) ? 'episode' : 'title';
+  const total = picksOf(j).length, all = j.outputs || [], outs = all.filter(o => !kept(o)), given = all.filter(o => o.import === 'library file kept').length, unit = isTV(j) ? 'episode' : 'title';
   if (j.contribute && j.stage === 'done') return { mark: 'done', text: 'Saved for TheDiscDB, not ripped' };
   if (waitingPart(j)) return { mark: 'part', text: `Disc ${j.part.number} of ${j.part.total} ripped` };
   if (j.part?.state === 'joined' && !all.some(o => !o.extra)) return { mark: 'done', text: 'Joined with other discs' };

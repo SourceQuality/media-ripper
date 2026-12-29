@@ -136,7 +136,7 @@ const labelForm = (j, previews) => {
           <input data-f="name" type="text" value="${esc(l.name || '')}" placeholder="${esc(NAME_HINT[l.kind] || '')}" aria-label="Name"${l.kind === 'skip' ? ' hidden' : ''}></div>
         <div class="pics">${stillsHTML(j, id, l.duration, [0], playable ? '' : previews ? 'No preview available' : ' ')}${officialHTML}</div><div data-player></div></li>`;
       }).join('')}</ul></section></div>
-    <aside class="glass result-box" aria-label="Rip summary"><h2 data-head></h2><ul data-files></ul>
+    <aside class="glass result-box" aria-label="Rip summary"><h2 data-head></h2><ul data-files></ul><p class="small care" data-twice role="status"></p>
       <div class="actions column"><button class="you" data-decide="rip">Rip selected</button><button type="button" data-decide="contribute">TheDiscDB only</button><button type="button" data-decide="eject">Eject without ripping</button></div></aside>
   </form>`;
 };
@@ -165,8 +165,10 @@ const wireLabels = (form, j, refresh) => {
       const what = k === 'main' ? [filmName(id), name].filter(Boolean).join(', ') : k === 'episode' ? `S${pad(f(li, 'season').value)}E${pad(f(li, 'episode').value || 0)}${name ? ' ' + name : ''}` : name || `Title ${li.dataset.title}`;
       return `<li><span>${esc(what || `Title ${li.dataset.title}`)}</span><span class="dim">${esc(k === 'extra' ? f(li, 'category').selectedOptions[0].text : k === 'main' ? 'Movie' : f(li, 'kind').selectedOptions[0].text)}</span></li>`;
     }).join('');
+    const eps = on.filter(li => f(li, 'kind').value === 'episode' && +f(li, 'episode').value).map(li => `S${pad(f(li, 'season').value)}E${pad(f(li, 'episode').value)}`), twice = eps.find((c, i) => eps.indexOf(c) !== i);
+    $('[data-twice]', form).textContent = twice ? `${twice} is selected twice.` : '';
     const go = $('[data-decide="rip"]', form);
-    if (!('busy' in go.dataset)) go.disabled = !on.length;
+    if (!('busy' in go.dataset)) go.disabled = !on.length || !!twice;
   };
   form.addEventListener('input', show); form.addEventListener('change', show); show();
   const labels = () => rows.map(li => {

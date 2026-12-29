@@ -304,8 +304,8 @@ func (m *Manager) titleProblem(s Job) error {
 		if len(mainOutputs(s.Outputs)) == 0 {
 			return errors.New("no files were copied")
 		}
-		if slices.ContainsFunc(s.Outputs, func(o Output) bool { return o.Import == libraryKept }) {
-			return errors.New("rip was deleted, library file kept")
+		if n := slices.IndexFunc(s.Outputs, Output.givenUp); n >= 0 {
+			return errors.New("rip was deleted, " + s.Outputs[n].Import)
 		}
 	case StageFailed, StageCancelled, StageSkipped:
 		return fmt.Errorf("nothing to change, disc was %s", s.Stage)
