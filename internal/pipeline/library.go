@@ -28,9 +28,11 @@ type AppFile struct {
 	Size    int64  `json:"size"`
 	Quality string `json:"quality,omitempty"`
 	// CutOff says that the file is not whole, Unread that it could not be
-	// checked for that: this machine does not see it, or the share hangs.
-	CutOff bool `json:"cut_off,omitempty"`
-	Unread bool `json:"unread,omitempty"`
+	// checked for that, and Why: this machine does not see it, or the share
+	// hangs.
+	CutOff bool   `json:"cut_off,omitempty"`
+	Unread bool   `json:"unread,omitempty"`
+	Why    string `json:"unread_why,omitempty"`
 	// OnDisk is a cut-off file's size on the disk. The app's record may
 	// still give another.
 	OnDisk int64 `json:"on_disk,omitempty"`
@@ -56,11 +58,9 @@ func (o Output) keepable() bool {
 // libraryCutOff reports whether the library has only a part of the file.
 func (o Output) libraryCutOff() bool { return slices.ContainsFunc(o.Library, cutOffFile) }
 
-// unsure reports whether the library may have only the first part of the file:
-// what it has is smaller, and could not be checked.
-func (o Output) unsure() bool {
-	return slices.ContainsFunc(o.Library, func(f AppFile) bool { return f.Unread && f.Size < o.Size })
-}
+// unsure reports whether the library may have only a part of a file: it could
+// not be checked. A size says nothing, a larger file can be cut off as well.
+func (o Output) unsure() bool { return slices.ContainsFunc(o.Library, unreadFile) }
 
 // sameChoice reports whether a disc still waits for a choice between the
 // library files that a person was shown. Others may have come since.
@@ -83,15 +83,19 @@ func (o Output) shown(files []arr.File) bool {
 	})
 }
 
+// alreadyInLibrary begins the warning about files that wait for a choice. The
+// page has one name for each of the two: the new rip and the library file.
+const alreadyInLibrary = "already in library"
+
 // hold has a file wait for a person to choose between it and the library's.
-func (o *Output) hold(kind arr.Kind, library []AppFile, lacks []string) {
+func (o *Output) hold(library []AppFile, lacks []string) {
 	for i, f := range library { // one found cut off stays so while it can't be read
 		if n := slices.IndexFunc(o.Library, func(w AppFile) bool { return w.CutOff && w.ID == f.ID && w.Size == f.Size }); f.Unread && n >= 0 {
 			library[i] = o.Library[n]
 		}
 	}
 	o.Library, o.Lacks, o.Replace = library, lacks, false
-	o.Import = fmt.Sprintf("not imported: %s already has %s", appName(kind), describeLibrary(library))
+	o.Import = "not imported: " + alreadyInLibrary + " as " + describeLibrary(library)
 	if len(lacks) > 0 {
 		o.Import += ", but not " + strings.Join(lacks, ", ")
 	}
@@ -127,23 +131,29 @@ type libraryLooks struct {
 	away error
 }
 
-// at are libraryFiles that are still in the library. An import that was
+// at are libraryFiles of an item that are still in the library. An import that was
 // interrupted while the app copied can leave the first part of a file there.
 // The app lists that by the quality in its name, as if it was whole. It only
 // shows where this machine sees the library. The error is errLibraryAway when
 // the library did not answer in time; nothing is said of its files then.
-func (l *libraryLooks) at(client *arr.Client, list []arr.File) ([]AppFile, error) {
+func (l *libraryLooks) at(client *arr.Client, item arr.Item, list []arr.File) ([]AppFile, error) {
 	out := libraryFiles(list)
 	for i, f := range out {
 		var cut bool
 		var size int64
 		var unread error
-		if l.away == nil && !l.m.lookWithin(libraryCheckWait, func() { cut, size, unread = mkv.CutOff(client.LocalPath(f.Path)) }) {
+		if l.away == nil && !l.m.lookWithin(libraryCheckWait, func() {
+			if cut, size, unread = mkv.CutOff(client.LocalPath(f.Path)); unread != nil {
+				unread = whyUnread(client, cmp.Or(item.Root(), arr.ParentOf(arr.ParentOf(f.Path))), f.Path, unread)
+			}
+		}) {
 			l.away = errLibraryAway
 		}
 		switch {
-		case l.away != nil || unread != nil:
-			out[i].Unread = true
+		case l.away != nil:
+			out[i].Unread, out[i].Why = true, l.away.Error()
+		case unread != nil:
+			out[i].Unread, out[i].Why = true, unread.Error()
 		case cut:
 			out[i].CutOff, out[i].OnDisk = true, size
 		}
@@ -151,12 +161,9 @@ func (l *libraryLooks) at(client *arr.Client, list []arr.File) ([]AppFile, error
 	return out, l.away
 }
 
-var (
-	errLibraryAway = errors.New("library folder is not responding")
-	errUnreadable  = errors.New("cannot read")
-)
-
 func cutOffFile(f AppFile) bool { return f.CutOff }
+
+func unreadFile(f AppFile) bool { return f.Unread }
 
 // replaceIDs are the library's files that go for the job's: ids and sizes.
 func replaceIDs(outs []Output) map[int]int64 {
@@ -197,15 +204,14 @@ func appName(kind arr.Kind) string {
 	return "Radarr"
 }
 
-// warnHeld adds a warning for the files held back. It starts with the app's
-// name, so that it goes with the next try.
-func warnHeld(job *Job, kind arr.Kind) {
+// warnHeld adds a warning for the files held back.
+func warnHeld(job *Job) {
 	s := job.Snapshot()
 	held := heldOutputs(s)
 	if len(held) == 0 {
 		return
 	}
-	what := describeLibrary(held[0].Library)
+	what := " as " + describeLibrary(held[0].Library)
 	var episodes []string
 	for _, o := range held {
 		if season, n := episodeOf(s, o); n > 0 {
@@ -213,9 +219,9 @@ func warnHeld(job *Job, kind arr.Kind) {
 		}
 	}
 	if len(episodes) > 0 {
-		what = strings.Join(episodes, ", ")
+		what = ": " + strings.Join(episodes, ", ")
 	}
-	job.warn(fmt.Sprintf("%s already has %s", kind, what))
+	job.warn(alreadyInLibrary + what)
 }
 
 // heldWarnings brings the warnings about files that are held back up to date.
@@ -225,9 +231,15 @@ func heldWarnings(job *Job, kind arr.Kind) {
 		if onlyHeld(*j) {
 			j.Warnings = withoutApp(j.Warnings, kind)
 		}
-		j.Warnings = slices.DeleteFunc(slices.Clone(j.Warnings), func(w string) bool { return strings.HasPrefix(w, string(kind)+" already has ") })
+		j.Warnings = slices.DeleteFunc(slices.Clone(j.Warnings), func(w string) bool { return isHeldWarning(w, kind) })
 	})
-	warnHeld(job, kind)
+	warnHeld(job)
+}
+
+// isHeldWarning knows those of v0.26 and v0.27 too, such as "radarr already has
+// Remux-1080p, 31.2 GB".
+func isHeldWarning(w string, kind arr.Kind) bool {
+	return strings.HasPrefix(w, alreadyInLibrary) || strings.HasPrefix(w, string(kind)+" already has ")
 }
 
 var (
@@ -360,7 +372,7 @@ func (m *Manager) KeepLibrary(ctx context.Context, id string, shown []AppFile) (
 			break
 		}
 		removeEmptyUpTo(filepath.Dir(o.Path), m.stagingRoot())
-		job.logf("%s deleted, %s keeps %s", filepath.Base(o.Path), client.Kind, describeLibrary(o.Library))
+		job.logf("%s deleted, library file kept: %s", filepath.Base(o.Path), describeLibrary(o.Library))
 		job.set(func(j *Job) { j.Outputs[i].Import, j.Outputs[i].Replace = libraryKept, false })
 	}
 	job.set(func(j *Job) { j.Warnings = importWarnings(*j, client.Kind) })
@@ -378,45 +390,44 @@ func (m *Manager) KeepLibrary(ctx context.Context, id string, shown []AppFile) (
 // them on its disk, whole, for every episode of this one. o is brought up to
 // date with what the app has now.
 func (m *Manager) whyNotGiveUp(ctx context.Context, lib *appFiles, client *arr.Client, t *heldTitle, s Job, o *Output) (string, error) {
-	app, was := appName(client.Kind), describeLibrary(o.Library)
+	gone := "library no longer has " + describeLibrary(o.Library)
 	looks := &libraryLooks{m: m}
 	files, lacks := t.inPlaceOf(s, *o)
 	switch {
 	case len(files) == 0:
-		why := fmt.Sprintf("%s no longer has %s", app, was)
-		o.Library, o.Lacks, o.Quality, o.Replace, o.Import = nil, nil, "", false, "not imported: "+why
-		return why, nil
+		o.Library, o.Lacks, o.Quality, o.Replace, o.Import = nil, nil, "", false, "not imported: "+gone
+		return gone, nil
 	case !o.shown(files):
-		library, _ := looks.at(client, files)
-		o.hold(client.Kind, library, lacks)
-		return app + " has another file now", nil
+		library, _ := looks.at(client, t.item, files)
+		o.hold(library, lacks)
+		return "library has another file now", nil
 	}
 	for _, f := range files {
 		if ok, err := lib.onDisk(ctx, client, f); err != nil {
 			return "", err
 		} else if !ok {
-			return fmt.Sprintf("%s no longer has %s", app, was), nil
+			return gone, nil
 		}
 		if m.inStaging(client, f, *o) {
-			return fmt.Sprintf("%s uses the staged file of %s", app, filepath.Base(o.Path)), nil
+			return "library file is in the staging folder", nil
 		}
 	}
-	now, err := looks.at(client, files)
+	now, err := looks.at(client, t.item, files)
 	if err != nil {
 		return "", fmt.Errorf("%w, nothing deleted", err)
 	}
 	is := *o
-	is.hold(client.Kind, now, lacks)
+	is.hold(now, lacks)
 	if !slices.Equal(lacks, o.Lacks) || is.libraryCutOff() != o.libraryCutOff() || is.unsure() != o.unsure() {
 		*o = is
 	}
 	switch {
 	case len(is.Lacks) > 0:
-		return fmt.Sprintf("%s has no %s", app, strings.Join(is.Lacks, ", ")), nil
+		return "library has no " + strings.Join(is.Lacks, ", "), nil
 	case is.libraryCutOff():
-		return app + "'s file is incomplete", nil
+		return "library file is incomplete", nil
 	case is.unsure():
-		return fmt.Sprintf("could not check whether %s's file is complete", app), nil
+		return "library file not checked: " + is.Library[slices.IndexFunc(is.Library, unreadFile)].Why, nil
 	}
 	return "", nil
 }

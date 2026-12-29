@@ -192,13 +192,14 @@ export const importFailed = j => j.stage === 'done' && (j.outputs || []).some(o 
 // The library has a file as good as this one: a person chooses.
 export const held = o => !o.extra && !!o.library?.length && !o.replace && /^not imported/.test(o.import || '');
 export const kept = o => o.import === 'library file kept';
-// What the library has in a file's place, or had.
+// The two files of such a title: the new rip, and what the library has in its
+// place, or had.
+export const ripText = o => [o.quality, fmtBytes(o.size)].filter(Boolean).join(', ');
 export const libraryText = (o, now = true) => o.library.map(f => [f.quality, fmtBytes(f.on_disk || f.size), f.cut_off ? 'incomplete' : now && f.unread && 'not checked'].filter(Boolean).join(', ')).join(' and ') + (o.library_lacks?.length ? `, no ${listWords(o.library_lacks)}` : '');
 // The titles that wait for a choice, or whose replacement failed.
 export const contested = j => (j.outputs || []).filter(o => !o.extra && o.library?.length && /^not imported/.test(o.import || ''));
-// The library's file can stay in place of the rip: it is whole, or at least
-// no smaller where that could not be checked.
-export const keepable = o => !o.library_lacks?.length && !o.library.some(f => f.cut_off || f.unread && f.size < o.size);
+// The library's file can stay in place of the rip: it was checked and is whole.
+export const keepable = o => !o.library_lacks?.length && !o.library.some(f => f.cut_off || f.unread);
 export const chooseText = j => { const outs = contested(j); return `${outs.some(keepable) ? 'Choose' : 'Replace'} file${outs.length > 1 ? 's' : ''}`; };
 // All that the library has of these titles is a part of the file, as an
 // interrupted import leaves it.

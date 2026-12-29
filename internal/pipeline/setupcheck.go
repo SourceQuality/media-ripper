@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -40,8 +41,8 @@ func (m *Manager) SetupCheck(ctx context.Context) []SetupItem {
 			}
 			return SetupItem{"Working folder", "ok", fmt.Sprintf("%s, %s free", cfg.Workspace, gb(free))}
 		},
-		func() SetupItem { return checkApp(ctx, "Radarr", rt.radarr) },
-		func() SetupItem { return checkApp(ctx, "Sonarr", rt.sonarr) },
+		func() SetupItem { return m.checkApp(ctx, "Radarr", rt.radarr) },
+		func() SetupItem { return m.checkApp(ctx, "Sonarr", rt.sonarr) },
 		func() SetupItem { return m.checkSheet(ctx, cfg) },
 		func() SetupItem {
 			if cfg.Metadata.Provider != "none" && (cfg.Metadata.TMDBAPIKey != "" || rt.radarr != nil || rt.sonarr != nil) {
@@ -139,7 +140,7 @@ func (m *Manager) checkLibrary() SetupItem {
 	return SetupItem{"Library folder", "bad", st.Path + ": " + st.Error}
 }
 
-func checkApp(ctx context.Context, name string, c *arr.Client) SetupItem {
+func (m *Manager) checkApp(ctx context.Context, name string, c *arr.Client) SetupItem {
 	if c == nil {
 		return SetupItem{name, "off", "not configured"}
 	}
@@ -157,6 +158,15 @@ func checkApp(ctx context.Context, name string, c *arr.Client) SetupItem {
 		if !found {
 			return SetupItem{name, "warn", fmt.Sprintf("root folder %s not found, available: %s", c.Cfg.RootFolder, strings.Join(a.RootFolders, ", "))}
 		}
+	}
+	var gone []string
+	for _, r := range a.RootFolders {
+		if err := m.findLibraryFolder(c, strings.TrimRight(r, `/\`)); err != nil {
+			gone = append(gone, err.Error())
+		}
+	}
+	if len(gone) > 0 {
+		return SetupItem{name, "warn", strings.Join(slices.Compact(gone), "; ")}
 	}
 	return SetupItem{name, "ok", "version " + a.Version}
 }
