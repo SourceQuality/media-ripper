@@ -222,6 +222,7 @@ document.addEventListener('click', e => {
   if (!b) return;
   const name = b.dataset.do;
   if (actions[name]) actions[name](b);
+  else if (skin?.actions?.[name]) { skin.actions[name](b); draw(); }
   else if (discs.actions[name]) discs.actions[name](b, s, reload);
   else if (checklist.actions[name]) checklist.actions[name](b, s, loadList, draw);
   else if (discPage.actions[name]) discPage.actions[name](b, detail, reload);
