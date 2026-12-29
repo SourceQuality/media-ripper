@@ -88,6 +88,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/film-sets", s.filmSets)
 	mux.HandleFunc("POST /api/film-sets/{id}/finish", s.finishFilmSet)
 	mux.HandleFunc("POST /api/film-sets/{id}/discs", s.filmSetDiscs)
+	mux.HandleFunc("POST /api/film-sets/{id}/done", s.filmSetDone)
 	mux.HandleFunc("DELETE /api/film-sets/{id}", s.forgetFilmSet)
 	mux.HandleFunc("GET /api/setup-check", s.setupCheck)
 	mux.HandleFunc("POST /api/update/check", s.checkUpdate)
@@ -523,6 +524,17 @@ func (s *Server) filmSetDiscs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// filmSetDone closes a film that was finished outside Media Ripper; its files
+// stay.
+func (s *Server) filmSetDone(w http.ResponseWriter, r *http.Request) {
+	done, err := s.Manager.MarkFilmDone(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, done)
 }
 
 // forgetFilmSet stops waiting for a film's discs; its files stay.

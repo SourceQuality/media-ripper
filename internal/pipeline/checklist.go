@@ -458,6 +458,7 @@ func (m *Manager) rippedHere() (rippedDiscs, error) {
 		}
 		x := &RippedHere{JobID: j.ID, At: cmp.Or(j.FinishedAt, j.StartedAt), kept: true}
 		got := j.Backup != nil && len(j.Outputs) == 0 // only a full copy was asked for
+		got = got || j.Part != nil && j.Part.Marked
 		for _, o := range j.Outputs {
 			if o.Extra == "" && !strings.HasPrefix(o.Import, "not ") {
 				got = true

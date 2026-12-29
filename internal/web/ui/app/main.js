@@ -203,6 +203,11 @@ const actions = {
     during(b, 'Starting…', async () => { await post(film(b, '/finish')); toast('Joining discs'); reload(); });
   },
   'film-more': b => during(b, '', async () => { await post(film(b, '/discs'), { total: +b.dataset.total }); reload(); }),
+  'film-done': async b => {
+    const { name, has } = b.dataset;
+    if (!await ask(`Mark ${name} as done?`, `${has ? `In Radarr: ${has}.` : 'The discs will not be joined.'} Ripped discs in the staging folder are kept. This cannot be undone.`, 'Mark as done')) return;
+    during(b, '', async () => { const r = await post(film(b, '/done')); toast(`Marked as done${r.folder ? `. Files: ${r.folder}` : ''}`); reload(); });
+  },
   'film-forget': async b => {
     if (!await ask(`Remove ${b.dataset.name}?`, 'The discs will not be joined. Files stay in the staging folder. This cannot be undone.', 'Remove', true)) return;
     during(b, '', async () => { const r = await api('DELETE', film(b)); toast(`Removed. Files: ${r.folder}`); reload(); });
