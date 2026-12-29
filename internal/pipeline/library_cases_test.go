@@ -521,6 +521,44 @@ func TestExtrasWithoutPathMapping(t *testing.T) {
 	}
 }
 
+// Another try places what is left, and leaves the extras that are in the
+// library alone.
+func TestExtrasPlacedOnce(t *testing.T) {
+	e, app := twoFilms(t)
+	ctx := context.Background()
+	dir := app.add(1, true)["path"].(string)
+	j := e.failed(t, "film", film("Wrong Movie", 2000, 1), "not imported: http 503", "Wrong Movie (2000)/a.mkv", 1000, "_extras/film/Making Of.mkv", 50, "_extras/film/Trailer.mkv", 60)
+	j.Outputs[1].Extra, j.Outputs[1].Import = "Featurettes", ""
+	j.Outputs[2].Extra, j.Outputs[2].Import = "Trailers", ""
+	e.bluray(t, j)
+	e.cfg.Output.Overwrite = true
+	e.set(t)
+	inTheWay := filepath.Join(dir, "Trailers", "Trailer.mkv", "x")
+	if err := os.MkdirAll(inTheWay, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	placed := filepath.Join(dir, "Featurettes", "Making Of.mkv")
+	r, err := e.m.RetryImport(ctx, "film")
+	if err != nil || r.Outputs[1].Path != placed || r.Outputs[1].Import != "" || !strings.HasPrefix(r.Outputs[2].Import, "not placed: ") {
+		t.Fatalf("%v %+v", err, r.Outputs)
+	}
+	root := e.cfg.Arr.Radarr.PathMap
+	e.cfg.Arr.Radarr.PathMap = map[string]string{filepath.Join(e.out, "nowhere"): app.root}
+	e.set(t)
+	if r, err = e.m.RetryImport(ctx, "film"); err != nil || r.Outputs[1].Import != "" || !strings.HasPrefix(r.Outputs[2].Import, "not placed: library folder ") {
+		t.Fatalf("%v %+v", err, r.Outputs)
+	}
+	e.cfg.Arr.Radarr.PathMap, e.cfg.Output.Overwrite = root, false
+	e.set(t)
+	if err := os.RemoveAll(filepath.Dir(inTheWay)); err != nil {
+		t.Fatal(err)
+	}
+	r, err = e.m.RetryImport(ctx, "film")
+	if err != nil || importFailed(r) || len(r.Warnings) > 0 || r.Outputs[1].Path != placed || !exists(placed) || !exists(filepath.Dir(inTheWay)) {
+		t.Fatalf("%v %+v %q", err, r.Outputs, r.Warnings)
+	}
+}
+
 // The message names the path_map line that is missing, and Setup check warns
 // before a rip needs it.
 func TestMissingPathMapping(t *testing.T) {

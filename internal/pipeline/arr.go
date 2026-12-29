@@ -346,8 +346,9 @@ func foundInPlace(ctx context.Context, job *Job, client *arr.Client, item arr.It
 func markPlaced(job *Job, kind arr.Kind, why string) {
 	job.warn(fmt.Sprintf("%s: extras not placed: %s", kind, strings.TrimPrefix(why, "not placed: ")))
 	job.set(func(j *Job) {
+		staging := filepath.Join("/", extrasSubdir, filepath.Base(j.ID)) + "/"
 		for i := range j.Outputs {
-			if j.Outputs[i].Extra != "" {
+			if j.Outputs[i].Extra != "" && strings.Contains(j.Outputs[i].Path, staging) {
 				j.Outputs[i].Import = why
 			}
 		}
@@ -411,9 +412,13 @@ func (m *Manager) placeExtras(job *Job, client *arr.Client, item arr.Item) {
 	failed := map[string]string{}
 	for _, o := range extras {
 		if _, err := os.Stat(o.Path); err != nil {
-			continue // placed before
+			continue
 		}
 		dst := filepath.Join(lib, o.Extra, filepath.Base(o.Path))
+		if dst == o.Path {
+			moved[o.Path] = dst // by an earlier try
+			continue
+		}
 		if !cfg.Output.Overwrite {
 			dst = uniquePath(dst)
 		}
