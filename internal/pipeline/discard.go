@@ -98,11 +98,7 @@ func (m *Manager) awaitDisc(now, was Job, missing needsDisc) (Job, error) {
 		return Job{}, err
 	}
 	// The season goes on after the episodes that this disc was just given.
-	if next := now.Selection.NextEpisode; b.Kind == metadata.KindTV && next > m.deps.Store.NextEpisode(seriesKey(b), b.Season) {
-		if err := m.deps.Store.SetNextEpisode(seriesKey(b), b.Season, next, b.Disc); err != nil {
-			m.log.Warn("record series progress", "job", s.ID, "err", err)
-		}
-	}
+	m.countEpisodes(now, true)
 	return s, nil
 }
 
@@ -186,11 +182,10 @@ func (m *Manager) uncountEpisodes(s Job) {
 			first = p.Episode
 		}
 	}
-	series, season := seriesKey(s.Identity), s.Identity.Season
-	if first == 0 || m.deps.Store.NextEpisode(series, season) != s.Selection.NextEpisode {
+	if first == 0 {
 		return
 	}
-	if err := m.deps.Store.SetNextEpisode(series, season, first, max(s.Identity.Disc-1, 0)); err != nil {
+	if err := m.deps.Store.Rewind(seriesKey(s.Identity), s.Identity.Season, s.Selection.NextEpisode, first, max(s.Identity.Disc-1, 0)); err != nil {
 		m.log.Warn("record series progress", "job", s.ID, "err", err)
 	}
 }

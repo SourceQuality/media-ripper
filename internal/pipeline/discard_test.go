@@ -35,7 +35,7 @@ func (e *env) recordOf(t *testing.T, id string) Job {
 	return e.waitHistory(t, func(j Job) bool { return j.ID == id })
 }
 
-func episodes(labels ...int) (out []TitleLabel) {
+func episodeLabels(labels ...int) (out []TitleLabel) {
 	for i := 0; i < len(labels); i += 2 {
 		out = append(out, TitleLabel{TitleID: labels[i], Kind: LabelEpisode, Episode: labels[i+1], Rip: labels[i+1] > 0})
 	}
@@ -67,7 +67,7 @@ func TestDiscardThenImport(t *testing.T) {
 	}
 	// The two episodes the other way round.
 	edit := toTV
-	edit.Labels = episodes(1, 2, 2, 1)
+	edit.Labels = episodeLabels(1, 2, 2, 1)
 	done, err := e.m.ApproveReview(context.Background(), j.ID, &edit)
 	if err != nil || done.Stage != StageDone || len(done.Warnings) > 0 {
 		t.Fatalf("%v: %s %q", err, done.Stage, done.Warnings)
@@ -148,7 +148,7 @@ func TestReviewRenames(t *testing.T) {
 			t.Fatal("a failed review does not wait any more")
 		}
 		edit = toTV
-		edit.Labels = episodes(1, 0, 2, 1)
+		edit.Labels = episodeLabels(1, 0, 2, 1)
 		done, err := e.m.ApproveReview(ctx, j.ID, &edit)
 		if err != nil || len(done.Outputs) != 1 || done.Outputs[0].Import != "imported" || !strings.Contains(done.Outputs[0].Path, "S01E01") {
 			t.Fatalf("%v %+v", err, done.Outputs)
@@ -157,7 +157,7 @@ func TestReviewRenames(t *testing.T) {
 	t.Run("left out", func(t *testing.T) {
 		e, _, _, j := heldFriends(t)
 		edit := toTV
-		edit.Labels = episodes(1, 0, 2, 1)
+		edit.Labels = episodeLabels(1, 0, 2, 1)
 		done, err := e.m.ApproveReview(ctx, j.ID, &edit)
 		if err != nil || len(done.Outputs) != 1 || done.Outputs[0].Import != "imported" {
 			t.Fatalf("%v %+v", err, done.Outputs)
@@ -171,7 +171,7 @@ func TestReviewRenames(t *testing.T) {
 		inTheWay := strings.Replace(j.Outputs[1].Path, "S01E02", "S01E03", 1)
 		write(t, inTheWay, 7)
 		edit := toTV
-		edit.Labels = episodes(1, 2, 2, 3)
+		edit.Labels = episodeLabels(1, 2, 2, 3)
 		done, err := e.m.ApproveReview(ctx, j.ID, &edit)
 		if err != nil || len(done.Outputs) != 2 || done.Outputs[1].Import != "imported" {
 			t.Fatalf("%v %+v", err, done.Outputs)
@@ -210,7 +210,7 @@ func TestReripIsAsked(t *testing.T) {
 	ctx := context.Background()
 	e, _, _, j := heldFriends(t)
 	edit := toTV
-	edit.Labels = append(episodes(1, 1, 2, 2), TitleLabel{TitleID: 0, Kind: LabelEpisode, Episode: 3, EpisodeEnd: 4, Rip: true})
+	edit.Labels = append(episodeLabels(1, 1, 2, 2), TitleLabel{TitleID: 0, Kind: LabelEpisode, Episode: 3, EpisodeEnd: 4, Rip: true})
 	if _, err := e.m.ApproveReview(ctx, j.ID, &edit); err == nil || err.Error() != "file not found: title 0" || len(e.m.Reviews()) != 1 {
 		t.Fatal(err)
 	}
