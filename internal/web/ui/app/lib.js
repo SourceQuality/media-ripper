@@ -169,6 +169,8 @@ export const inRadarr = f => f.in_radarr ? [f.in_radarr.quality, fmtBytes(f.in_r
 export const doneButton = (f, main) => `<button${main ? ' class="you"' : ''} data-do="film-done" data-id="${esc(f.id)}" data-name="${esc(filmName(f))}" data-has="${esc(inRadarr(f))}">Mark as done</button>`;
 const withYear = (t, y) => y ? `${t} (${y})` : t;
 export const filmName = f => withYear(f.title, f.year);
+// The first disc a film still needs that is not being ripped or copied.
+export const nextDisc = f => f.missing.find(n => !(f.coming || []).includes(n));
 
 // The cut of a movie with one title, e.g. Final Cut, or of one of its files.
 export const editionOf = (j, o) => {

@@ -175,7 +175,7 @@ const live = {}, KEEP = 3, APART = 90;
 let tuned = '';
 export const tune = path => { tuned = path; };
 
-const ripping = s => s.status.drives.filter(d => d.job && d.job.stage === 'ripping' && !d.last_error);
+const ripping = s => s.status.drives.filter(d => d.job && d.job.stage === 'ripping' && !d.job.waiting_space && !d.last_error);
 const onScreen = s => { const all = ripping(s); return all.find(d => d.path === tuned) || all[0]; };
 const caption = (j, p) => {
   const pick = picksOf(j).find(x => x.title.id === p.title), what = pick?.episode ? `, episode ${pick.episode}` : '';

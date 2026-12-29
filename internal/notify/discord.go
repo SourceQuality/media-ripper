@@ -165,6 +165,10 @@ func (d *Discord) panel(ev Event) *panel.State {
 	case "part":
 		still("label", "NEXT DISC", "you")
 		p.Percent = -1
+		if ev.NoneMissing {
+			still("done", "DONE", "")
+			p.Percent = 100
+		}
 	case "done":
 		still("done", "DONE", "")
 		p.Percent = 100
@@ -394,7 +398,7 @@ func discordEmbed(ev Event) map[string]any {
 		field(itemsHeading(ev.Items), strings.Join(ev.Items, "\n"), false)
 	case "ready":
 		e["title"], e["color"] = "Insert next disc", colorGreen
-		e["description"] = fmt.Sprintf("**%s** ripped. Copying to library.", name)
+		e["description"] = fmt.Sprintf("**%s** ripped.", name)
 		if ev.Summary != "" {
 			e["description"] = ev.Summary
 		}
@@ -424,6 +428,9 @@ func discordEmbed(ev Event) map[string]any {
 		field(itemsHeading(ev.Items), strings.Join(ev.Items, "\n"), false)
 	case "part":
 		e["title"], e["color"] = "💿 Next disc needed: "+name, colorBlue
+		if ev.NoneMissing {
+			e["title"] = "💿 Disc ripped: " + name
+		}
 		e["description"] = strings.TrimSpace(ev.Match + "\n**" + ev.Summary + "**")
 		field(itemsHeading(ev.Items), strings.Join(ev.Items, "\n"), false)
 		field("Warnings", strings.Join(ev.Warnings, "\n"), false)

@@ -135,6 +135,9 @@ func progressSummary(s Job) string {
 	done := len(s.Outputs)
 	switch s.Stage {
 	case StageRipping:
+		if s.WaitingSpace {
+			return "Waiting for disk space"
+		}
 		for _, a := range s.Activities {
 			if a.Kind == "backup" {
 				return fmt.Sprintf("Backing up disc · %d of %d copied", done, total)
@@ -146,6 +149,12 @@ func progressSummary(s Job) string {
 			if a.Kind == "join" {
 				return fmt.Sprintf("Joining discs · %d%%", int(max(a.Percent, 0)))
 			}
+		}
+		if s.WaitingSpace {
+			return fmt.Sprintf("Waiting for disk space · %d of %d copied", done, total)
+		}
+		if s.Message == waitingForCopy {
+			return fmt.Sprintf("Waiting to copy · %d of %d copied", done, total)
 		}
 		return fmt.Sprintf("Copying to library · %d of %d copied", done, total)
 	case StageHandoff:

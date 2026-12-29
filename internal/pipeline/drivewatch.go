@@ -210,9 +210,12 @@ func (r *runner) retryEject(ctx context.Context, d drive.Drive, st drive.Status)
 }
 
 // awaitEject reports whether a job's disc is out. If its eject failed, it
-// gives retryEject a moment.
-func (m *Manager) awaitEject(ctx context.Context, job *Job) bool {
-	late := time.After(ejectWait)
+// gives retryEject a moment, or until over is closed if that is not nil.
+func (m *Manager) awaitEject(ctx context.Context, job *Job, over <-chan struct{}) bool {
+	var late <-chan time.Time
+	if over == nil {
+		late = time.After(ejectWait)
+	}
 	for {
 		out, failed := false, false
 		job.set(func(j *Job) { out, failed = j.Ejected, j.ejectPending || j.ejectTries > 0 })
@@ -223,6 +226,8 @@ func (m *Manager) awaitEject(ctx context.Context, job *Job) bool {
 		case <-ctx.Done():
 			return false
 		case <-late:
+			return false
+		case <-over:
 			return false
 		case <-time.After(driveWatchEvery):
 		}
@@ -240,7 +245,7 @@ func (m *Manager) readyEvent(job *Job) notify.Event {
 		ev.Summary = fmt.Sprintf("**%s** skipped.", displayTitleSnap(snap))
 	case StageDone, StageReview, StageCancelled:
 		ev.Summary = fmt.Sprintf("**%s** finished.", displayTitleSnap(snap))
-		if line := m.partLine(snap); line != "" && snap.Stage == StageDone {
+		if line, _ := m.partLine(snap); line != "" && snap.Stage == StageDone {
 			ev.Summary = fmt.Sprintf("**%s** ripped. %s", displayTitleSnap(snap), line)
 		}
 	}

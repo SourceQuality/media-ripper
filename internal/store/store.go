@@ -90,6 +90,17 @@ type SeriesProgress struct {
 	NextEpisode int       `json:"next_episode"`
 	LastDisc    int       `json:"last_disc,omitempty"`
 	UpdatedAt   time.Time `json:"updated_at"`
+	// Ahead are the discs, by fingerprint, that NextEpisode already counts
+	// though their files are not in the library yet. It is replaced, never
+	// changed in place: copies share it.
+	Ahead map[string]DiscAhead `json:"ahead,omitempty"`
+}
+
+// DiscAhead is what such a disc holds of its season.
+type DiscAhead struct {
+	From   int `json:"from"`   // its first episode
+	Next   int `json:"next"`   // the one after its last
+	Before int `json:"before"` // where the season went on without the disc
 }
 
 // DiscRecord notes that a fingerprint was already ripped.
@@ -205,12 +216,170 @@ func (s *Store) NextEpisode(series string, season int) int {
 	return 1
 }
 
-// SetNextEpisode records progress after a disc finishes.
+// SetNextEpisode records where a season goes on, whatever was known before.
 func (s *Store) SetNextEpisode(series string, season, next, disc int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.series[seriesKey(series, season)] = SeriesProgress{Series: series, Season: season, NextEpisode: next, LastDisc: disc, UpdatedAt: time.Now()}
 	return s.saveJSON("series.json", s.series)
+}
+
+// Advance records where a season goes on, unless that is behind what is known.
+func (s *Store) Advance(series string, season, next, disc int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := seriesKey(series, season)
+	p := s.series[key]
+	if next <= max(p.NextEpisode, 1) {
+		return nil
+	}
+	p.Series, p.Season, p.NextEpisode, p.LastDisc, p.UpdatedAt = series, season, next, disc, time.Now()
+	s.series[key] = p
+	return s.saveJSON("series.json", s.series)
+}
+
+// StartEpisode returns the episode number a disc starts from: its own when
+// the season counts the disc ahead, else where the season goes on.
+func (s *Store) StartEpisode(fp, series string, season int) int {
+	s.mu.Lock()
+	a := s.series[seriesKey(series, season)].Ahead[fp]
+	s.mu.Unlock()
+	if a.From > 0 {
+		return a.From
+	}
+	return s.NextEpisode(series, season)
+}
+
+// CountAhead has the next disc of a season go on after this one, which holds
+// the episodes from up to next, while its files are still being copied. If the
+// disc was counted for another season, that one is put back. With onlyLater the
+// season does not go back to where this disc ends.
+func (s *Store) CountAhead(fp, series string, season, from, next, disc int, onlyLater bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := seriesKey(series, season)
+	s.uncount(fp, key)
+	p := s.series[key]
+	a, again := p.Ahead[fp]
+	if !again {
+		a.Before = p.NextEpisode
+	}
+	if next > p.NextEpisode || again && p.NextEpisode == a.Next || !again && !onlyLater {
+		p.NextEpisode, p.LastDisc = next, disc
+	}
+	ahead := without(p.Ahead, fp)
+	if again {
+		goesOnFrom(ahead, a.Next, next)
+	}
+	a.From, a.Next = from, next
+	ahead[fp] = a
+	p.Series, p.Season, p.Ahead, p.UpdatedAt = series, season, ahead, time.Now()
+	s.series[key] = p
+	return s.saveJSON("series.json", s.series)
+}
+
+// UncountAhead undoes CountAhead: the disc holds no episodes after all.
+func (s *Store) UncountAhead(fp string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.uncount(fp, "") {
+		return nil
+	}
+	return s.saveJSON("series.json", s.series)
+}
+
+// UncountLast is UncountAhead for a disc that no other was counted after. If
+// one was, it keeps the numbers it has, and so does this disc.
+func (s *Store) UncountLast(fp string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.series {
+		if a, ok := p.Ahead[fp]; ok && p.NextEpisode != a.Next {
+			return nil
+		}
+	}
+	if !s.uncount(fp, "") {
+		return nil
+	}
+	return s.saveJSON("series.json", s.series)
+}
+
+// CountedAhead reports whether a season counts a disc ahead.
+func (s *Store) CountedAhead(fp string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.series {
+		if _, ok := p.Ahead[fp]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// SettleAhead makes the count of a disc final: its files are in the library.
+// It reports whether the disc was counted.
+func (s *Store) SettleAhead(fp string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found := false
+	for k, p := range s.series {
+		if _, ok := p.Ahead[fp]; ok {
+			found, p.Ahead = true, without(p.Ahead, fp)
+			s.series[k] = p
+		}
+	}
+	if !found {
+		return false, nil
+	}
+	return true, s.saveJSON("series.json", s.series)
+}
+
+// uncount takes a disc out of every season but keep, and has a season that
+// went on after that disc go on where it did before. The caller holds s.mu.
+func (s *Store) uncount(fp, keep string) bool {
+	found := false
+	for k, p := range s.series {
+		a, ok := p.Ahead[fp]
+		if !ok || k == keep {
+			continue
+		}
+		found, p.Ahead = true, without(p.Ahead, fp)
+		goesOnFrom(p.Ahead, a.Next, a.Before)
+		if p.NextEpisode == a.Next {
+			p.NextEpisode = max(a.Before, 1)
+			for _, b := range p.Ahead { // another drive's disc can hold them too
+				p.NextEpisode = max(p.NextEpisode, b.Next)
+			}
+			if a.Before == 0 && len(p.Ahead) == 0 { // known by this disc only
+				delete(s.series, k)
+				continue
+			}
+		}
+		s.series[k] = p
+	}
+	return found
+}
+
+// goesOnFrom has the discs that were counted from the episode old on be
+// counted from now on: the one before them ends elsewhere, or is not of the
+// season.
+func goesOnFrom(ahead map[string]DiscAhead, old, now int) {
+	for k, b := range ahead {
+		if b.Before == old {
+			b.Before = now
+			ahead[k] = b
+		}
+	}
+}
+
+func without(ahead map[string]DiscAhead, fp string) map[string]DiscAhead {
+	out := map[string]DiscAhead{}
+	for k, v := range ahead {
+		if k != fp {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // NameSeries keeps the titles of shows, by series, with their progress.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sourcequality/media-ripper/internal/notify"
+	"github.com/sourcequality/media-ripper/internal/postprocess"
 )
 
 // A copy that fails leaves a finished rip in the workspace, so nothing more
@@ -117,17 +118,18 @@ func (m *Manager) claimRedelivery(id string) (*Job, *resume, Job, error) {
 		return nil, nil, Job{}, err
 	}
 	rt := m.rt.Load()
+	st, saved := readResumeState(dir)
 	job := m.recentJob(id)
 	known := job != nil
 	if !known {
 		job = new(Job)
 		*job = s
 		job.mu, job.rt = &sync.Mutex{}, rt
-		if st, ok := readResumeState(dir); ok {
+		if saved {
 			job.titleChange = st.TitleChange
 		}
 	}
-	if needsOCR(rt, job.Snapshot()) {
+	if !st.TitleCard && needsOCR(rt, job.Snapshot()) {
 		return nil, nil, Job{}, errors.New("title card OCR needs the disc, reinsert it")
 	}
 	m.mu.Lock()
@@ -172,7 +174,9 @@ func (m *Manager) retryFailedDeliveries(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	for _, e := range entries {
+	later := map[string]bool{}
+	for i := 0; i < len(entries); i++ {
+		e := entries[i]
 		if ctx.Err() != nil {
 			return
 		}
@@ -180,13 +184,41 @@ func (m *Manager) retryFailedDeliveries(ctx context.Context) {
 		if !ok || st.JobID == "" || st.Interrupted {
 			continue // an interrupted job is the restart's to carry on
 		}
+		if !later[e.Name()] && !m.fitsToRewrite(st) { // the others make room first
+			later[e.Name()] = true
+			entries = append(entries, e)
+			continue
+		}
 		job, rs, snap, err := m.claimRedelivery(st.JobID)
 		if err != nil {
 			continue
 		}
 		m.log.Info("library storage is usable; delivering a kept rip again", "job", snap.ID, "title", displayTitleSnap(snap))
+		job.set(func(j *Job) { j.retried = true })
 		m.completeOffline(ctx, job, rs, snap, "the library is reachable again; delivering the kept rip", func() {})
+		job.set(func(j *Job) { j.retried = false })
 	}
+}
+
+// fitsToRewrite reports whether the workspace has room for the second files
+// that post-processing makes of a kept rip.
+func (m *Manager) fitsToRewrite(st resumeState) bool {
+	cfg := m.Config()
+	if !postprocess.Rewrites(postOptions(cfg)) {
+		return true
+	}
+	free, _, err := m.space(cfg.RipDir())
+	if err != nil {
+		return true
+	}
+	for _, t := range st.Titles {
+		if file, processed := t.file(); file != "" && !processed {
+			if f, err := os.Stat(file); err == nil && f.Size() > free {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // deliverKept makes up for a copy that had to wait because the disc was in a
