@@ -245,6 +245,7 @@ details.panel > summary { font-weight: 700; font-size: 17px; min-height: 28px; }
 .checks li { display: grid; grid-template-columns: 90px 190px minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding: 8px 0; min-height: 60px; border-top: 1px solid var(--line); } .checks li span { overflow-wrap: anywhere; } .checks li a { min-height: 44px; display: inline-flex; align-items: center; font-weight: 600; font-size: 15px; } .checks .ok { color: var(--good); } .checks .warn { color: var(--youtext); } .checks :is(.off, .later) { color: var(--soft); }
 
 /* ---- on top ---- */
+.options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 12px; } .options button { display: grid; gap: 6px; place-content: start; justify-items: start; padding: 14px 16px; text-align: left; font-weight: 400; } .options strong { font-size: 17px; }
 dialog { width: min(720px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 24px; color: var(--ink); background: var(--plate); border: 1px solid var(--edge); border-radius: 4px; box-shadow: inset 0 1px 0 var(--shine), 0 30px 80px #000c; } dialog.ask { width: min(500px, calc(100vw - 32px)); } dialog > * + * { margin-top: 16px; } dialog::backdrop { background: #0a0507c0; }
 #toasts { position: fixed; inset: auto 16px 16px; z-index: 50; display: grid; justify-items: center; gap: 10px; pointer-events: none; }
 body:has(.savebar:not([hidden])) #toasts { bottom: 104px; }

@@ -77,8 +77,8 @@ func TestKeepLibraryFileChangedSince(t *testing.T) {
 		t.Fatalf("replaced a file that was not shown: %v %+v", err, r.Outputs)
 	}
 	write(t, lib, 9000)
-	got := refused("Radarr has another file now, nothing deleted")
-	if o := got.Outputs[0]; !o.held() || o.Library[0].Size != 9000 || o.Import != "not imported: Radarr already has Remux-2160p, 0.0 GB" {
+	got := refused("library has another file now, nothing deleted")
+	if o := got.Outputs[0]; !o.held() || o.Library[0].Size != 9000 || o.Import != "not imported: already in library as Remux-2160p, 0.0 GB" {
 		t.Fatalf("not shown the new one: %+v", o)
 	}
 
@@ -86,7 +86,7 @@ func TestKeepLibraryFileChangedSince(t *testing.T) {
 	if err := os.Remove(lib); err != nil {
 		t.Fatal(err)
 	}
-	got = refused("Radarr no longer has Remux-2160p, 0.0 GB, nothing deleted")
+	got = refused("library no longer has Remux-2160p, 0.0 GB, nothing deleted")
 	if !importFailed(got) || onlyHeld(got) || len(got.Warnings) > 0 {
 		t.Fatalf("no way on: %+v %q", got.Outputs, got.Warnings)
 	}
@@ -113,12 +113,12 @@ func TestLibraryFileCutOff(t *testing.T) {
 	cutMKV(t, lib, 1000, 400)
 	e.bluray(t, e.failed(t, "film", film("Wrong Movie", 2000, 1), guessedWEB, "Wrong Movie (2000)/a.mkv", 1000))
 	r, err := e.m.RetryImport(ctx, "film")
-	if err != nil || !onlyHeld(r) || !r.Outputs[0].Library[0].CutOff || r.Outputs[0].Import != "not imported: Radarr already has Remux-1080p, 0.0 GB, incomplete" {
+	if err != nil || !onlyHeld(r) || !r.Outputs[0].Library[0].CutOff || r.Outputs[0].Import != "not imported: already in library as Remux-1080p, 0.0 GB, incomplete" {
 		t.Fatalf("held: %v %+v", err, r.Outputs)
 	}
 	refused := func(what string) {
 		t.Helper()
-		if _, err := e.keep(ctx, "film"); err == nil || err.Error() != "Radarr's file is incomplete, nothing deleted" || !exists(r.Outputs[0].Path) {
+		if _, err := e.keep(ctx, "film"); err == nil || err.Error() != "library file is incomplete, nothing deleted" || !exists(r.Outputs[0].Path) {
 			t.Fatalf("%s, kept: %v", what, err)
 		}
 	}
@@ -182,7 +182,7 @@ func TestCutOffFileInTheWay(t *testing.T) {
 		app.set(func() { app.quality = map[string]string{lib: "Remux-1080p"} })
 	})
 	if o := r.Outputs[0]; !onlyHeld(r) || !o.Library[0].CutOff || o.Quality != "Remux-1080p" || !exists(o.Path) ||
-		!reflect.DeepEqual(r.Warnings, []string{"radarr already has Remux-1080p, 0.0 GB, incomplete"}) {
+		!reflect.DeepEqual(r.Warnings, []string{"already in library as Remux-1080p, 0.0 GB, incomplete"}) {
 		t.Fatalf("%+v %q", r.Outputs, r.Warnings)
 	}
 	app.set(func() { app.refuses = "" })
@@ -231,8 +231,8 @@ func TestCheckImportsFindsCutOffFile(t *testing.T) {
 	}
 	got, _ := e.m.Record("film")
 	o := got.Outputs[0]
-	if !onlyHeld(got) || !o.Library[0].CutOff || o.Quality != "Remux-1080p" || o.Import != "not imported: Radarr already has Remux-1080p, 0.0 GB, incomplete" ||
-		!reflect.DeepEqual(got.Warnings, []string{"radarr already has Remux-1080p, 0.0 GB, incomplete"}) || app.started() != 0 {
+	if !onlyHeld(got) || !o.Library[0].CutOff || o.Quality != "Remux-1080p" || o.Import != "not imported: already in library as Remux-1080p, 0.0 GB, incomplete" ||
+		!reflect.DeepEqual(got.Warnings, []string{"already in library as Remux-1080p, 0.0 GB, incomplete"}) || app.started() != 0 {
 		t.Fatalf("%+v %q", got.Outputs, got.Warnings)
 	}
 	if _, err := e.keep(ctx, "film"); err == nil || !exists(o.Path) {
@@ -434,8 +434,12 @@ func TestLibraryFileNotChecked(t *testing.T) {
 		t.Fatalf("held: %v %+v", err, r.Outputs)
 	}
 	staged := r.Outputs[0].Path
-	e.check(t, ImportCheck{Unread: 1, Error: "cannot read " + filepath.Join(e.out, "nowhere", strings.TrimPrefix(lib, app.root))})
-	if _, err := e.keep(ctx, "film"); err == nil || err.Error() != "could not check whether Radarr's file is complete, nothing deleted" || !exists(staged) {
+	missing := "library folder " + filepath.Join(e.out, "nowhere") + " not found, check Path mapping"
+	e.check(t, ImportCheck{Unread: 1, Error: missing})
+	if why := r.Outputs[0].Library[0].Why; why != missing {
+		t.Fatalf("why: %q", why)
+	}
+	if _, err := e.keep(ctx, "film"); err == nil || err.Error() != "library file not checked: "+missing+", nothing deleted" || !exists(staged) {
 		t.Fatalf("kept: %v", err)
 	}
 
@@ -462,15 +466,142 @@ func TestLibraryFileNotChecked(t *testing.T) {
 		t.Fatalf("kept: %v %+v", err, r.Outputs)
 	}
 
-	// A file that is no smaller is no part of the rip.
+	// A larger one can be cut off as well: it was larger still.
 	see(false)
-	other := app.hasFile(t, app.add(2, true), "Right Movie.mkv", "Remux-1080p", 1000)
+	other := app.hasFile(t, app.add(2, true), "Right Movie.mkv", "Remux-1080p", 1)
+	cutMKV(t, other, 5000, 1000)
 	e.bluray(t, e.failed(t, "other", film("Right Movie", 2001, 2), guessedWEB, "Right Movie (2001)/b.mkv", 900))
-	if r, err := e.m.RetryImport(ctx, "other"); err != nil || !r.Outputs[0].Library[0].Unread || !r.Outputs[0].keepable() {
+	r, err = e.m.RetryImport(ctx, "other")
+	if err != nil || !r.Outputs[0].Library[0].Unread || r.Outputs[0].keepable() {
 		t.Fatalf("held: %v %+v", err, r.Outputs)
 	}
-	if r, err := e.keep(ctx, "other"); err != nil || r.Outputs[0].Import != libraryKept || !exists(other) {
-		t.Fatalf("kept: %v %+v", err, r.Outputs)
+	if _, err := e.keep(ctx, "other"); err == nil || !exists(r.Outputs[0].Path) {
+		t.Fatalf("kept: %v", err)
+	}
+	see(true)
+	e.check(t, ImportCheck{Incomplete: 1})
+}
+
+// A file that is there and can't be read says why.
+func TestLibraryFileNotReadable(t *testing.T) {
+	e, app := twoFilms(t)
+	lib := app.hasFile(t, app.add(1, true), "Wrong Movie Remux-1080p.mkv", "Remux-1080p", 1)
+	if err := os.WriteFile(lib, make([]byte, 5000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.bluray(t, e.failed(t, "film", film("Wrong Movie", 2000, 1), guessedWEB, "Wrong Movie (2000)/a.mkv", 1000))
+	if r, err := e.m.RetryImport(context.Background(), "film"); err != nil || r.Outputs[0].Library[0].Why != "cannot read "+lib+": no MKV header" {
+		t.Fatalf("%v %+v", err, r.Outputs)
+	}
+}
+
+// Without a path_map entry for the library, extras must not go to a folder of
+// that name that is made here. They follow once the entry is there.
+func TestExtrasWithoutPathMapping(t *testing.T) {
+	e, app := twoFilms(t)
+	ctx := context.Background()
+	nowhere := filepath.Join(e.out, "nowhere")
+	e.cfg.Arr.Radarr.PathMap = map[string]string{nowhere: app.root}
+	e.set(t)
+	dir := app.add(1, true)["path"].(string)
+	j := e.failed(t, "film", film("Wrong Movie", 2000, 1), "not imported: http 503", "Wrong Movie (2000)/a.mkv", 1000, "_extras/film/Making Of.mkv", 50)
+	j.Outputs[1].Extra, j.Outputs[1].Import = "Featurettes", ""
+	e.bluray(t, j)
+	r, err := e.m.RetryImport(ctx, "film")
+	if err != nil || r.Outputs[0].Import != "imported" || r.Outputs[1].Import != "not placed: library folder "+nowhere+" not found, check Path mapping" || !exists(r.Outputs[1].Path) {
+		t.Fatalf("%v %+v", err, r.Outputs)
+	}
+	if exists(nowhere) {
+		t.Fatal("made a library folder of its own")
+	}
+	e.cfg.Arr.Radarr.PathMap = nil
+	e.set(t)
+	if r, err = e.m.RetryImport(ctx, "film"); err != nil || importFailed(r) || len(r.Warnings) > 0 || !exists(filepath.Join(dir, "Featurettes", "Making Of.mkv")) {
+		t.Fatalf("%v %+v %q", err, r.Outputs, r.Warnings)
+	}
+}
+
+// Another try places what is left, and leaves the extras that are in the
+// library alone.
+func TestExtrasPlacedOnce(t *testing.T) {
+	e, app := twoFilms(t)
+	ctx := context.Background()
+	dir := app.add(1, true)["path"].(string)
+	j := e.failed(t, "film", film("Wrong Movie", 2000, 1), "not imported: http 503", "Wrong Movie (2000)/a.mkv", 1000, "_extras/film/Making Of.mkv", 50, "_extras/film/Trailer.mkv", 60)
+	j.Outputs[1].Extra, j.Outputs[1].Import = "Featurettes", ""
+	j.Outputs[2].Extra, j.Outputs[2].Import = "Trailers", ""
+	e.bluray(t, j)
+	e.cfg.Output.Overwrite = true
+	e.set(t)
+	inTheWay := filepath.Join(dir, "Trailers", "Trailer.mkv", "x")
+	if err := os.MkdirAll(inTheWay, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	placed := filepath.Join(dir, "Featurettes", "Making Of.mkv")
+	r, err := e.m.RetryImport(ctx, "film")
+	if err != nil || r.Outputs[1].Path != placed || r.Outputs[1].Import != "" || !strings.HasPrefix(r.Outputs[2].Import, "not placed: ") {
+		t.Fatalf("%v %+v", err, r.Outputs)
+	}
+	root := e.cfg.Arr.Radarr.PathMap
+	e.cfg.Arr.Radarr.PathMap = map[string]string{filepath.Join(e.out, "nowhere"): app.root}
+	e.set(t)
+	if r, err = e.m.RetryImport(ctx, "film"); err != nil || r.Outputs[1].Import != "" || !strings.HasPrefix(r.Outputs[2].Import, "not placed: library folder ") {
+		t.Fatalf("%v %+v", err, r.Outputs)
+	}
+	e.cfg.Arr.Radarr.PathMap, e.cfg.Output.Overwrite = root, false
+	e.set(t)
+	if err := os.RemoveAll(filepath.Dir(inTheWay)); err != nil {
+		t.Fatal(err)
+	}
+	r, err = e.m.RetryImport(ctx, "film")
+	if err != nil || importFailed(r) || len(r.Warnings) > 0 || r.Outputs[1].Path != placed || !exists(placed) || !exists(filepath.Dir(inTheWay)) {
+		t.Fatalf("%v %+v %q", err, r.Outputs, r.Warnings)
+	}
+}
+
+// The message names the path_map line that is missing, and Setup check warns
+// before a rip needs it.
+func TestMissingPathMapping(t *testing.T) {
+	here := t.TempDir()
+	for _, dir := range []string{"Rips/_incoming", "Rips/movies"} {
+		if err := os.MkdirAll(filepath.Join(here, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roots := `[{"path":"/none/media/Rips/movies/"},{"path":"/none/media/Rips/kids"}]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/rootfolder"):
+			_, _ = io.WriteString(w, roots)
+		case strings.HasSuffix(r.URL.Path, "/system/status"):
+			_, _ = io.WriteString(w, `{"appName":"Radarr","version":"7"}`)
+		default:
+			_, _ = io.WriteString(w, `[]`)
+		}
+	}))
+	defer srv.Close()
+	e, _ := twoFilms(t)
+	e.cfg.Arr.Radarr.URL = srv.URL
+	look := func(more ...string) SetupItem {
+		e.cfg.Arr.Radarr.PathMap = map[string]string{filepath.Join(here, "Rips/_incoming"): "/none/media/Rips/_incoming"}
+		for _, dir := range more {
+			e.cfg.Arr.Radarr.PathMap[filepath.Join(here, "Rips", dir)] = "/none/media/Rips/" + dir
+		}
+		e.cfg.Arr.Radarr.AddMissing = false
+		e.set(t)
+		return e.m.checkApp(context.Background(), "Radarr", e.m.rt.Load().radarr)
+	}
+	movies := "library folder /none/media/Rips/movies not found, add Path mapping " + filepath.Join(here, "Rips/movies") + " = /none/media/Rips/movies"
+	if got := look(); got.State != "warn" || got.Detail != movies+"; library folder /none/media/Rips/kids not found, check Path mapping" {
+		t.Fatalf("%+v", got)
+	}
+	roots = `[{"path":"/none/media/Rips/movies/"}]`
+	if got := look("movies"); got.State != "ok" {
+		t.Fatalf("%+v", got)
+	}
+	roots = `[]`
+	if got := look(); got.State != "ok" {
+		t.Fatalf("%+v", got)
 	}
 }
 
@@ -509,38 +640,28 @@ func TestChoiceFromAnOldDialog(t *testing.T) {
 // A rip that the dialog did not offer to delete stays, also when the library's
 // file turns out to be whole by the time of the choice.
 func TestKeepOnlyWhatWasOffered(t *testing.T) {
-	for what, step := range map[string]func(t *testing.T, e *env, app *fakeApp, lib string, away func(bool)){
-		"not checked": func(t *testing.T, e *env, app *fakeApp, lib string, away func(bool)) { away(false) },
-		"checked since": func(t *testing.T, e *env, app *fakeApp, lib string, away func(bool)) {
-			away(false)
-			e.check(t, ImportCheck{InLibrary: 1})
-		},
-		"incomplete": nil,
+	for what, step := range map[string]func(t *testing.T, e *env){
+		"not checked":   func(*testing.T, *env) {},
+		"checked since": func(t *testing.T, e *env) { e.check(t, ImportCheck{InLibrary: 1}) },
+		"incomplete":    nil,
 	} {
 		t.Run(what, func(t *testing.T) {
 			e, app, it, _ := season(t, "copy", "E01", "E02")
 			ctx := context.Background()
-			lib := app.hasFile(t, it, "Friends S01E01 Remux.mkv", "Bluray-1080p Remux", 700)
+			lib := app.hasFile(t, it, "Friends S01E01 Remux.mkv", "Bluray-1080p Remux", 9000)
 			app.hasFile(t, it, "Friends S01E02 Remux.mkv", "Bluray-1080p Remux", 5000)
-			away := func(yes bool) {
-				e.cfg.Arr.Sonarr.PathMap = nil
-				if yes {
-					e.cfg.Arr.Sonarr.PathMap = map[string]string{filepath.Join(e.out, "nowhere"): app.root}
-				}
-				e.set(t)
-			}
-			if away(step != nil); step == nil {
-				cutMKV(t, lib, 1000, 700)
+			if step == nil {
+				cutMKV(t, lib, 20000, 9000)
+			} else if err := os.WriteFile(lib, make([]byte, 9000), 0o644); err != nil { // no header to go by
+				t.Fatal(err)
 			}
 			r, err := e.m.RetryImport(ctx, "disc")
 			if err != nil || !onlyHeld(r) || r.Outputs[0].keepable() || !r.Outputs[1].keepable() {
 				t.Fatalf("held: %v %+v", err, r.Outputs)
 			}
 			dialog := e.shown("disc")
-			if step != nil {
-				step(t, e, app, lib, away)
-			} else {
-				write(t, lib, 700)
+			if write(t, lib, 9000); step != nil {
+				step(t, e)
 			}
 			if _, err := e.m.KeepLibrary(ctx, "disc", dialog); !errors.Is(err, errChoiceChanged) || !exists(r.Outputs[0].Path) || !exists(r.Outputs[1].Path) {
 				t.Fatalf("kept: %v", err)
@@ -569,7 +690,7 @@ func TestCheckImportsAfterLibraryChanged(t *testing.T) {
 	e.check(t, ImportCheck{Missing: 1})
 	app.hasFile(t, it, "whole.mkv", "Remux-1080p", 9000)
 	e.check(t, ImportCheck{InLibrary: 1})
-	if got, _ := e.m.Record("film"); !onlyHeld(got) || got.Outputs[0].Library[0].Size != 9000 || !got.Outputs[0].keepable() || !reflect.DeepEqual(got.Warnings, []string{"radarr already has Remux-1080p, 0.0 GB"}) {
+	if got, _ := e.m.Record("film"); !onlyHeld(got) || got.Outputs[0].Library[0].Size != 9000 || !got.Outputs[0].keepable() || !reflect.DeepEqual(got.Warnings, []string{"already in library as Remux-1080p, 0.0 GB"}) {
 		t.Fatalf("%+v %q", got.Outputs, got.Warnings)
 	}
 }
@@ -614,12 +735,12 @@ func TestLibraryAskedOnceWhileItHangs(t *testing.T) {
 	client := e.m.rt.Load().radarr
 	looks := &libraryLooks{m: e.m}
 	files := []arr.File{{ID: 1, Path: lib, Size: 1000}, {ID: 2, Path: lib, Size: 1000}}
-	if got, err := looks.at(client, files); !errors.Is(err, errLibraryAway) || !got[0].Unread || !got[1].Unread {
+	if got, err := looks.at(client, arr.Item{}, files); !errors.Is(err, errLibraryAway) || !got[0].Unread || !got[1].Unread {
 		t.Fatalf("%+v %v", got, err)
 	}
 	libraryCheckWait = time.Hour
 	answers(t, "a library that is away", func() {
-		if got, err := looks.at(client, files); !errors.Is(err, errLibraryAway) || !got[0].Unread {
+		if got, err := looks.at(client, arr.Item{}, files); !errors.Is(err, errLibraryAway) || !got[0].Unread {
 			t.Errorf("%+v %v", got, err)
 		}
 	})
@@ -658,17 +779,17 @@ func TestDoubleEpisodeHalfInLibrary(t *testing.T) {
 	app.hasFile(t, it, "Friends S01E03 Remux.mkv", "Bluray-1080p Remux", 6000)
 	r, err := e.m.RetryImport(ctx, "disc")
 	if err != nil || !onlyHeld(r) || !reflect.DeepEqual(r.Outputs[0].Lacks, []string{"S01E02"}) || r.Outputs[1].Lacks != nil ||
-		r.Outputs[0].Import != "not imported: Sonarr already has Bluray-1080p Remux, 0.0 GB, but not S01E02" {
+		r.Outputs[0].Import != "not imported: already in library as Bluray-1080p Remux, 0.0 GB, but not S01E02" {
 		t.Fatalf("%v %+v", err, r.Outputs)
 	}
 	r, err = e.keep(ctx, "disc")
 	if err != nil || !r.Outputs[0].held() || !exists(r.Outputs[0].Path) || r.Outputs[1].Import != libraryKept || exists(r.Outputs[1].Path) {
 		t.Fatalf("%v %+v", err, r.Outputs)
 	}
-	if !slices.Contains(r.Warnings, "sonarr already has S01E01") {
+	if !slices.Contains(r.Warnings, "already in library: S01E01") {
 		t.Fatalf("warnings = %q", r.Warnings)
 	}
-	if _, err = e.keep(ctx, "disc"); err == nil || err.Error() != "Sonarr has no S01E02, nothing deleted" || !exists(r.Outputs[0].Path) {
+	if _, err = e.keep(ctx, "disc"); err == nil || err.Error() != "library has no S01E02, nothing deleted" || !exists(r.Outputs[0].Path) {
 		t.Fatalf("again: %v", err)
 	}
 	r, err = e.replace(ctx, "disc")
@@ -707,13 +828,13 @@ func TestCheckImportsAfterAppStopped(t *testing.T) {
 	cutMKV(t, app.hasFile(t, it, "Friends S01E01 Remux.mkv", "Bluray-1080p Remux", 1), 1000, 400)
 	e.check(t, ImportCheck{Incomplete: 1})
 	got, _ := e.m.Record("disc")
-	if o := got.Outputs[0]; !o.held() || !o.Library[0].CutOff || o.Import != "not imported: Sonarr already has Bluray-1080p Remux, 0.0 GB, incomplete" {
+	if o := got.Outputs[0]; !o.held() || !o.Library[0].CutOff || o.Import != "not imported: already in library as Bluray-1080p Remux, 0.0 GB, incomplete" {
 		t.Fatalf("%+v", got.Outputs)
 	}
 	if o := got.Outputs[1]; o.held() || o.Import != "not imported: sonarr: restarted during the import" {
 		t.Fatalf("%+v", got.Outputs)
 	}
-	if !reflect.DeepEqual(got.Warnings, []string{"4K disc", "sonarr import failed: sonarr: restarted during the import", "sonarr already has S01E01"}) {
+	if !reflect.DeepEqual(got.Warnings, []string{"4K disc", "sonarr import failed: sonarr: restarted during the import", "already in library: S01E01"}) {
 		t.Fatalf("warnings = %q", got.Warnings)
 	}
 }
@@ -729,7 +850,7 @@ func TestCutOffFileBesideFailedImport(t *testing.T) {
 	cutMKV(t, app.hasFile(t, it, "Friends S01E01 Remux.mkv", "Bluray-1080p Remux", 1), 1000, 400)
 	e.check(t, ImportCheck{Incomplete: 1})
 	got, _ := e.m.Record("disc")
-	if !got.Outputs[0].held() || got.Outputs[1].Import != "not imported: disk full" || !reflect.DeepEqual(got.Warnings, []string{"sonarr import failed: disk full", "sonarr already has S01E01"}) {
+	if !got.Outputs[0].held() || got.Outputs[1].Import != "not imported: disk full" || !reflect.DeepEqual(got.Warnings, []string{"sonarr import failed: disk full", "already in library: S01E01"}) {
 		t.Fatalf("%+v %q", got.Outputs, got.Warnings)
 	}
 }
@@ -837,7 +958,7 @@ func TestHeldBesideFailedImport(t *testing.T) {
 	app.hasFile(t, it, "Friends S01E01 Remux.mkv", "Bluray-1080p Remux", 5000)
 	app.set(func() { app.refuses = "S01E02" })
 	r, err := e.m.RetryImport(ctx, "disc")
-	if err != nil || r.Outputs[0].Import != "not imported: Sonarr already has Bluray-1080p Remux, 0.0 GB" || !r.Outputs[0].held() || r.Outputs[1].held() || !strings.Contains(r.Outputs[1].Import, "rejected: Friends - S01E02.mkv") || onlyHeld(r) {
+	if err != nil || r.Outputs[0].Import != "not imported: already in library as Bluray-1080p Remux, 0.0 GB" || !r.Outputs[0].held() || r.Outputs[1].held() || !strings.Contains(r.Outputs[1].Import, "rejected: Friends - S01E02.mkv") || onlyHeld(r) {
 		t.Fatalf("%v %+v", err, r.Outputs)
 	}
 	r, err = e.keep(ctx, "disc")

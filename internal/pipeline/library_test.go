@@ -89,11 +89,11 @@ func TestLibraryFileNotReplacedUnasked(t *testing.T) {
 	e.insert(t, "fp-right", "RIGHT_MOVIE")
 	j := e.waitHistory(t, titleIs("Right Movie"))
 	o := j.Outputs[0]
-	if j.Stage != StageDone || !onlyHeld(j) || o.Import != "not imported: Radarr already has Remux-1080p, 0.0 GB" || o.Quality != "Remux-1080p" ||
+	if j.Stage != StageDone || !onlyHeld(j) || o.Import != "not imported: already in library as Remux-1080p, 0.0 GB" || o.Quality != "Remux-1080p" ||
 		len(o.Library) != 1 || o.Library[0].Path != old || o.Library[0].Size != 5000 || o.Library[0].Quality != "Remux-1080p" {
 		t.Fatalf("stage %s, outputs %+v", j.Stage, j.Outputs)
 	}
-	if !reflect.DeepEqual(j.Warnings, []string{"radarr already has Remux-1080p, 0.0 GB"}) {
+	if !reflect.DeepEqual(j.Warnings, []string{"already in library as Remux-1080p, 0.0 GB"}) {
 		t.Fatalf("warnings = %q", j.Warnings)
 	}
 	if app.started() != 0 || !exists(old) || !exists(o.Path) {
@@ -191,7 +191,7 @@ func TestKeepLibraryFile(t *testing.T) {
 	app.set(func() {
 		app.ghosts = map[int][]map[string]any{1: {{"id": r.Outputs[0].Library[0].ID, "path": lib, "size": 5000}}}
 	})
-	refused("listed, not on disk", "Radarr no longer has Remux-1080p, 0.0 GB, nothing deleted")
+	refused("listed, not on disk", "library no longer has Remux-1080p, 0.0 GB, nothing deleted")
 	app.set(func() { app.ghosts = nil })
 	if err := os.Rename(away, lib); err != nil {
 		t.Fatal(err)
@@ -359,7 +359,7 @@ func TestHeldEpisodes(t *testing.T) {
 	if err != nil || !r.Outputs[0].held() || r.Outputs[1].Import != "imported" || r.Outputs[1].Library != nil || !onlyHeld(r) {
 		t.Fatalf("%v %+v", err, r.Outputs)
 	}
-	if !reflect.DeepEqual(r.Warnings, []string{"radarr import: ManualImport did not finish within 10m0s", "sonarr already has S01E01"}) {
+	if !reflect.DeepEqual(r.Warnings, []string{"radarr import: ManualImport did not finish within 10m0s", "already in library: S01E01"}) {
 		t.Fatalf("warnings = %q", r.Warnings)
 	}
 	if clearable(r) {

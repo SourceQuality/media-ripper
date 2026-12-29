@@ -62,7 +62,7 @@ func (m *Manager) inRadarr(ctx context.Context, lib *appFiles, id *metadata.Iden
 		} else if !ok {
 			continue
 		}
-		if files, _ := looks.at(client, []arr.File{f}); !files[0].CutOff {
+		if files, _ := looks.at(client, t.item, []arr.File{f}); !files[0].CutOff {
 			return &radarrFilm{client: client, item: t.item, file: files[0]}, nil
 		}
 	}
