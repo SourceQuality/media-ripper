@@ -143,6 +143,11 @@ new rip, and the app deletes the library file (into its recycling bin, if it
 has one). A library file that media-ripper can't read is marked "not checked",
 with the reason, and can only be replaced.
 
+A disc that was ripped with two versions of an episode (with its intro and
+without) has one of them imported, the one set as **Episode version**. The
+other waits under **Choose files**, where the version is chosen for each
+episode or for all of them. The files that are not chosen are deleted.
+
 **Editions.** A movie's edition, such as Final Cut, is read from TheDiscDB or
 the disc's label, and can be set under **Edition** when checking a disc or with
 **Change title**, also for a movie that is imported already. When labelling,
@@ -470,7 +475,9 @@ files the library already has: the first deletes the rips from the staging
 folder, the second imports them in the place of the library's files.
 `POST /api/imports/check` compares the failed imports with Radarr and Sonarr
 and marks the ones that made it, and `DELETE /api/imports/staged` deletes the
-staged copies of files that are imported. Whatever takes longer than 10
+staged copies of files that are imported. `/choose-files` does either for
+each file of a disc with two versions of an episode: the titles in `titles` are
+imported and the other files are deleted. Whatever takes longer than 10
 seconds is answered with 202 and `"running": true`, and goes on; `GET` on the
 same two addresses gives the outcome.
 `GET /api/status`, `/api/history`, `/api/series`, `/api/film-sets` and
@@ -607,6 +614,12 @@ listing a day, then only the disc files of the identified title, cached
 under the workspace. A disc matches when its titles' playlists and exact
 sizes agree with a catalogued disc; nothing else is read from the disc.
 Turn it off with `metadata.thediscdb.enabled: false`.
+
+Some discs have every episode twice, with its intro and without, and the
+catalogue lists both. A library keeps one file per episode, so one of the two
+is ripped: `selection.episode_version` is `with_intro` (default) or
+`no_intro`. The other stays on the disc, and **Label first** lists it to be
+selected instead.
 
 TMDB and Sonarr know the episodes of a season but not which ones are on
 which disc, so for discs TheDiscDB does not have, media-ripper numbers the

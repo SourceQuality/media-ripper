@@ -260,6 +260,9 @@ type Selection struct {
 	MinEpisodeDuration    Duration `yaml:"min_episode_duration" json:"min_episode_duration"`
 	UnidentifiedStrategy  string   `yaml:"unidentified_strategy" json:"unidentified_strategy"`
 	AllowDoubleEpisodes   bool     `yaml:"allow_double_episodes" json:"allow_double_episodes"`
+	// EpisodeVersion is the one to rip of an episode that a disc has both
+	// with and without its intro: with_intro or no_intro.
+	EpisodeVersion string `yaml:"episode_version" json:"episode_version"`
 }
 
 // PostProcess controls the optional pass after MakeMKV has written the MKV.
@@ -392,6 +395,7 @@ func Default() Config {
 			MinEpisodeDuration:    Duration(8 * time.Minute),
 			UnidentifiedStrategy:  "longest",
 			AllowDoubleEpisodes:   true,
+			EpisodeVersion:        "with_intro",
 		},
 		PostProcess: PostProcess{
 			Mode:      "remux",
@@ -692,6 +696,11 @@ func (c *Config) Validate() error {
 	case "longest", "all", "skip":
 	default:
 		errs = append(errs, fmt.Errorf("selection.unidentified_strategy %q must be longest, all or skip", c.Selection.UnidentifiedStrategy))
+	}
+	switch c.Selection.EpisodeVersion {
+	case "with_intro", "no_intro":
+	default:
+		errs = append(errs, fmt.Errorf("selection.episode_version %q must be with_intro or no_intro", c.Selection.EpisodeVersion))
 	}
 	if c.Selection.TVEpisodeTolerance <= 0 || c.Selection.TVEpisodeTolerance >= 1 {
 		errs = append(errs, errors.New("selection.tv_episode_tolerance must be between 0 and 1"))

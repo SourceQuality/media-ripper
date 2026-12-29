@@ -1,6 +1,6 @@
 // The shelf: every disc that went through, with search. Discs of one film or
 // one season stand together.
-import { $, $$, esc, post, untilDone, toast, dialog, during, heading, outcome, plural, needsYou, failure, importFailed, kept, clearable, fmtBytes, fmtWhen, terminal, isTV, waitingPart, shareOf, filmName, picksOf } from './lib.js';
+import { $, $$, esc, post, untilDone, toast, dialog, during, heading, outcome, plural, needsYou, failure, importFailed, kept, clearable, fmtBytes, fmtWhen, terminal, isTV, waitingPart, shareOf, filmName, picksOf, libraryKept } from './lib.js';
 import { link, stageText, checkButton } from './now.js';
 
 const FILTERS = [['all', 'All', () => true], ['needs', 'Needs attention', needsYou], ['done', 'Ripped', j => j.stage === 'done'], ['failed', 'Failed', j => !['', 'library'].includes(failure(j))], ['other', 'Skipped', j => j.stage === 'skipped' || j.stage === 'cancelled']];
@@ -104,7 +104,7 @@ const row = (g, s) => {
   if (live) text = stageText(j) + (pct > 0 && pct < 100 ? `, ${Math.floor(pct)}%` : '');
   else if (waiting) { text = `${Object.keys(waiting.parts).length} of ${plural(waiting.total, 'disc')} ripped`; to = '#/sets'; }
   else if (chips && mark === 'done') {
-    const files = g.flatMap(x => (x.outputs || []).filter(o => !o.extra)), given = files.filter(kept).length, n = files.length - given;
+    const files = g.flatMap(x => (x.outputs || []).filter(o => !o.extra)), given = g.reduce((n, x) => n + libraryKept(x), 0), n = files.filter(o => !kept(o)).length;
     text = g.some(x => x.part?.marked) ? 'Marked as done' : [film ? (given ? '' : `Movie imported${g.length > 1 ? `, ${g.length} discs joined` : ''}`) : n && `${plural(n, 'episode')} imported`, given && `${plural(given, 'library file')} kept`].filter(Boolean).join(', ');
   }
   else if (!chips) text = text.replace(/, [\d.]+ [KMGT]B$/, '');

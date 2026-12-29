@@ -203,7 +203,8 @@ export const picksOf = j => j.selection?.picks || [];
 export const importFailed = j => j.stage === 'done' && (j.outputs || []).some(o => /^not (imported|placed)/.test(o.import || ''));
 // The library has a file as good as this one: a person chooses.
 export const held = o => !o.extra && !!o.library?.length && !o.replace && /^not imported/.test(o.import || '');
-export const kept = o => o.import === 'library file kept';
+// Given up for the library's file, or for another version from the same disc.
+export const kept = o => ['library file kept', 'other version kept'].includes(o.import);
 // The two files of such a title: the new rip, and what the library has in its
 // place, or had.
 export const ripText = (o, j) => [j && editionOf(j, o), o.quality, fmtBytes(o.size)].filter(Boolean).join(', ');
@@ -230,7 +231,7 @@ export const failure = j => j.retry_delivery ? 'copy' : importFailed(j) ? (j.out
 // A disc with files in the library keeps its record, whatever else failed.
 const partlyIn = j => {
   const outs = j.outputs || [], main = outs.filter(o => !o.extra);
-  return importFailed(j) && !j.retry_delivery && (main.length ? main : outs).some(o => !/^not /.test(o.import || ''));
+  return importFailed(j) && !j.retry_delivery && (main.length ? main : outs).some(o => !/^not /.test(o.import || '') && o.import !== 'other version kept');
 };
 export const clearable = j => (failure(j) && !partlyIn(j)) || ['skipped', 'cancelled', 'review'].includes(j.stage);
 export const canRetitle = j => !j.contribute && (!terminal(j.stage) ? !['labelling', 'handoff'].includes(j.stage) : j.stage === 'done' && (j.outputs || []).some(o => !o.extra) && !j.outputs.some(kept));
@@ -241,10 +242,18 @@ export const pickName = (p, j) => p.extra ? (p.extra_name || `Title ${p.title.id
   : p.episode ? (p.episode_title || '') : isMovie(j) ? heading(j) : (p.title.source_file || '');
 // A title's file by its episode, or by the disc's title.
 export const fileName = (j, o) => { const p = picksOf(j).find(p => p.title.id === o.title_id && !p.extra); return p?.episode ? pickCode(p) : heading(j); };
+// The disc's other files of the same episode, and whether a person has to
+// choose between such versions.
+export const versionsOf = (j, o) => picksOf(j).some(p => p.title.id === o.title_id && p.episode && !p.extra) ? j.outputs.filter(v => v.title_id !== o.title_id && !v.extra && fileName(j, v) === fileName(j, o)) : [];
+export const hasVersions = j => contested(j).some(o => versionsOf(j, o).some(v => !kept(v)));
+
+// How many titles these files are of: versions of an episode count as one.
+export const titlesOf = (j, outs) => new Set(outs.map(o => isTV(j) && !o.extra && picksOf(j).some(p => p.title.id === o.title_id && p.episode) ? fileName(j, o) : o.path)).size;
+export const libraryKept = j => titlesOf(j, (j.outputs || []).filter(o => o.import === 'library file kept'));
 
 // What became of a disc, in a few words.
 export const outcome = j => {
-  const total = picksOf(j).length, all = j.outputs || [], outs = all.filter(o => !kept(o)), given = all.length - outs.length, unit = isTV(j) ? 'episode' : 'title';
+  const total = picksOf(j).length, all = j.outputs || [], outs = all.filter(o => !kept(o)), given = libraryKept(j), unit = isTV(j) ? 'episode' : 'title';
   if (j.contribute && j.stage === 'done') return { mark: 'done', text: 'Saved for TheDiscDB, not ripped' };
   if (waitingPart(j)) return { mark: 'part', text: `Disc ${j.part.number} of ${j.part.total} ripped` };
   if (j.part?.state === 'joined' && !all.some(o => !o.extra)) return { mark: 'done', text: j.part.marked ? 'Marked as done' : 'Joined with other discs' };
@@ -252,8 +261,8 @@ export const outcome = j => {
     case 'done': {
       const bad = outs.filter(o => /^not /.test(o.import || '')).length;
       if (failure(j) === 'library') {
-        const main = outs.filter(o => !o.extra), n = main.filter(held).length;
-        return { mark: 'warn', text: n < main.length ? `${n} of ${plural(main.length, unit)} ${libraryState(j).toLowerCase()}` : libraryState(j) };
+        const main = outs.filter(o => !o.extra), n = titlesOf(j, main.filter(held)), of = titlesOf(j, main);
+        return { mark: 'warn', text: n < of ? `${n} of ${plural(of, unit)} ${libraryState(j).toLowerCase()}` : libraryState(j) };
       }
       if (bad) return { mark: 'warn', text: `${bad} of ${plural(outs.length, 'file')} not imported` };
       if (j.backup && !outs.length) return { mark: 'done', text: 'Disc backup saved' };
