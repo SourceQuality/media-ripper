@@ -167,6 +167,9 @@ type Manager struct {
 	clearing map[string]bool
 	// asked counts what people asked for that is still being done.
 	asked atomic.Int32
+	// answering counts, per disc, the Discord buttons whose answer waits for
+	// its import, which can take hours.
+	answering map[string]int
 	// used is when that last changed, and previewed when a preview last
 	// began or sent something, in Unix nanoseconds.
 	used, previewed atomic.Int64
@@ -1364,7 +1367,7 @@ func (m *Manager) finish(ctx context.Context, d drive.Drive, job *Job) bool {
 		ev := m.doneEvent(job)
 		if lines, summary := progressLines(snap); lines != nil {
 			ev.Items = lines
-			if ev.Type != "part" {
+			if ev.Type != "part" && ev.Type != "interrupted" {
 				ev.Summary = summary
 			}
 		}

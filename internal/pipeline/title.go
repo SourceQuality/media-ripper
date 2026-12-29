@@ -790,7 +790,7 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 	if rt.arrFor(out.Identity) != nil && !out.Part.open() {
 		for i := range out.Outputs {
 			if out.Outputs[i].Extra == "" {
-				out.Outputs[i].Import = "not imported: interrupted"
+				out.Outputs[i].Import = importInterrupted
 			}
 		}
 	}

@@ -715,9 +715,9 @@ func (m *Manager) FinishFilmSet(id string) error {
 		return errors.New("set not found")
 	}
 	m.mu.Lock()
-	ctx, busy := m.runCtx, m.joining[id]
+	running, busy := m.runCtx != nil, m.joining[id]
 	m.mu.Unlock()
-	if ctx == nil {
+	if !running {
 		return errors.New("Media Ripper is not running")
 	}
 	if busy {
@@ -751,16 +751,29 @@ func (m *Manager) FinishFilmSet(id string) error {
 	if before.Part == nil {
 		return errors.New("last disc is no longer part of this movie")
 	}
+	ctx, end, err := m.startImport()
+	if err != nil {
+		return err
+	}
 	job.set(func(j *Job) {
 		j.rt, j.Ejected, j.Error, j.Warnings = m.rt.Load(), true, "", nil
 		j.Stage, j.Message = StagePostProcess, "joining discs"
 	})
+	r := m.runnerOf(job) // it needs no drive, nor the one that shows it as its last disc
+	if r != nil && !r.letGo(job) {
+		r = nil
+	}
 	m.setFinishing(job, true)
-	m.running.Add(1)
 	go func() {
-		defer m.running.Done()
-		defer m.setFinishing(job, false)
+		defer end()
+		defer func() {
+			m.setFinishing(job, false)
+			if r != nil {
+				r.keepLast(job)
+			}
+		}()
 		if m.completeFilm(ctx, job, set) {
+			m.recordJoined(job)
 			m.importOrHold(ctx, job)
 		} else {
 			job.setStage(StageDone, "done")
@@ -775,6 +788,24 @@ func (m *Manager) FinishFilmSet(id string) error {
 		}
 	}()
 	return nil
+}
+
+// recordJoined records a film joined without a drive before its import: after
+// a crash in the middle, the next start finds the whole film to import.
+func (m *Manager) recordJoined(job *Job) {
+	s := job.Snapshot()
+	if job.rt.arrFor(s.Identity) == nil || needsReview(s, job.rt) {
+		return
+	}
+	s.Stage = StageDone
+	for i := range s.Outputs {
+		if s.Outputs[i].Extra == "" {
+			s.Outputs[i].Import = importInterrupted
+		}
+	}
+	if err := m.deps.Store.AppendHistory(historyRecord(s)); err != nil {
+		m.log.Warn("write history", "err", err)
+	}
 }
 
 // resumeFilmSets puts together the films whose discs were all there when the
@@ -794,6 +825,11 @@ func (m *Manager) resumeFilmSets() {
 // film is there.
 func (m *Manager) doneEvent(job *Job) notify.Event {
 	s := job.Snapshot()
+	if m.importCutShort(s) {
+		ev := m.event(job, "interrupted")
+		ev.Summary = "⏸ Media Ripper is restarting. The import resumes automatically."
+		return ev
+	}
 	typ := "done"
 	switch {
 	case s.Stage == StageReview:

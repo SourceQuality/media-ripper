@@ -49,6 +49,12 @@ func (m *Manager) shuttingDown() bool {
 	return m.runCtx != nil && m.runCtx.Err() != nil
 }
 
+// importCutShort reports whether an import only ended because the service is
+// stopping. The next start carries on with it.
+func (m *Manager) importCutShort(s Job) bool {
+	return s.Stage == StageDone && m.shuttingDown() && slices.ContainsFunc(s.Outputs, func(o Output) bool { return o.Import == importInterrupted })
+}
+
 // pausedByShutdown reports whether a job ended only because the service
 // is stopping.
 func (m *Manager) pausedByShutdown(s Job) bool {

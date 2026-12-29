@@ -168,6 +168,22 @@ func TestStopDuringImport(t *testing.T) {
 	}
 }
 
+// The import can also end between the look at the library and the one at what
+// the app is working on.
+func TestImportEndsWhileItIsResumed(t *testing.T) {
+	e, app := twoFilms(t)
+	app.hold = true
+	stop := e.run(t)
+	e.insert(t, "fp-a", "WRONG_MOVIE")
+	app.waitStarted(t, 1)
+	stop()
+	app.set(func() { app.endsAsked = true })
+	e.m.resumeImports(context.Background())
+	if j := e.waitHistory(t, titleIs("Wrong Movie")); importFailed(j) || app.started() != 1 {
+		t.Fatalf("%+v, %d imports", j.Outputs, app.started())
+	}
+}
+
 // crash returns the program started again on the state and workspace as they
 // are now, with no disc in the drive.
 func (e *env) crash(t *testing.T) *env {
@@ -432,6 +448,137 @@ func TestRetryLeavesDriveFree(t *testing.T) {
 	if s := e.m.Snapshot(); len(s.Finishing) != 0 || s.Drives[0].Job == nil || s.Drives[0].Job.ID != j.ID || s.Drives[0].Job.Ejected {
 		t.Fatalf("afterwards: %+v", s.Drives[0].Job)
 	}
+}
+
+// Radarr and Sonarr go on importing while the app restarts, so an update does
+// not wait for them. Every import is carried on afterwards, none is sent twice,
+// and nobody is told that it failed.
+func TestUpdateDuringImports(t *testing.T) {
+	e, app := twoFilms(t)
+	l := listen(t, e)
+	e.set(t)
+	app.hold = true
+	stop := e.run(t)
+	e.insert(t, "fp-a", "WRONG_MOVIE")
+	app.waitStarted(t, 1)
+	e.insert(t, "fp-b", "RIGHT_MOVIE")
+	e.waitBusy(t, "rip in progress")
+	app.waitStarted(t, 2)
+	e.waitBusy(t, "")
+	stop()
+	if p := e.st.PendingImports(); len(p) != 2 {
+		t.Fatalf("pending = %v", p)
+	}
+	l.mu.Lock()
+	for _, ev := range l.events {
+		if ev.Type == "done" {
+			t.Errorf("told during the restart: %+v", ev)
+		}
+	}
+	l.mu.Unlock()
+
+	after := e.crash(t)
+	after.run(t)
+	eventually(t, "both imports resumed", func() bool { return len(after.m.Snapshot().Finishing) == 2 })
+	after.waitBusy(t, "") // the next update does not wait either
+	app.letGo()
+	for _, title := range []string{"Wrong Movie", "Right Movie"} {
+		j := after.waitHistory(t, func(j Job) bool { return titleIs(title)(j) && !importFailed(j) })
+		if len(j.Warnings) != 0 {
+			t.Errorf("%s: %v", title, j.Warnings)
+		}
+		if _, err := os.Stat(j.Outputs[0].Path); !os.IsNotExist(err) {
+			t.Errorf("%s still staged", title)
+		}
+	}
+	if n := app.started(); n != 2 {
+		t.Errorf("%d imports", n)
+	}
+	if p := after.st.PendingImports(); len(p) != 0 {
+		t.Errorf("still pending: %v", p)
+	}
+}
+
+// A film joined without its last disc in a drive is imported by itself. A stop
+// or a crash in the middle of that does not lose it either.
+func TestStopDuringImportOfJoinedFilm(t *testing.T) {
+	for _, crash := range []bool{false, true} {
+		d1, d2 := halfInfo("LONG_FILM_DISC_1", "1:40:00"), halfInfo("LONG_FILM_DISC_2", "1:47:00")
+		e, app := filmEnv(t, d1, longFilm())
+		e.set(t)
+		app.hold = true
+		t.Setenv("FAKE_JOIN_FAIL", "1")
+		stop := e.run(t)
+		e.rip(t, "fp-1", d1, "LONG_FILM_DISC_1")
+		last := e.rip(t, "fp-2", d2, "LONG_FILM_DISC_2")
+		os.Unsetenv("FAKE_JOIN_FAIL")
+		if err := e.m.FinishFilmSet(e.m.FilmSets()[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		app.waitStarted(t, 1)
+		e.waitBusy(t, "")
+		if !crash {
+			stop()
+		}
+		after := e.crash(t)
+		after.run(t)
+		eventually(t, "the import resumed", func() bool { return len(after.m.Snapshot().Finishing) == 1 })
+		app.letGo()
+		j := after.waitHistory(t, func(j Job) bool { return j.ID == last.ID && len(j.Outputs) == 1 && j.Outputs[0].Import == "imported" })
+		if j.Part == nil || j.Part.State != partJoined || app.started() != 1 {
+			t.Fatalf("crash %v: part = %+v, %d imports", crash, j.Part, app.started())
+		}
+	}
+}
+
+// Only the wait for the app is nothing to wait for: an import that is not saved
+// for the next start is, and so is work on a disc's files.
+func TestBusyWithImport(t *testing.T) {
+	e, _ := twoFilms(t)
+	job := newJob("/dev/fake0", e.m.rt.Load())
+	job.Stage = StageHandoff
+	release, err := e.m.claim(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy := func(want string) {
+		t.Helper()
+		if got := e.m.Busy(); got != want {
+			t.Fatalf("busy = %q, want %q", got, want)
+		}
+	}
+	busy("importing") // a check, or a file being deleted
+	e.m.setFinishing(job, true)
+	busy("importing")
+	job.set(func(j *Job) { j.atApp = true })
+	busy("")
+	other, err := e.m.claim("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy("importing")
+	other()
+
+	// A button on Discord is answered when the import is done.
+	done := e.m.Begin()
+	busy("task running")
+	e.m.answering = map[string]int{job.ID: 1}
+	busy("")
+	done()
+	e.m.answering = nil
+
+	// The kept rips are copied one after the other, each with its import.
+	e.m.redelivering.Store(true)
+	busy("copying")
+	job.set(func(j *Job) { j.retried = true })
+	busy("")
+	job.set(func(j *Job) { j.atApp = false })
+	busy("copying")
+	e.m.redelivering.Store(false)
+	busy("importing")
+	e.m.setFinishing(job, false)
+	release()
+	busy("")
 }
 
 // What a stop cut short is carried on for both apps at once.

@@ -89,18 +89,22 @@ func (m *Manager) canRetryDelivery(s Job) bool {
 // copying can take hours. The outcome arrives like any job's.
 func (m *Manager) RetryDelivery(id string) (Job, error) {
 	m.mu.Lock()
-	ctx := m.runCtx
+	running := m.runCtx != nil
 	m.mu.Unlock()
-	if ctx == nil {
+	if !running {
 		return Job{}, errors.New("Media Ripper is not running")
 	}
-	job, rs, snap, err := m.claimRedelivery(id)
+	ctx, end, err := m.startImport()
 	if err != nil {
 		return Job{}, err
 	}
-	m.running.Add(1)
+	job, rs, snap, err := m.claimRedelivery(id)
+	if err != nil {
+		end()
+		return Job{}, err
+	}
 	go func() {
-		defer m.running.Done()
+		defer end()
 		m.completeOffline(ctx, job, rs, snap, "delivering again from the kept rip; the disc is not needed", func() {})
 	}()
 	return job.Snapshot(), nil
@@ -228,12 +232,17 @@ func (m *Manager) deliverKept(job *Job) {
 	if !ok || st.Interrupted || !undelivered(st) || st.JobID == "" || st.JobID == job.currentID() || m.storage.get().State != "ok" {
 		return
 	}
-	m.mu.Lock()
-	ctx := m.runCtx
-	m.mu.Unlock()
-	m.running.Add(1)
+	m.redeliverAll()
+}
+
+// redeliverAll starts retryFailedDeliveries. A stop waits for it.
+func (m *Manager) redeliverAll() {
+	ctx, end, err := m.startImport()
+	if err != nil {
+		return
+	}
 	go func() {
-		defer m.running.Done()
+		defer end()
 		m.retryFailedDeliveries(ctx)
 	}()
 }

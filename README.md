@@ -527,7 +527,8 @@ delete an entry to make the daemon forget it.
 
 media-ripper checks GitHub twice a day and installs a new release when no disc
 is in a drive and nothing is running. It then restarts, which takes a few
-seconds. To install by hand instead, turn off **Install updates automatically**
+seconds. It does not wait for Radarr and Sonarr: they go on importing during the
+restart. To install by hand instead, turn off **Install updates automatically**
 in Settings → Updates and logging and use **Install** there or on the Drives
 page.
 
