@@ -77,6 +77,8 @@ type Skipped struct {
 	TitleID  int           `json:"title_id"`
 	Duration time.Duration `json:"duration"`
 	Reason   string        `json:"reason"`
+	// Listed is set when a disc catalogue says what the title is.
+	Listed bool `json:"listed,omitempty"`
 }
 
 // ErrNothingToRip is returned when the strategy decides to skip the disc.
@@ -616,7 +618,7 @@ func SelectFromCatalog(disc *makemkv.Disc, id *metadata.Identity, entries map[in
 				sel.Skipped = append(sel.Skipped, Skipped{TitleID: t.ID, Duration: t.Duration, Reason: source + ": shorter main movie entry"})
 			}
 		default:
-			sel.Skipped = append(sel.Skipped, Skipped{TitleID: t.ID, Duration: t.Duration, Reason: describe(e)})
+			sel.Skipped = append(sel.Skipped, Skipped{TitleID: t.ID, Duration: t.Duration, Reason: describe(e), Listed: e.Type != ""})
 		}
 	}
 	if feature != nil {

@@ -80,6 +80,8 @@ For each drive, in a loop:
 3. **Identify** it: the volume label is cleaned up (`THE_MATRIX_1999`,
    `FRIENDS_S3_D2`, `WB_INCEPTION_BD`) and looked up on TMDB to get the
    movie's runtime or the season's episode list.
+   A volume or part (`DUNE_PART_2`) belongs to the title if there is such a
+   movie, and is the disc number otherwise.
 4. **Select** the right titles. Movies: the title whose length matches the
    TMDB runtime, with Blu-ray decoy playlists collapsed by segment map and
    the real one chosen by chapter count and segment order. TV: every title
@@ -422,6 +424,9 @@ comes from Sonarr when the series is in it, else from TMDB when
 can be played from the disc's page. While you *label* a disc nothing is ripped
 yet, so there the stills come from the disc itself: that takes an ffmpeg with
 libbluray, and works for playlists on Blu-rays, not for DVDs or lone clips.
+If no title was selected automatically, the longest one of 40 minutes or more
+(`selection.min_movie_duration`) is offered as the main movie. Ripping a movie
+disc without a main movie asks first: extras alone are not imported as a movie.
 
 **The picture while it rips.** The drive's panel shows a picture from the
 title being ripped, about every ten seconds. It never reads the disc: it is
@@ -449,6 +454,7 @@ seconds is answered with 202 and `"running": true`, and goes on; `GET` on the
 same two addresses gives the outcome.
 `GET /api/status`, `/api/history`, `/api/series`, `/api/film-sets` and
 `/api/config` give the same as JSON (`PUT /api/config` saves);
+`POST /api/film-sets/{id}/done` marks a multi-disc movie as done;
 `POST /api/series/next` with `{"series":"tmdb:1668","season":1,"next":5}` sets
 the episode the next disc of a season starts with, and `/api/series/reset`
 starts the season over. `/api/jobs/{id}/live` is the picture of a running rip
@@ -552,6 +558,11 @@ which goes into the library (or to Radarr) like any film.
   say which disc it is.
 - **On the Sets page** you can finish a film without a missing disc, add or
   remove a disc, or remove the set (the files stay in `_parts`).
+- **Joined elsewhere:** when discs could not be joined here and you did it
+  yourself, press **Mark as done**, on the Sets page or a disc's own page. The
+  discs then count as ripped, also after the set was removed. When Radarr has
+  a file of the movie about as large as the discs together, the front page
+  offers it. Ripped discs that are still in `_parts` are not deleted.
 
 Joining needs `mkvmerge` (mkvtoolnix; in the Docker image and installed by the
 Debian installer). Nothing is re-encoded, and chapters carry on from disc to

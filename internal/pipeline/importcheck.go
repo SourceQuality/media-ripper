@@ -205,6 +205,7 @@ func (m *Manager) records() ([]Job, error) {
 // the ones that made it, and the files that the library has only a part of.
 func (m *Manager) CheckImports(ctx context.Context) (ImportCheck, error) {
 	defer m.findStaged()
+	defer m.findFilms(ctx)
 	return m.checkImports(ctx, true)
 }
 
@@ -613,6 +614,19 @@ func withoutApp(warnings []string, kind arr.Kind) []string {
 // given up: the copy in memory follows, and the disc's extras go next to the
 // movie. The caller has claimed the disc; was is its record before, s now.
 func (m *Manager) afterFound(ctx context.Context, client *arr.Client, item arr.Item, was, s Job) {
+	s = m.placeStagedExtras(client, item, s)
+	m.refreshRecent(s)
+	m.log.Info("import had finished after all", "job", s.ID, "title", displayTitleSnap(s), "app", client.Kind)
+	if stillImporting(was) && !importFailed(s) {
+		// People were told that it was still importing.
+		ev := m.doneEvent(m.jobOf(s))
+		m.rt.Load().notifier.Send(context.WithoutCancel(ctx), ev)
+	}
+}
+
+// placeStagedExtras puts a disc's extras that are still in staging next to its
+// movie, once all of the disc's titles are in the library, and records it.
+func (m *Manager) placeStagedExtras(client *arr.Client, item arr.Item, s Job) Job {
 	extras := false
 	for _, o := range s.Outputs {
 		if o.Extra != "" && strings.HasPrefix(o.Path, m.stagingRoot()+string(filepath.Separator)) {
@@ -634,13 +648,7 @@ func (m *Manager) afterFound(ctx context.Context, client *arr.Client, item arr.I
 			m.log.Warn("write history", "err", err)
 		}
 	}
-	m.refreshRecent(s)
-	m.log.Info("import had finished after all", "job", s.ID, "title", displayTitleSnap(s), "app", client.Kind)
-	if stillImporting(was) && !importFailed(s) {
-		// People were told that it was still importing.
-		ev := m.doneEvent(m.jobOf(s))
-		m.rt.Load().notifier.Send(context.WithoutCancel(ctx), ev)
-	}
+	return s
 }
 
 func (m *Manager) stagingRoot() string {
@@ -678,6 +686,7 @@ func (m *Manager) watchImportChecks(ctx context.Context) {
 		if err == nil && res.Unknown == 0 { // else something was away: all of them again
 			all = false
 		}
+		m.findFilms(ctx)
 		m.findStaged()
 		t.Reset(importCheckEvery)
 	}
