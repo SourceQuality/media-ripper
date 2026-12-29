@@ -212,7 +212,7 @@ func (m *Manager) CheckImports(ctx context.Context) (ImportCheck, error) {
 // not be checked for being complete.
 func unread(s Job) bool {
 	return slices.ContainsFunc(s.Outputs, func(o Output) bool {
-		return o.held() && slices.ContainsFunc(o.Library, func(f AppFile) bool { return f.Unread })
+		return o.held() && o.unsure()
 	})
 }
 
@@ -229,7 +229,7 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 	}
 	rt, lib := m.rt.Load(), newAppFiles()
 	unknown := func(err error) {
-		if errors.Is(err, errUnreadable) {
+		if isNotChecked(err) {
 			res.Unread++
 		} else {
 			res.Unknown++
@@ -302,7 +302,7 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 						continue
 					}
 					have, err := cut.look(ctx, client, t, s, o)
-					if err != nil && (unsure == nil || errors.Is(unsure, errUnreadable)) {
+					if err != nil && (unsure == nil || isNotChecked(unsure)) {
 						unsure = err
 					}
 					switch have {
@@ -315,7 +315,7 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 			}
 		}
 		switch {
-		case part > 0 && (unsure == nil || errors.Is(unsure, errUnreadable)):
+		case part > 0 && (unsure == nil || isNotChecked(unsure)):
 			res.Incomplete++
 		case unsure != nil:
 			unknown(unsure)
@@ -449,12 +449,12 @@ func (c *cutOffFiles) look(ctx context.Context, client *arr.Client, t *heldTitle
 	case o.Replace:
 		return haveOther, nil
 	}
-	library, away := c.looks.at(client, files)
+	library, away := c.looks.at(client, t.item, files)
 	if s.DiscType == "" && hasBlurayTitles(s) {
 		s.DiscType = "Blu-ray disc"
 	}
 	now := o
-	now.hold(client.Kind, library, lacks)
+	now.hold(library, lacks)
 	now.Quality = importQuality(client.Kind, s, o)
 	is := haveOther
 	if now.libraryCutOff() {
@@ -462,15 +462,20 @@ func (c *cutOffFiles) look(ctx context.Context, client *arr.Client, t *heldTitle
 	} else if !o.held() {
 		is = haveNone // the import failed for something else
 	}
-	n := slices.IndexFunc(library, func(f AppFile) bool { return f.Unread })
-	if away == nil && (is == havePart || o.held() && (n < 0 || !o.shown(files))) && !reflect.DeepEqual(now, o) {
+	n := slices.IndexFunc(library, func(f AppFile) bool { return f.Unread && f.Size < o.Size })
+	if n < 0 {
+		n = slices.IndexFunc(library, unreadFile)
+	}
+	if away == nil && (is == havePart || o.held() && (n < 0 || o.unsure() || !o.shown(files))) && !reflect.DeepEqual(now, o) {
 		if c.rips[s.ID] == nil {
 			c.rips[s.ID] = map[string]cutOffRip{}
 		}
 		c.rips[s.ID][o.Path] = cutOffRip{was: o.Import, held: now}
 	}
-	if away == nil && is != havePart && now.unsure() {
-		return is, fmt.Errorf("%w %s", errUnreadable, client.LocalPath(library[n].Path))
+	// One that is no smaller is not the first part of this file, which is all
+	// that matters for one that does not wait for a choice.
+	if away == nil && is != havePart && now.unsure() && (o.held() || library[n].Size < o.Size) {
+		return is, notChecked(library[n].Why)
 	}
 	return is, away
 }
@@ -592,11 +597,12 @@ func importWarnings(s Job, kind arr.Kind) []string {
 	return withoutApp(s.Warnings, kind)
 }
 
-// withoutApp drops the warnings about one app, which start with its name.
+// withoutApp drops the warnings about one app, which start with its name, and
+// those about files that wait for a choice.
 func withoutApp(warnings []string, kind arr.Kind) []string {
 	var keep []string
 	for _, w := range warnings {
-		if !strings.HasPrefix(w, string(kind)+" ") && !strings.HasPrefix(w, string(kind)+":") {
+		if !strings.HasPrefix(w, string(kind)+" ") && !strings.HasPrefix(w, string(kind)+":") && !isHeldWarning(w, kind) {
 			keep = append(keep, w)
 		}
 	}

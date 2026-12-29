@@ -1,6 +1,6 @@
 // The front page: the current status, a player for each drive, the picture of
 // what is being ripped, what just finished, and what needs a person.
-import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, held, incomplete, libraryState, chooseText, libraryText, fileName, importing, fileState, verification, verified, filmName, nextDisc, canRetitle, disc, canInstall, updateState } from './lib.js';
+import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, held, incomplete, libraryState, chooseText, libraryText, ripText, fileName, importing, fileState, verification, verified, filmName, nextDisc, canRetitle, disc, canInstall, updateState } from './lib.js';
 import { display, player, powerOn, DISC, ring, changer, cassette, when, noon, spinup, count, lcd, segments, seg, clock, inTime, mini } from './display.js';
 import { calm } from './lcd.js';
 import { screenHTML, screenOf } from './pictures.js';
@@ -87,7 +87,7 @@ export const needs = s => {
   }
   for (const j of [...several('library', 'discs incomplete in library', 'Not imported. Rips are in the staging folder.', '', 'needs', incomplete), ...several('library', 'discs already in library', 'Not imported. Choose which files to keep.', '', 'needs', j => !incomplete(j))]) {
     const files = j.outputs.filter(held), one = files.length === 1 && files[0];
-    add('b' + j.id, `${libraryState(j)}: ${heading(j)}`, one ? `${isTV(j) ? fileName(j, one) + '. ' : ''}Rip: ${[one.quality, fmtBytes(one.size)].filter(Boolean).join(', ')}. Library: ${libraryText(one)}.` : `${plural(files.length, isTV(j) ? 'episode' : 'title')}. Not imported.`, `<button class="you" data-do="library" data-id="${esc(j.id)}">${chooseText(j)}</button><a class="btn" href="${link(j)}">Details</a>`, j);
+    add('b' + j.id, `${libraryState(j)}: ${heading(j)}`, one ? `${isTV(j) ? fileName(j, one) + '. ' : ''}New rip: ${ripText(one)}. Library file: ${libraryText(one)}.` : `${plural(files.length, isTV(j) ? 'episode' : 'title')}. Not imported.`, `<button class="you" data-do="library" data-id="${esc(j.id)}">${chooseText(j)}</button><a class="btn" href="${link(j)}">Details</a>`, j);
   }
   const staged = s.status.staged;
   if (staged?.files) add('staged', `${plural(staged.files, 'staged copy', 'staged copies')} left over`, `Already imported.${staged.bytes ? ` ${fmtBytes(staged.bytes)} in the staging folder.` : ''}`, `<button data-do="delete-staged" data-files="${staged.files}" data-bytes="${staged.bytes}">Delete</button>`);

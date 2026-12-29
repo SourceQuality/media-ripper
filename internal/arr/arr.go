@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -487,6 +489,39 @@ func (c *Client) LocalPath(remote string) string {
 		return remote
 	}
 	return best + strings.TrimPrefix(norm, bestTo)
+}
+
+// Nearby are the places on this machine where a folder of the app that no
+// path_map entry covers may be: next to those that one does cover.
+func (c *Client) Nearby(remote string) []string {
+	remote = strings.ReplaceAll(remote, "\\", "/")
+	var out []string
+	for _, from := range slices.Sorted(maps.Keys(c.Cfg.PathMap)) {
+		to := path.Clean(strings.ReplaceAll(c.Cfg.PathMap[from], "\\", "/"))
+		from = path.Clean(from)
+		for path.Base(from) == path.Base(to) && len(path.Dir(from)) > 1 && path.Dir(to) != "." {
+			from, to = path.Dir(from), path.Dir(to)
+			if rest, ok := strings.CutPrefix(remote, strings.TrimRight(to, "/")+"/"); ok && !slices.Contains(out, path.Join(from, rest)) {
+				out = append(out, path.Join(from, rest))
+			}
+		}
+	}
+	return out
+}
+
+// Root is the library folder that an item's own folder is in, as the app sees
+// it, "" when that is not known.
+func (it Item) Root() string {
+	if root, _ := it.raw["rootFolderPath"].(string); root != "" {
+		return strings.TrimRight(root, `/\`)
+	}
+	return ParentOf(it.Path)
+}
+
+// ParentOf is the folder that a path of the app is in, "" for none.
+func ParentOf(remote string) string {
+	remote = strings.TrimRight(remote, `/\`)
+	return remote[:max(strings.LastIndexAny(remote, `/\`), 0)]
 }
 
 // ImportOptions tunes Import.
