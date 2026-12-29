@@ -293,14 +293,18 @@ export const follow = (s, draw) => {
     // out scans it again: the rip is over when the disc is out or the job is.
     const rip = now && !now.ejected && (now.stage === 'ripping' || was?.rip?.id === now.id && !terminal(now.stage)) ? now : null;
     if (was && was.status !== 'tray-open' && d.status === 'tray-open') opened[d.path] = Date.now();
-    if (was?.rip && was.rip.id !== rip?.id && !d.last_error) {
-      const j = s.all.find(x => x.id === was.rip.id);
+    // A disc that was moved goes on in the other drive.
+    if (was?.rip && was.rip.id !== rip?.id && !d.last_error && !s.status.drives.some(x => x !== d && x.job?.id === was.rip.id)) {
+      // The history has a job only a moment after the drive says it is done.
+      const j = now?.id === was.rip.id ? now : s.all.find(x => x.id === was.rip.id);
       if (j && !['failed', 'cancelled', 'skipped'].includes(j.stage) && !document.hidden && !calm.matches) {
-        endings[d.path] = { from: Date.now(), job: was.rip, size: was.size };
-        for (const ms of [STOP, STOP + BLINK, SHOW]) setTimeout(draw, ms + 30);
+        // The disc slows down if it was turning until now.
+        const word = was.rip.stage === 'ripping' ? 'READING' : j.ejected || d.status === 'tray-open' ? 'EJECT' : '', skip = word ? 0 : STOP;
+        endings[d.path] = { from: Date.now() - skip, word, job: was.rip, size: was.size };
+        for (const ms of [STOP, STOP + BLINK, SHOW]) setTimeout(draw, ms - skip + 30);
       }
     }
-    seen[d.path] = { at: Date.now(), status: d.status, rip: rip || (d.last_error ? was?.rip : null), size: (rip && readSoFar(rip)?.total) || (was?.rip && (!rip || was.rip.id === rip.id) ? was.size : 0) };
+    seen[d.path] = { at: Date.now(), status: d.status, rip, size: (rip && readSoFar(rip)?.total) || (rip && was?.rip?.id === rip.id ? was.size : 0) };
   }
 };
 const ending = d => {
@@ -313,7 +317,7 @@ const ending = d => {
   const v = { title: heading(e.job), on: legendsOf(e.job), pct: 100, lines: [`Ripped${e.size ? `, ${fmtBytes(e.size)}` : ''}`], panel: when('Finished', e.from, '') };
   // The titles stay until the tray comes out, so that the page moves only once.
   const list = titleLines({ ...e.job, stage: 'postprocessing', activities: [] });
-  if (t < STOP) return { led: 'on', lamp: 'Reading', body: display({ ...v, kind: 'halt', word: 'READING' }) + list, tray: null };
+  if (t < STOP) return { led: 'on', lamp: e.word === 'READING' ? 'Reading' : 'Done', body: display({ ...v, kind: 'halt', word: e.word }) + list, tray: null };
   if (t < STOP + BLINK) return { led: 'on', lamp: 'Done', body: display({ ...v, kind: 'done', word: 'COMPLETE', big: 'COMPLETE', cls: 'blinks' }) + list, tray: null };
   return { ...(open ? {} : { led: 'on', lamp: 'Done' }), body: display({ ...v, kind: 'done', word: open ? 'OPEN' : 'COMPLETE', mark: open ? 'you' : '' }), tray: open ? DISC : null, slides: Date.now() - Math.max(e.from + STOP + BLINK, opened[d.path] || 0) < SLIDE };
 };
