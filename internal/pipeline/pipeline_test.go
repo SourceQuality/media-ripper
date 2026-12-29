@@ -658,6 +658,7 @@ func TestResumeAfterFailedRip(t *testing.T) {
 	}
 
 	// The read error clears (a cleaned disc, a better drive); reinsert.
+	e.waitEject(t, 1) // which follows the history record
 	t.Setenv("FAKE_FAIL_TITLE", "")
 	e.drv.insert("fp-friends-1", "FRIENDS_S1_D1")
 	deadline := time.Now().Add(10 * time.Second)

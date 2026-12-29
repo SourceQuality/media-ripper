@@ -137,6 +137,12 @@ func TestArtFromTMDB(t *testing.T) {
 	if len(got) != 3 || got[0] != "api.themoviedb.org/3/movie/949" {
 		t.Errorf("asked %v", got)
 	}
+	// A request that looked for the file just before it was saved.
+	path := filepath.Join(e.cfg.StateDir(), "art", heat.name(false))
+	f := e.m.artFile(heat, false, path)
+	if <-f.done; f.err != nil || !bytes.Equal(f.img, []byte(jpegBytes)) || asked() != "" {
+		t.Errorf("downloaded twice: %v", f.err)
+	}
 	if _, _, err := e.m.Art(ctx, ArtRef{Kind: metadata.KindTV, TVDBID: 300}, false); err != nil {
 		t.Errorf("a show by its TVDB id: %v", err)
 	}
