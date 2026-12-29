@@ -174,8 +174,15 @@ func (e *env) crash(t *testing.T) *env {
 	t.Helper()
 	cfg := *e.cfg
 	cfg.Workspace = filepath.Join(t.TempDir(), "work")
-	if out, err := exec.Command("cp", "-a", e.cfg.Workspace, cfg.Workspace).CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
+	for try := 1; ; try++ { // a temporary file can go while it is copied
+		out, err := exec.Command("cp", "-a", e.cfg.Workspace, cfg.Workspace).CombinedOutput()
+		if err == nil {
+			break
+		}
+		if try == 5 {
+			t.Fatalf("%v: %s", err, out)
+		}
+		_ = os.RemoveAll(cfg.Workspace)
 	}
 	st, err := store.Open(cfg.StateDir())
 	if err != nil {

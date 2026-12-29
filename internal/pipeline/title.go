@@ -571,7 +571,7 @@ func (m *Manager) fillEpisodes(s Job, e ReviewEdit) ReviewEdit {
 		return e
 	}
 	if id := s.Identity; id != nil && id.Kind == metadata.KindTV && id.Season == e.Season && sameSeries(id, e) {
-		keep := true
+		keep := !m.numbersTaken(s)
 		for _, p := range main {
 			keep = keep && p.Episode > 0
 		}
@@ -591,6 +591,21 @@ func (m *Manager) fillEpisodes(s Job, e ReviewEdit) ReviewEdit {
 		next++
 	}
 	return e
+}
+
+// numbersTaken reports whether another disc of the season has got the episodes
+// of a disc that is being copied: a correction had taken it out of the season.
+func (m *Manager) numbersTaken(s Job) bool {
+	if !s.ahead || s.Stage.Terminal() || s.Selection == nil || s.Identity == nil || s.Identity.Kind != metadata.KindTV {
+		return false
+	}
+	first := 0
+	for _, p := range s.Selection.Picks {
+		if p.Extra == "" && p.Episode > 0 && (first == 0 || p.Episode < first) {
+			first = p.Episode
+		}
+	}
+	return first > 0 && m.deps.Store.StartEpisode(s.Fingerprint, seriesKey(s.Identity), s.Identity.Season) > first
 }
 
 func sameSeries(id *metadata.Identity, e ReviewEdit) bool {
@@ -659,6 +674,14 @@ func (m *Manager) applyTitleChange(job *Job) bool {
 			j.Warnings, j.Part = before.Warnings, before.Part
 		})
 		job.warn(fmt.Sprintf("title not changed to %s: %v", editLabel(*e), err))
+		if m.numbersTaken(before) {
+			recount = false
+			if err := m.deps.Store.UncountAhead(before.Fingerprint); err != nil {
+				m.log.Warn("record series progress", "err", err)
+			}
+			job.warn("not imported: another disc has the same episodes, change the title again")
+			return false
+		}
 		return true
 	}
 	job.logf("title changed to %s manually", editLabel(*e))
@@ -717,6 +740,10 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 	reviewMu.Unlock()
 	if err != nil {
 		return Job{}, "", err
+	}
+	// Counted for the earlier title, when that needed the disc once more.
+	if err := m.deps.Store.UncountAhead(s.Fingerprint); err != nil {
+		m.log.Warn("record series progress", "err", err)
 	}
 	job.logf("title changed to %s manually", editLabel(e))
 	job.set(func(j *Job) {
