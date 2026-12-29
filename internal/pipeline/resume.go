@@ -137,6 +137,16 @@ func (r *resume) recorded(titleID int) (Output, bool) {
 	return Output{}, false
 }
 
+// cutOff is the name that a title's copy was to get which did not complete.
+func (r *resume) cutOff(titleID int) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if t := r.state.Titles[titleID]; t != nil && t.Placed != nil && !t.Copied {
+		return t.Placed.Path
+	}
+	return ""
+}
+
 // ripped returns an earlier rip of a title if the file is still there.
 func (r *resume) ripped(titleID int) (string, bool) {
 	r.mu.Lock()

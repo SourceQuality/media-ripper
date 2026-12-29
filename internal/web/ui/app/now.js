@@ -198,7 +198,7 @@ const restView = (d, s, want) => {
   const starts = moving ? `Starts after ${heading(moving)}` : manual ? 'Scans the disc, then waits for labels' : 'Rips automatically';
   if (d.last_error) return { kind: 'bad', word: 'OFFLINE', tone: 'bad', title: 'Drive not responding', lines: ['Check cable and power.', cap(d.last_error)] };
   const same = d.status === 'disc-ok' && (s.status.finishing || []).find(j => j.id === d.finishing);
-  if (same) return { kind: 'queue', word: 'QUEUED', title: heading(same), lines: [`Already ripped. ${stageText(withoutDrive(same))}`] };
+  if (same) return { kind: 'done', word: 'RIPPED', title: `Already ripped: ${heading(same)}`, on: legendsOf(same), lines: [stageText(withoutDrive(same))] };
   if (d.status === 'disc-ok' && moving) return { kind: 'queue', word: 'QUEUED', title: 'Next disc loaded', lines: [starts] };
   if (d.status === 'disc-ok' && d.ignored) {
     const before = s.history.find(h => d.label && h.label === d.label && h.stage === 'done');
@@ -224,6 +224,9 @@ let screen = SCREENS[0];
 try { screen = SCREENS.find(x => x === localStorage.getItem('mr-display')) || screen; } catch { /* private window */ }
 export const nextScreen = () => { screen = SCREENS[(SCREENS.indexOf(screen) + 1) % SCREENS.length]; try { localStorage.setItem('mr-display', screen); } catch { /* private window */ } };
 
+// The records have a disc only once it is copied; its drive has read it before.
+const copying = (s, is) => (s.status.finishing || []).some(is);
+const partOf = (film, number) => j => j.part?.number === number && !!j.identity && (film.tmdb_id ? j.identity.tmdb_id === film.tmdb_id : j.identity.title === film.title && j.identity.year === film.year);
 // The set a disc belongs to: which of its discs are done, and which one this
 // is. A film's discs are known from its record, a season's from TheDiscDB.
 const setOf = (j, s) => {
@@ -232,11 +235,11 @@ const setOf = (j, s) => {
   if (p?.total) {
     // The server names the set only once the disc has been copied.
     const id = j.identity || {}, have = s.status.film_sets.find(f => f.id === p.set || (id.tmdb_id ? f.tmdb_id === id.tmdb_id : f.title === id.title && f.year === id.year))?.parts || {};
-    discs = Array.from({ length: p.total }, (_, i) => !!have[i + 1]); at = p.number - 1;
+    discs = Array.from({ length: p.total }, (_, i) => !!have[i + 1] || copying(s, partOf(id, i + 1))); at = p.number - 1;
   } else if (cd && isTV(j)) {
     const set = (s.boxsets || []).find(b => b.kind === cd.kind && b.title === cd.title && b.release === cd.release);
     const group = (set?.groups || []).find(g => g.discs.some(d => d.index === cd.index));
-    if (group) { discs = group.discs.map(d => d.ripped); at = group.discs.findIndex(d => d.index === cd.index); }
+    if (group) { discs = group.discs.map(d => d.ripped || copying(s, ({ catalog_disc: c }) => c && c.kind === cd.kind && c.title === cd.title && c.release === cd.release && c.index === d.index)); at = group.discs.findIndex(d => d.index === cd.index); }
   }
   if (discs.length < 2 || discs.length > 8 || !(at in discs)) return null;
   discs[at] = false;
@@ -263,11 +266,11 @@ const dress = (v, j, s) => {
   }
   return out;
 };
-const dressRest = (v, d, want) => {
+const dressRest = (v, d, want, s) => {
   if (v.word === 'OFFLINE') return { ...v, panel: noon };
   if (v.kind === 'load') return { ...v, ...spinning, big: 'LOADING' };
   if (want && ['none', 'open'].includes(v.kind)) {
-    const { total, parts } = want.film, discs = Array.from({ length: total }, (_, i) => !!parts[i + 1]);
+    const { total, parts } = want.film, discs = Array.from({ length: total }, (_, i) => !!parts[i + 1] || copying(s, partOf(want.film, i + 1)));
     return { ...v, disc: total > 1 && total <= 8 ? changer(discs, want.number - 1) : undefined, panel: count('Disc', want.number, total) };
   }
   return v.word === 'NO DISC' ? { ...v, cls: 'sea', disc: '', panel: lcd('dolphins', 1272, 328, { id: d.path }) } : v;
@@ -348,10 +351,10 @@ const deck = (d, s, want) => {
   const inside = d.status === 'disc-ok', open = d.status === 'tray-open', v = restView(d, s, want);
   const lamp = d.last_error ? ['bad', 'Not responding'] : open ? ['you', 'Tray open'] : ['off', inside ? 'Idle' : 'Empty'];
   const controls = [modeSelect(d, s, inside),
-    inside && !d.next_disc && !(d.job && !terminal(d.job.stage)) ? `<button data-do="rescan" data-drive="${esc(d.path)}">${s.status.mode === 'manual' ? 'Scan disc' : d.ignored ? 'Rip again' : 'Rip'}</button>` : '',
+    inside && !d.next_disc && !d.finishing && !(d.job && !terminal(d.job.stage)) ? `<button data-do="rescan" data-drive="${esc(d.path)}">${s.status.mode === 'manual' ? 'Scan disc' : d.ignored ? 'Rip again' : 'Rip'}</button>` : '',
     open ? '' : `<button data-do="eject" data-drive="${esc(d.path)}">Open tray</button>`,
     want ? '<a class="end" href="#/sets">Show discs</a>' : ''].join('');
-  return onShow(d, { ...base, led: lamp[0], lamp: lamp[1], body: display(dressRest(v, d, want)), controls,
+  return onShow(d, { ...base, led: lamp[0], lamp: lamp[1], body: display(dressRest(v, d, want, s)), controls,
     tray: !open ? null : want ? [`Disc ${want.number}`, filmName(want.film)] : ['Insert disc', 'DVD or Blu-ray'] }, v.title);
 };
 

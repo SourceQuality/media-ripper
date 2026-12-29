@@ -381,7 +381,7 @@ func TestFilmOnTwoDiscsDuringTheCopy(t *testing.T) {
 	e.drv.insert("fp-2", "LONG_FILM_DISC_2")
 	e.waitApart(t, "fp-2")
 	second, _ := e.finishing("fp-2")
-	if line := e.m.partLine(second); !strings.Contains(line, "Disc 2 of 2") || strings.Contains(line, "nsert") {
+	if line, missing := e.m.partLine(second); missing || !strings.Contains(line, "Disc 2 of 2") || strings.Contains(line, "nsert") {
 		t.Fatalf("asks for a disc it has: %q", line)
 	}
 	release()
