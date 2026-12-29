@@ -181,7 +181,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 		// still be at work on them, or not answer when asked how it went.
 		library := map[string][]AppFile{}
 		for name, have := range res.Held {
-			library[name], _ = looks.at(client, have.Files)
+			library[name], _ = looks.at(client, item, have.Files)
 		}
 		for name, gone := range res.Replaced {
 			library[name] = libraryFiles(gone)
@@ -189,7 +189,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 		markImports(job, func(o *Output) {
 			name := filepath.Base(o.Path)
 			if have, ok := res.Held[name]; ok {
-				o.hold(client.Kind, library[name], have.Lacks)
+				o.hold(library[name], have.Lacks)
 				o.Quality = have.Quality
 			} else if library[name] != nil {
 				if o.shown(res.Replaced[name]) {
@@ -242,7 +242,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 			}
 		}
 	}
-	found, err := foundInPlace(ctx, job, client, itemID, looks, func(o Output) bool {
+	found, err := foundInPlace(ctx, job, client, item, itemID, looks, func(o Output) bool {
 		return slices.ContainsFunc(expect, func(e Output) bool { return e.Path == o.Path }) && !held[o.Path]
 	})
 	if err != nil {
@@ -283,7 +283,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 			o.Quality, o.Replace = "", false
 		}
 	})
-	warnHeld(job, client.Kind)
+	warnHeld(job)
 	for _, o := range job.Snapshot().Outputs {
 		if slices.Contains(in, o.Path) && len(o.Library) > 0 {
 			job.logf("%s replaced %s with %s", client.Kind, describeLibrary(o.Library), filepath.Base(o.Path))
@@ -308,7 +308,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 // names. An import that was interrupted leaves the first part of a file: the
 // app does not list it until the next import fails on it, and gives no reason
 // for that.
-func foundInPlace(ctx context.Context, job *Job, client *arr.Client, itemID int, looks *libraryLooks, refused func(Output) bool) (map[string]bool, error) {
+func foundInPlace(ctx context.Context, job *Job, client *arr.Client, item arr.Item, itemID int, looks *libraryLooks, refused func(Output) bool) (map[string]bool, error) {
 	s, found := job.Snapshot(), map[string]bool{}
 	if !slices.ContainsFunc(mainOutputs(s.Outputs), refused) {
 		return found, nil
@@ -317,15 +317,18 @@ func foundInPlace(ctx context.Context, job *Job, client *arr.Client, itemID int,
 	if err != nil {
 		return nil, err
 	}
-	t := heldTitle{item: arr.Item{ID: itemID}, files: files}
+	if item.ID != itemID {
+		item = arr.Item{ID: itemID}
+	}
+	t := heldTitle{item: item, files: files}
 	if err := t.loadEpisodes(ctx, client); err != nil {
 		return nil, err
 	}
 	now := map[string]Output{}
 	for _, o := range mainOutputs(s.Outputs) {
 		if files, lacks := t.inPlaceOf(s, o); refused(o) && len(files) > 0 && !(o.Replace && o.shown(files)) {
-			library, _ := looks.at(client, files)
-			o.hold(client.Kind, library, lacks)
+			library, _ := looks.at(client, item, files)
+			o.hold(library, lacks)
 			o.Quality = importQuality(client.Kind, s, o)
 			now[o.Path], found[filepath.Base(o.Path)] = o, true
 		}
@@ -343,8 +346,9 @@ func foundInPlace(ctx context.Context, job *Job, client *arr.Client, itemID int,
 func markPlaced(job *Job, kind arr.Kind, why string) {
 	job.warn(fmt.Sprintf("%s: extras not placed: %s", kind, strings.TrimPrefix(why, "not placed: ")))
 	job.set(func(j *Job) {
+		staging := filepath.Join("/", extrasSubdir, filepath.Base(j.ID)) + "/"
 		for i := range j.Outputs {
-			if j.Outputs[i].Extra != "" {
+			if j.Outputs[i].Extra != "" && strings.Contains(j.Outputs[i].Path, staging) {
 				j.Outputs[i].Import = why
 			}
 		}
@@ -387,6 +391,12 @@ func (m *Manager) placeExtras(job *Job, client *arr.Client, item arr.Item) {
 		markPlaced(job, client.Kind, fmt.Sprintf("not placed: %s returned no movie folder", client.Kind))
 		return
 	}
+	// Else a folder of that name is made here, or can't be, which looks like a
+	// missing permission.
+	if err := m.findLibraryFolder(client, item.Root()); err != nil {
+		markPlaced(job, client.Kind, fmt.Sprintf("not placed: %v", err))
+		return
+	}
 	lib := client.LocalPath(item.Path)
 	cfg := job.rt.cfg
 	staging := filepath.Join(cfg.Output.Path, cfg.Arr.StagingSubdir, extrasSubdir, filepath.Base(s.ID))
@@ -402,9 +412,13 @@ func (m *Manager) placeExtras(job *Job, client *arr.Client, item arr.Item) {
 	failed := map[string]string{}
 	for _, o := range extras {
 		if _, err := os.Stat(o.Path); err != nil {
-			continue // placed before
+			continue
 		}
 		dst := filepath.Join(lib, o.Extra, filepath.Base(o.Path))
+		if dst == o.Path {
+			moved[o.Path] = dst // by an earlier try
+			continue
+		}
 		if !cfg.Output.Overwrite {
 			dst = uniquePath(dst)
 		}
@@ -415,7 +429,7 @@ func (m *Manager) placeExtras(job *Job, client *arr.Client, item arr.Item) {
 		if err != nil {
 			why := err.Error()
 			if errors.Is(err, os.ErrPermission) {
-				why = fmt.Sprintf("no write permission for the %s folder %s (add the media-ripper user to its group: sudo usermod -aG <group> media-ripper, then restart)", client.Kind, lib)
+				why = "no write permission for " + lib
 			}
 			failed[o.Path] = "not placed: " + why
 			continue

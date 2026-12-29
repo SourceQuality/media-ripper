@@ -116,7 +116,10 @@ its own root folder and refreshes Plex or Jellyfin. If the title is not in
 the library yet it is added first (unmonitored by default) using
 `root_folder` and `quality_profile`. When Radarr runs in a different
 container or machine, `path_map` translates this machine's paths into what
-Radarr sees (and back). If an import fails or is cut short by a restart,
+Radarr sees (and back). It needs an entry for the staging folder and one for
+each root folder: media-ripper puts extras next to the movie and checks that
+library files are complete. **Setup check** warns when a root folder is not
+found on this machine, and names the entry to add if it can tell. If an import fails or is cut short by a restart,
 the files stay in `_incoming/`, the job offers **Retry import**, and an
 interrupted import runs again at the next start. An import that fails
 because the app did not answer (busy, restarting, unreachable) is tried
@@ -131,11 +134,11 @@ file in the library replaces it, and the disc's page says what was replaced.
 Any other rip of a title the library already has is not imported by itself:
 the disc is listed under Needs attention as **Already in library**, and
 **Choose file** shows the quality and size of both files. **Keep library file**
-deletes the rip from the staging folder, after a check that the app still has
-its own file. **Replace library file** imports the rip, and the app deletes its
-file (into its recycling bin, if it has one). A library file that media-ripper
-can't read is marked "not checked", and the rip can only be given up for it if
-the library's file is not smaller.
+deletes the new rip from the staging folder, after a check that the app still
+has its own file and that it is complete. **Replace library file** imports the
+new rip, and the app deletes the library file (into its recycling bin, if it
+has one). A library file that media-ripper can't read is marked "not checked",
+with the reason, and can only be replaced.
 
 An import that was interrupted can leave the first part of a film in the
 library, and the app lists it as if it was whole. media-ripper finds these when
