@@ -178,8 +178,8 @@
 .t-video-store .vs-pd .vs-recent {margin:22px 0 40px;padding:14px 16px 10px;background:var(--back);color:var(--backtx);border-radius:10px;box-shadow:inset 0 0 0 5px var(--wire),0 0 0 1px var(--wire2),10px 10px 0 var(--shade)}
 .t-video-store .vs-pd .vs-recent::before, .t-video-store .vs-pd .vs-recent::after {content:"";position:absolute;top:100%;width:9px;height:20px;background:var(--wire);box-shadow:0 14px 0 -1px #15101f;left:34px;border-radius:0 0 3px 3px}
 .t-video-store .vs-pd .vs-recent::after {left:auto;right:34px}
-.t-video-store .vs-pd .vs-recent header {display:flex;justify-content:space-between;align-items:center;padding:0 6px}
-.t-video-store .vs-pd .vs-recent header a {padding:11px 0;font-weight:600}
+.t-video-store .vs-pd .vs-recent .vs-hd {display:flex;justify-content:space-between;align-items:center;padding:0 6px}
+.t-video-store .vs-pd .vs-recent .vs-hd a {padding:11px 0;font-weight:600}
 .t-video-store .vs-pd .vs-recent li {position:relative;display:flex;gap:16px;align-items:center;padding:8px 6px 8px 10px;height:106px}
 .t-video-store .vs-pd .vs-recent li::after {content:"";position:absolute;left:-11px;right:-11px;bottom:0;height:17px;pointer-events:none;background:linear-gradient(var(--rod) 0 3px,transparent 3px 14px,var(--rod) 14px)}
 .t-video-store .vs-pd .vs-mini {flex:none;display:flex;width:70px;height:90px;align-self:flex-end}

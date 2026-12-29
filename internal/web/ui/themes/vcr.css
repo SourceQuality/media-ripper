@@ -53,8 +53,8 @@ html.t-vcr { background: var(--room); }
 /* ---- the drives page and the shelf ---- */
 .t-vcr .vc-page { font: 400 24px/1.15 VT323, monospace; } :where(.t-vcr .vc-page) a:not(.btn, .choice a) { color: inherit; } .t-vcr main:has(> .vc-page) { padding-top: 14px; } .t-vcr .vc-page p { overflow-wrap: anywhere; }
 
-.t-vcr .vc-link {display:inline-flex;align-items:center;min-height:44px;text-underline-offset:5px;text-decoration-thickness:2px}
-.t-vcr .vc-link:hover {background:var(--bar);color:var(--barfg);text-shadow:none}
+.t-vcr :is(.vc-link, .vc-top a) {display:inline-flex;align-items:center;min-height:44px;text-underline-offset:5px;text-decoration-thickness:2px}
+.t-vcr :is(.vc-link, .vc-top a):hover {background:var(--bar);color:var(--barfg);text-shadow:none}
 @keyframes vc-drift{0%,100%{transform:translateY(0)}38%{transform:translateY(-16px)}70%{transform:translateY(20px)}}
 @keyframes vc-hiss{0%{transform:translate(0,0)}17%{transform:translate(-90px,4px)}34%{transform:translate(120px,-4px)}51%{transform:translate(-160px,2px)}68%{transform:translate(50px,-2px)}85%{transform:translate(180px,4px)}}
 .t-vcr .vc-ico {width:.62em;height:.62em;flex:none;overflow:visible}

@@ -71,7 +71,7 @@ const SECTIONS = [
   ] },
   { title: 'Metadata', groups: [
     { fields: [
-      S('metadata.tmdb_api_key', 'TMDB API key', 'secret', { basic: 1, hint: 'Optional with Radarr and Sonarr' }),
+      S('metadata.tmdb_api_key', 'TMDB API key', 'secret', { basic: 1, hint: 'Optional with Radarr and Sonarr. This product uses the TMDB API but is not endorsed or certified by TMDB.' }),
       S('metadata.provider', 'Provider', 'select', { options: [['auto', 'TMDB, then Radarr and Sonarr'], ['tmdb', 'TMDB only'], ['arr', 'Radarr and Sonarr only'], ['none', 'None']] }),
       S('metadata.language', 'Language', 'text', { hint: 'e.g. en-US' }), S('metadata.timeout', 'Lookup timeout', 'duration'),
       S('metadata.label_overrides', 'Label overrides', 'map', { wide: 1, hint: 'One per line: LABEL = search title' }),

@@ -4,7 +4,7 @@ import { esc, fmtSpeed } from '../lib.js';
 import { clock } from '../display.js';
 import { art, hue } from '../art.js';
 import { liveImg } from '../pictures.js';
-import { asks, ask, doneAt, whole, said, setDots, progress, facts } from './parts.js';
+import { asks, ask, doneAt, whole, said, setDots, progress, facts, rolled } from './parts.js';
 
 // What is drawn more than once a page: the cassette, a hub of a reel, the front
 // of the recorder, and its lift when it is open.
@@ -74,7 +74,7 @@ export const home = m => {
     <div class="vc-stage" data-key="stage"><div class="vc-paper" aria-hidden="true"></div>
       ${m.screen?.job ? television(m.screen) : ''}${main ? player(main, 'vc-L') : ''}${others.map((x, i) => player(x, i % 2 ? 'vc-L' : 'vc-R')).join('')}
       ${m.finishing.length ? `<section class="vc-L" data-key="finishing">${top('Finishing')}${m.finishing.map(job).join('')}</section>` : ''}
-      <section class="vc-L" data-key="recent">${top('Recent', m.recent.length ? '<a class="vc-link" href="#/discs">View all</a>' : '')}${m.recent.length ? `<ul class="vc-prog">${m.recent.map(r => `<li data-key="${esc(r.key)}"><a href="${r.href}">${art(r.job, r.title, 'backdrop')}<span class="vc-n">${esc(r.title)}</span><span class="vc-w">${esc(r.when)}</span><span class="vc-m ${r.mark}">${esc(r.note)}</span></a></li>`).join('')}</ul>` : '<p>No discs yet</p>'}</section>
+      <section class="vc-L" data-key="recent">${m.recent.length ? rolled('vc-top', `<ul class="vc-prog">${m.recent.map(r => `<li data-key="${esc(r.key)}"><a href="${r.href}">${art(r.job, r.title, 'backdrop')}<span class="vc-n">${esc(r.title)}</span><span class="vc-w">${esc(r.when)}</span><span class="vc-m ${r.mark}">${esc(r.note)}</span></a></li>`).join('')}</ul>`) : `${top('Recent')}<p>No discs yet</p>`}</section>
       ${m.needs.length ? `<div class="vc-R" data-key="ask">${asks(m, 'vc-att', n => `${n.job ? art(n.job, n.what, 'backdrop') : ''}${ask(n)}`)}</div>` : ''}
       ${m.update ? `<div class="vc-R vc-up" data-key="up">${m.update}</div>` : ''}</div>
     <p class="vc-foot" data-key="version">${esc(m.version)}</p></div>`;

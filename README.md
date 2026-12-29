@@ -419,6 +419,15 @@ The web UI on port 8080 has three pages:
   rewrites the file without comments, so keep `config.example.yaml` as the
   reference.
 
+**Themes.** The **Theme** menu in the menu bar changes how the Drives page and
+the shelf look: Hi-Fi (1970s), VCR (1980s), LCD (1990s, the default), Video
+store (1990s), DVD menu (2000), XMB (2006), Media center (2008) and Streaming
+(today), each in **Dark** and **Light**. **Match disc year** picks the one of
+the disc's own time. Each browser keeps its choice. **Display** is part of LCD.
+Movie posters and wide pictures come from TMDB, else from Radarr or Sonarr,
+and are kept in the `art` folder of the state directory. A disc without one
+shows its title instead.
+
 **Seeing what a title is.** During a review, each title has four stills from
 the ripped file and a Play button, which works for DVDs, Blu-rays and 4K alike (4K
 shows about one picture a second, with its sound). A TV episode also gets its
@@ -637,4 +646,7 @@ updates), `internal/web`.
 ## License
 
 GNU General Public License v3.0; see [LICENSE](LICENSE). MakeMKV is not
-part of this project and has its own license.
+part of this project and has its own license. The fonts of the web UI have
+theirs in `internal/web/ui/fonts`.
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.

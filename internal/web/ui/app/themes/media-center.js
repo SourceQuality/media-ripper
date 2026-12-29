@@ -4,7 +4,7 @@ import { esc, fmtSpeed } from '../lib.js';
 import { art } from '../art.js';
 import { liveImg } from '../pictures.js';
 import { calm } from '../lcd.js';
-import { asks, ask, doneAt, whole, said, setDots, progress, facts } from './parts.js';
+import { asks, ask, doneAt, whole, said, setDots, progress, facts, rolled } from './parts.js';
 
 const MARK = { done: 'M4.5 10.5l4 4 7-9', you: 'M10 4v7.5M10 15.7v.1', bad: 'M6 6l8 8M14 6l-8 8', other: 'M6 10h8', part: 'M10 2.5a7.5 7.5 0 0 1 0 15z', live: 'M10 10h.1' };
 const badge = (kind, cls = 'mc-mk') => `<span class="${cls} mc-${kind}" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="${MARK[kind]}"/></svg></span>`;
@@ -63,8 +63,8 @@ export const home = m => {
     ${side ? `<div class="mc-side" data-key="side">${tv}${rest.map(other).join('')}</div>` : ''}</div></div>
     <div class="mc-rest" data-key="rest"><div class="mc-room" aria-hidden="true"><span class="mc-ghost">recent</span><i class="mc-floor"></i></div><div class="mc-in mc-three ${m.finishing.length ? '' : 'mc-nofin'} ${less ? '' : 'mc-one'}">
       ${m.finishing.length ? `<div class="mc-fins" data-key="fin">${m.finishing.map(finishing).join('')}</div>` : ''}
-      <section class="mc-recent" aria-label="Recent" data-key="recent"><div class="mc-hd"><h2>Recent</h2>${m.recent.length ? '<a href="#/discs">View all</a>' : ''}</div>${m.recent.length ? `<div class="mc-flow mc-mini" style="--n:${m.recent.length}" aria-hidden="true" data-key="flow">${m.recent.map((r, i) => `${cover('button', `type="button" tabindex="-1" data-do="cover" data-id="${esc(r.key)}" data-key="${esc(r.key)}"`, art(r.job, r.title), { o: i - at, left: at, right: m.recent.length - 1 - at })}</button>`).join('')}</div>
-        <ul class="mc-rows" data-key="rows">${m.recent.map((r, i) => `<li data-key="${esc(r.key)}"><a class="${i === at ? 'mc-cur' : ''}" href="${r.href}"><b>${esc(r.title)}</b><span class="mc-sm ${r.mark ? 'mc-you' : ''}">${esc(r.note)}</span><time>${esc(r.when)}</time></a></li>`).join('')}</ul>` : '<p class="mc-soft">No discs yet</p>'}</section>
+      <section class="mc-recent" aria-label="Recent" data-key="recent">${m.recent.length ? rolled('mc-hd', `<div class="mc-flow mc-mini" style="--n:${m.recent.length}" aria-hidden="true" data-key="flow">${m.recent.map((r, i) => `${cover('button', `type="button" tabindex="-1" data-do="cover" data-id="${esc(r.key)}" data-key="${esc(r.key)}"`, art(r.job, r.title), { o: i - at, left: at, right: m.recent.length - 1 - at })}</button>`).join('')}</div>
+        <ul class="mc-rows" data-key="rows">${m.recent.map((r, i) => `<li data-key="${esc(r.key)}"><a class="${i === at ? 'mc-cur' : ''}" href="${r.href}"><b>${esc(r.title)}</b><span class="mc-sm ${r.mark ? 'mc-you' : ''}">${esc(r.note)}</span><time>${esc(r.when)}</time></a></li>`).join('')}</ul>`) : '<div class="mc-hd"><h2>Recent</h2></div><p class="mc-soft">No discs yet</p>'}</section>
       ${m.needs.length || m.update ? `<div class="mc-ends" data-key="ends">${asks(m, 'mc-need', x => `<div class="mc-stand">${x.job ? box(x.job, x.what, { right: true, style: '--turn:-26deg', more: badge('you', 'mc-bang') }) : ''}<div class="mc-say">${ask(x)}</div></div>`)}${m.update ? `<div class="mc-up" data-key="up">${m.update}</div>` : ''}</div>` : ''}</div></div>
     <footer class="mc-in mc-foot" data-key="version">${esc(m.version)}</footer></div>`;
 };

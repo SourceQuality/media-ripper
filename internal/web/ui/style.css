@@ -116,6 +116,7 @@ thead th { padding-block: 10px; border-color: var(--fline); font-size: 15px; fon
 details.panel > summary { margin: -16px -20px; padding: 16px 20px; } details.panel:not(.asks) > summary h2 { display: inline; font: inherit; }
 .folds > summary { padding: 10px 0; } .folds > summary :is(h2, h3) { display: inline; } .folds > summary .care { margin-left: 10px; }
 .glass .folds { border-top: 1px solid var(--rule); } .glass .folds > summary { padding: 11px 0; font-size: 15px; font-weight: 700; } .glass .folds > summary .dim { margin-left: 6px; font-weight: 400; }
+.rolled > summary { gap: 14px; cursor: pointer; list-style: none; } .rolled > summary::-webkit-details-marker { display: none; } .rolled > summary > h2 { flex: 1; } .rolled > summary .chev { transition: transform .15s; } .rolled[open] > summary .chev { transform: rotate(180deg); } .rolled:not([open]) > summary { margin-bottom: 0; }
 .jobs .folds { grid-column: 1/-1; flex-basis: 100%; } .jobs .titles li { gap: 2px 16px; } .home .side { gap: 18px; } .home .side:has(> :is(.folds, .beside-link):first-child) { margin-top: -10px; } .disc-page .decks { gap: 14px; }
 .beside-link { position: relative; } .beside-link > a { position: absolute; top: 0; right: 0; padding: 10px 0; } .beside-link .recent { margin-top: 0; }
 .group { border-top: 1px solid var(--line); } .group > .rows { margin: 10px 0; } .group > .actions { margin-bottom: 20px; }
