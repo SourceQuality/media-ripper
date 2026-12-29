@@ -9,6 +9,7 @@ import * as settings from './settings.js';
 import { openTitle } from './identity.js';
 import { chooseFile } from './library.js';
 import { watchLive, tune } from './pictures.js';
+import { start } from './lcd.js';
 
 const view = $('#view');
 // What the server said last. all: running discs, then the saved history.
@@ -24,7 +25,7 @@ const route = () => {
   return { name: ['discs', 'checklist', 'sets', 'settings'].includes(name) ? name : 'now', id };
 };
 
-const show = html => morph(view, html);
+const show = html => { morph(view, html); start(); };
 const draw = () => {
   if (!s.status || page.name === 'settings') return;
   if (page.name === 'now') show(now.render(s));
@@ -54,7 +55,7 @@ const chrome = () => {
 
 // ---- keeping current ----
 
-let timer, historyKey = null, historyAt = 0, setsAt = 0, listAt = 0, running = false, again = false, misses = 0;
+let timer, historyKey = null, historyAt = 0, setsAt = 0, setsFor = '', listAt = 0, running = false, again = false, misses = 0;
 const loadHistory = async () => {
   const [h, st, se] = await Promise.all([get('/api/history?limit=1000'), get('/api/stats').catch(() => s.stats), get('/api/series').catch(() => s.series)]);
   s.history = h || []; s.stats = st; s.series = se; historyAt = Date.now();
@@ -73,9 +74,12 @@ const refresh = async force => {
     const key = JSON.stringify([st.history, st.drives.map(d => [d.job?.id, terminal(d.job?.stage || '') && d.job.stage]), (st.finishing || []).map(j => j.id), st.reviews, st.film_sets.map(f => [f.id, f.updated_at])]);
     if (force || key !== historyKey || Date.now() - historyAt > 300000) { await loadHistory(); historyKey = key; }
     s.all = [...s.jobs, ...s.history.filter(h => !s.jobs.some(j => j.id === h.id))];
+    now.follow(s, draw);
     if (page.name === 'discs' && page.id) await loadDetail(force);
-    if (page.name === 'sets' && (force || Date.now() - setsAt > 30000)) {
-      setsAt = Date.now();
+    // The Drives page wants them once for a disc of a season: its display has the others.
+    const season = page.name === 'now' && now.seasonDisc(s);
+    if (page.name === 'sets' ? force || Date.now() - setsAt > 30000 : season && season !== setsFor) {
+      setsAt = Date.now(); setsFor = season || setsFor;
       get('/api/boxsets').then(b => { s.boxsets = b || []; draw(); }, () => { s.boxsets ??= []; });
     }
     // The sheet and the libraries can take a while; the page does not wait.
@@ -159,6 +163,7 @@ const film = (b, rest = '') => `/api/film-sets/${encodeURIComponent(b.dataset.id
 const actions = {
   eject: b => during(b, 'Opening…', async () => { await drive(b, 'eject'); reload(); }),
   rescan: b => during(b, 'Starting…', async () => { await drive(b, 'rescan'); reload(); }),
+  display: () => { now.nextScreen(); draw(); },
   tune: b => { tune(b.dataset.drive); draw(); watchLive(s, page, draw); },
   cancel: async b => {
     if (!await ask(`Cancel ${b.dataset.name}?`, 'The disc stays in the drive. Finished titles are kept.', 'Cancel rip', true, 'Keep ripping')) return;
@@ -252,7 +257,7 @@ get('/api/auth/status').then(a => {
   if (!a.enabled || !a.signed_in || a.user === 'api') return;
   const b = $('#sign-out');
   b.hidden = false; b.title = 'Signed in as ' + a.user;
-  b.onclick = () => post('/api/auth/logout').then(() => { location.href = '/login.html'; }, e => toast(e.message, true));
+  b.onclick = () => post('/api/auth/logout').then(() => { now.signedOut(); location.href = '/login.html?bye'; }, e => toast(e.message, true));
 }).catch(() => {});
 
 show('<p class="soft" data-key="loading">Loading…</p>');

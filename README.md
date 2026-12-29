@@ -391,7 +391,10 @@ The web UI on port 8080 has three pages:
   done. Discs that need labels or a review, failed copies and failed imports
   are listed at the end of the page under **Needs attention**, which can be
   collapsed; more than three failures of a kind take one line. Set
-  `drive_names` to name the drives.
+  `drive_names` to name the drives. **Display** changes what a drive shows
+  during a rip: bars that follow the read speed, a snake that grows with the
+  progress, or the time it is done. Nothing moves when the system is set to
+  reduce motion.
 - **Shelf** lists every disc, with search. A disc's page has its titles, files
   and log, and its actions: review, change title, retry import or copy, choose
   between the rip and the library's file, allow
