@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/sourcequality/media-ripper/internal/config"
+	"github.com/sourcequality/media-ripper/internal/makemkv"
 	"github.com/sourcequality/media-ripper/internal/metadata"
 	"github.com/sourcequality/media-ripper/internal/notify"
+	"github.com/sourcequality/media-ripper/internal/selector"
 )
 
 // matrixWithPlaylists is movieInfo with each title's playlist, so it can
@@ -486,5 +488,54 @@ func TestExtraNotPlacedThenRetried(t *testing.T) {
 	}
 	if _, err := os.Stat(want); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Without a selection the longest title is offered as the movie, unless the
+// disc is a show's or TheDiscDB says that the title is something else.
+func TestLongestTitleOfferedAsMovie(t *testing.T) {
+	e := manualEnv(t, movieInfo)
+	e.cfg.Selection.UnidentifiedStrategy = "skip"
+	e.m.SetConfig(e.cfg)
+	min := func(n time.Duration) *makemkv.Title { return &makemkv.Title{Duration: n * time.Minute} }
+	disc := &makemkv.Disc{Titles: []*makemkv.Title{min(9), min(150), min(150), min(62), min(2)}}
+	for i, title := range disc.Titles {
+		title.ID = i
+	}
+	disc.Titles[2].Chapters = 20
+	guess := func(id metadata.Identity, change func(*selector.Selection)) []TitleLabel {
+		job := newJob("/dev/fake0", e.m.rt.Load())
+		job.Identity = &id
+		sel, err := selector.Select(disc, &id, e.m.selectOptions(e.cfg, &id))
+		if change != nil {
+			change(sel)
+		} else if err == nil {
+			t.Fatalf("selected %+v", sel.Picks)
+		}
+		return e.m.guessLabels(job, disc, sel)
+	}
+	kinds := func(ls []TitleLabel) (out string) {
+		for _, l := range ls {
+			out += l.Kind
+			if l.Rip {
+				out += "+"
+			}
+			out += " "
+		}
+		return out
+	}
+	unknown := metadata.Identity{Kind: metadata.KindUnknown}
+	if got := guess(unknown, nil); kinds(got) != "extra skip main+ extra trailer " || got[2].Guess != "longest title" {
+		t.Errorf("unknown: %s %+v", kinds(got), got[2])
+	}
+	show := metadata.Identity{Kind: metadata.KindTV, Title: "Guardians of the Galaxy", Season: 1, EpisodeRuntime: 22 * time.Minute}
+	if got := guess(show, nil); kinds(got) != "extra extra extra extra trailer " {
+		t.Errorf("show: %s", kinds(got))
+	}
+	film := metadata.Identity{Kind: metadata.KindMovie, Title: "Film"}
+	if got := guess(film, func(s *selector.Selection) {
+		*s = selector.Selection{Skipped: []selector.Skipped{{TitleID: 2, Reason: `TheDiscDB: extra "Making Of"`, Listed: true}}}
+	}); kinds(got) != "extra extra extra extra trailer " {
+		t.Errorf("listed as an extra: %s", kinds(got))
 	}
 }

@@ -60,8 +60,8 @@ export const limit = ms => AbortSignal.timeout?.(ms);
 export const get = (url, signal) => api('GET', url, undefined, signal);
 export const post = (url, body) => api('POST', url, body);
 // untilDone starts something that may take minutes and waits for how it ends.
-export const untilDone = async (method, url) => {
-  let r = await api(method, url);
+export const untilDone = async (method, url, body) => {
+  let r = await api(method, url, body);
   while (r.running) r = await get(url);
   return r;
 };
@@ -164,6 +164,9 @@ export const terminal = s => ['done', 'failed', 'skipped', 'cancelled', 'review'
 export const isTV = j => j.identity?.kind === 'tv' && !!j.identity.title;
 export const isMovie = j => j.identity?.kind === 'movie' && !!j.identity.title;
 export const waitingPart = j => j.part?.state === 'waiting';
+// Radarr's file of a movie whose discs could not be joined here.
+export const inRadarr = f => f.in_radarr ? [f.in_radarr.quality, fmtBytes(f.in_radarr.size)].filter(Boolean).join(', ') : '';
+export const doneButton = (f, main) => `<button${main ? ' class="you"' : ''} data-do="film-done" data-id="${esc(f.id)}" data-name="${esc(filmName(f))}" data-has="${esc(inRadarr(f))}">Mark as done</button>`;
 const withYear = (t, y) => y ? `${t} (${y})` : t;
 export const filmName = f => withYear(f.title, f.year);
 
@@ -219,7 +222,7 @@ export const failure = j => j.retry_delivery ? 'copy' : importFailed(j) ? (j.out
 // A disc with files in the library keeps its record, whatever else failed.
 const partlyIn = j => {
   const outs = j.outputs || [], main = outs.filter(o => !o.extra);
-  return importFailed(j) && !j.retry_delivery && (main.length ? main : outs).some(o => !/^not /.test(o.import || ''));
+  return importFailed(j) && !j.retry_delivery && (main.length ? main : outs).some(o => !/^not /.test(o.import || '') && o.import !== 'other version kept');
 };
 export const clearable = j => (failure(j) && !partlyIn(j)) || ['skipped', 'cancelled', 'review'].includes(j.stage);
 export const canRetitle = j => !j.contribute && (!terminal(j.stage) ? !['labelling', 'handoff'].includes(j.stage) : j.stage === 'done' && (j.outputs || []).some(o => !o.extra) && !j.outputs.some(kept));
@@ -244,7 +247,7 @@ export const outcome = j => {
   const total = picksOf(j).length, all = j.outputs || [], outs = all.filter(o => !kept(o)), given = libraryKept(j), unit = isTV(j) ? 'episode' : 'title';
   if (j.contribute && j.stage === 'done') return { mark: 'done', text: 'Saved for TheDiscDB, not ripped' };
   if (waitingPart(j)) return { mark: 'part', text: `Disc ${j.part.number} of ${j.part.total} ripped` };
-  if (j.part?.state === 'joined' && !all.some(o => !o.extra)) return { mark: 'done', text: 'Joined with other discs' };
+  if (j.part?.state === 'joined' && !all.some(o => !o.extra)) return { mark: 'done', text: j.part.marked ? 'Marked as done' : 'Joined with other discs' };
   switch (j.stage) {
     case 'done': {
       const bad = outs.filter(o => /^not /.test(o.import || '')).length;

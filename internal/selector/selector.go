@@ -82,6 +82,8 @@ type Skipped struct {
 	Season       int    `json:"season,omitempty"`
 	Episode      int    `json:"episode,omitempty"`
 	EpisodeTitle string `json:"episode_title,omitempty"`
+	// Listed is set when a disc catalogue says what the title is.
+	Listed bool `json:"listed,omitempty"`
 }
 
 // ErrNothingToRip is returned when the strategy decides to skip the disc.
@@ -593,7 +595,7 @@ func SelectFromCatalog(disc *makemkv.Disc, id *metadata.Identity, entries map[in
 				sel.Skipped = append(sel.Skipped, Skipped{TitleID: t.ID, Duration: t.Duration, Reason: source + ": shorter main movie entry"})
 			}
 		default:
-			sel.Skipped = append(sel.Skipped, Skipped{TitleID: t.ID, Duration: t.Duration, Reason: describe(e)})
+			sel.Skipped = append(sel.Skipped, Skipped{TitleID: t.ID, Duration: t.Duration, Reason: describe(e), Listed: e.Type != ""})
 		}
 	}
 	if feature != nil {
@@ -601,7 +603,7 @@ func SelectFromCatalog(disc *makemkv.Disc, id *metadata.Identity, entries map[in
 	}
 	for _, v := range versions {
 		n := slices.IndexFunc(sel.Picks, func(p Pick) bool { return Versions(p, v) })
-		sel.Skipped = append(sel.Skipped, Skipped{TitleID: v.Title.ID, Duration: v.Title.Duration, Season: v.Season, Episode: v.Episode, EpisodeTitle: v.EpisodeTitle,
+		sel.Skipped = append(sel.Skipped, Skipped{TitleID: v.Title.ID, Duration: v.Title.Duration, Season: v.Season, Episode: v.Episode, EpisodeTitle: v.EpisodeTitle, Listed: true,
 			Reason: fmt.Sprintf("other version of S%02dE%02d, title %d selected", v.Season, v.Episode, sel.Picks[n].Title.ID)})
 	}
 	sort.SliceStable(sel.Picks, func(i, j int) bool {

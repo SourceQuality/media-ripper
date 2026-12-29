@@ -1,6 +1,6 @@
 // The shelf: every disc that went through, with search. Discs of one film or
 // one season stand together.
-import { $, $$, esc, post, toast, dialog, ask, during, heading, outcome, plural, needsYou, failure, importFailed, kept, clearable, fmtBytes, fmtWhen, terminal, isTV, waitingPart, shareOf, filmName, picksOf, libraryKept } from './lib.js';
+import { $, $$, esc, post, untilDone, toast, dialog, during, heading, outcome, plural, needsYou, failure, importFailed, kept, clearable, fmtBytes, fmtWhen, terminal, isTV, waitingPart, shareOf, filmName, picksOf, libraryKept } from './lib.js';
 import { link, stageText, checkButton } from './now.js';
 
 const FILTERS = [['all', 'All', () => true], ['needs', 'Needs attention', needsYou], ['done', 'Ripped', j => j.stage === 'done'], ['failed', 'Failed', j => !['', 'library'].includes(failure(j))], ['other', 'Skipped', j => j.stage === 'skipped' || j.stage === 'cancelled']];
@@ -21,47 +21,72 @@ const setOf = j => {
 
 // ---- clearing records ----
 
-const FAILURES = [['rip', 'Failed rips', ''], ['copy', 'Failed copies', 'Not in library. Reinsert the disc to finish.'], ['import', 'Failed imports', 'Not imported. Files stay in the staging folder. Can be ripped again.']];
+const FAILURES = [['rip', 'Failed rips', ''], ['copy', 'Failed copies', 'Not in library. Reinsert the disc to finish.'], ['import', 'Failed imports', 'Can be ripped again.']];
 const noteOf = j => (FAILURES.find(f => f[0] === (j.stage === 'review' || failure(j) === 'library' ? 'import' : failure(j))) || [])[2] || '';
 
 // A review that is still open is finished from its record.
 export const clearButton = (j, s) => clearable(j) && !s.status.reviews.includes(j.id)
   ? `<button data-do="clear" data-id="${esc(j.id)}" data-name="${esc(heading(j))}" data-note="${esc(noteOf(j))}">Clear</button>` : '';
 
-const clear = async ids => {
-  const { cleared, kept } = await post('/api/history/clear', { ids });
-  toast([cleared && `${plural(cleared, 'record')} cleared`, kept && `${plural(kept, 'record')} kept: in use or imported`].filter(Boolean).join('. ') || 'Already cleared', !cleared && kept > 0);
-  return cleared;
+// The files in the staging folder go with their records. Only those shown to
+// the person are deleted.
+const stagedFor = async ids => ids.length ? (await post('/api/history/clear/files', { ids })).files : [];
+const sizeOfAll = files => fmtBytes(files.reduce((n, f) => n + f.size, 0));
+const LIBRARY = { none: 'Not in library', incomplete: 'Incomplete in library', other: 'Already in library' };
+const filesHTML = files => `<div class="scroll staged"><table><thead><tr><th scope="col">File</th><th scope="col">Size</th><th scope="col">Library</th></tr></thead><tbody>${files.map(f => `<tr><th scope="row">${esc(f.path.split('/').pop())}</th><td class="num">${esc(fmtBytes(f.size))}</td><td>${f.extra ? 'Extra' : LIBRARY[f.library] || ''}</td></tr>`).join('')}</tbody></table></div>`;
+const deletes = files => {
+  const only = files.filter(f => !f.extra && f.library !== 'other').length;
+  return `Deletes ${plural(files.length, 'file')} (${sizeOfAll(files)}) from the staging folder${only ? `, ${only} not in library` : ''}.`;
+};
+
+const clear = async (ids, files) => {
+  const r = await untilDone('POST', '/api/history/clear', { ids, files });
+  toast([r.cleared && `${plural(r.cleared, 'record')} cleared`, r.files && `${plural(r.files, 'file')} deleted`, r.kept && `${plural(r.kept, 'record')} kept: ${r.error || 'in use or imported'}`].filter(Boolean).join('. ') || 'Already cleared', r.kept > 0);
+  return r.cleared;
 };
 
 // clearFailed asks which kinds go. A failed copy or import has files that
 // are finished from its record, so those are not ticked beforehand.
-const clearFailed = (jobs, refresh) => {
+const clearFailed = async (jobs, refresh) => {
   const kinds = FAILURES.map(([kind, name, note]) => ({ kind, name, note, ids: jobs.filter(j => failure(j) === kind && clearable(j)).map(j => j.id) })).filter(k => k.ids.length);
-  const d = dialog(`<h2>Clear failed records</h2><p>Removes the records, not the files. This cannot be undone.</p>
-    <ul class="kinds">${kinds.map(k => `<li><label class="check"><input type="checkbox" value="${k.kind}"${k.note ? '' : ' checked'}> ${esc(k.name)} (${k.ids.length})</label>${k.note ? `<p class="small soft">${esc(k.note)}</p>` : ''}</li>`).join('')}</ul>
-    <div class="actions end"><button data-close>Cancel</button><button class="danger" data-yes></button></div>`, 'ask');
-  const yes = $('[data-yes]', d), chosen = () => kinds.filter(k => $(`[value=${k.kind}]`, d).checked).flatMap(k => k.ids);
-  const show = () => { const n = chosen().length; yes.textContent = n ? `Clear ${plural(n, 'record')}` : 'Clear'; yes.disabled = !n; };
+  const files = await stagedFor(kinds.flatMap(k => k.ids));
+  kinds.forEach(k => { k.files = files.filter(f => k.ids.includes(f.id)); });
+  const d = dialog(`<h2>Clear failed records</h2><p>This cannot be undone.</p>
+    <ul class="kinds">${kinds.map(k => `<li><label class="check"><input type="checkbox" value="${k.kind}"${k.note || k.files.length ? '' : ' checked'}> ${esc(k.name)} (${k.ids.length})</label>${k.note ? `<p class="small soft">${esc(k.note)}</p>` : ''}${k.files.length ? `<p class="small">${esc(deletes(k.files))}</p><details><summary class="small">Show files</summary>${filesHTML(k.files)}</details>` : ''}</li>`).join('')}</ul>
+    <div class="actions end"><button data-close>Cancel</button><button class="danger" data-yes></button></div>`);
+  const yes = $('[data-yes]', d), chosen = () => kinds.filter(k => $(`[value=${k.kind}]`, d).checked);
+  const show = () => {
+    const ks = chosen(), n = ks.flatMap(k => k.ids).length, list = ks.flatMap(k => k.files);
+    yes.textContent = n ? `Clear ${plural(n, 'record')}${list.length ? `, delete ${plural(list.length, 'file')}` : ''}` : 'Clear';
+    yes.disabled = !n;
+  };
   const boxes = $$('input', d);
   boxes.forEach(x => { x.onchange = show; });
   yes.onclick = async () => {
-    const ids = chosen();
+    const ks = chosen();
     boxes.forEach(x => { x.disabled = true; });
-    await during(yes, 'Clearing…', async () => { await clear(ids); d.close(); refresh(); });
+    await during(yes, 'Clearing…', async () => { await clear(ks.flatMap(k => k.ids), ks.flatMap(k => k.files)); d.close(); refresh(); });
     boxes.forEach(x => { x.disabled = false; });
     show();
   };
   show();
 };
 
+const askClear = (name, note, files) => new Promise(done => {
+  const d = dialog(`<h2>Clear ${esc(name)}?</h2><p>${esc([files.length ? deletes(files) : 'Removes the record.', note, 'This cannot be undone.'].filter(Boolean).join(' '))}</p>${files.length ? filesHTML(files) : ''}
+    <div class="actions end"><button data-close>Cancel</button><button class="danger" data-yes>${files.length ? `Clear and delete ${plural(files.length, 'file')}` : 'Clear'}</button></div>`, files.length ? '' : 'ask');
+  let ok = false;
+  $('[data-yes]', d).onclick = () => { ok = true; d.close(); };
+  d.addEventListener('close', () => done(ok));
+});
+
 export const actions = {
-  'clear-failed': (b, s, refresh) => clearFailed(found(s), refresh),
+  'clear-failed': (b, s, refresh) => during(b, 'Checking files…', () => clearFailed(found(s), refresh)),
   clear: async (b, s, refresh) => {
-    const { id, name, note } = b.dataset;
-    if (!await ask(`Clear ${name}?`, `Removes the record, not the files. ${note}`.trim(), 'Clear', true)) return;
+    const { id, name, note } = b.dataset, files = await during(b, 'Checking files…', () => stagedFor([id]));
+    if (!files || !await askClear(name, note, files)) return;
     during(b, 'Clearing…', async () => {
-      if (await clear([id]) && location.hash === link({ id })) location.hash = '#/discs';
+      if (await clear([id], files) && location.hash === link({ id })) location.hash = '#/discs';
       else refresh();
     });
   },
@@ -80,7 +105,7 @@ const row = (g, s) => {
   else if (waiting) { text = `${Object.keys(waiting.parts).length} of ${plural(waiting.total, 'disc')} ripped`; to = '#/sets'; }
   else if (chips && mark === 'done') {
     const files = g.flatMap(x => (x.outputs || []).filter(o => !o.extra)), given = g.reduce((n, x) => n + libraryKept(x), 0), n = files.filter(o => !kept(o)).length;
-    text = [film ? (given ? '' : `Movie imported${g.length > 1 ? `, ${g.length} discs joined` : ''}`) : n && `${plural(n, 'episode')} imported`, given && `${plural(given, 'library file')} kept`].filter(Boolean).join(', ');
+    text = g.some(x => x.part?.marked) ? 'Marked as done' : [film ? (given ? '' : `Movie imported${g.length > 1 ? `, ${g.length} discs joined` : ''}`) : n && `${plural(n, 'episode')} imported`, given && `${plural(given, 'library file')} kept`].filter(Boolean).join(', ');
   }
   else if (!chips) text = text.replace(/, [\d.]+ [KMGT]B$/, '');
   const sorted = [...g].sort((a, b) => numberOf(a) - numberOf(b)), types = [...new Set(g.map(typeOf).filter(Boolean))];

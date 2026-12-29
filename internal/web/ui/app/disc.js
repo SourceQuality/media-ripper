@@ -1,6 +1,6 @@
 // One disc: what it is, what came of it, and everything a person can do
 // about it, from checking its titles to adding it to TheDiscDB.
-import { $, $$, esc, get, post, api, jobURL, heading, outcome, verification, terminal, isMovie, isTV, picksOf, outputsOf, pickCode, pickName, importFailed, failure, held, kept, contested, chooseText, importing, fileState, canRetitle, waitingPart, shareOf, filmName, listWords, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, pad, toast, ask, during } from './lib.js';
+import { $, $$, esc, get, post, api, jobURL, heading, outcome, verification, terminal, isMovie, isTV, picksOf, outputsOf, pickCode, pickName, importFailed, failure, held, kept, contested, chooseText, importing, fileState, canRetitle, waitingPart, doneButton, shareOf, filmName, listWords, fmtDur, fmtBytes, fmtWhen, fmtElapsed, plural, cap, pad, toast, ask, during } from './lib.js';
 import { identityHTML, readIdentity, wireIdentity, runtimeOf, fits, nameOfIdentity } from './identity.js';
 import { stageText, nameOf, readyAt } from './now.js';
 import { clearButton } from './discs.js';
@@ -126,9 +126,9 @@ const labelForm = (j, previews) => {
       <p class="small care" data-guide-note role="status" hidden></p>
       <ul class="title-list label">${(j.labels || []).map(l => {
         const id = l.title_id, t = titles[id] || {}, playable = previews && /\.mpls$/i.test(t.source || '');
-        return `<li data-title="${id}" data-dur="${secs(l.duration)}" data-size="${t.size_bytes || 0}">
+        return `<li data-title="${id}" data-dur="${secs(l.duration)}" data-size="${t.size_bytes || 0}"${l.guess && l.guess !== 'previous label' ? ' data-guess' : ''}>
         <label class="check"><input data-f="rip" type="checkbox"${l.rip ? ' checked' : ''}${l.kind === 'skip' ? ' disabled' : ''}> Rip</label>
-        <div class="name"><strong>Title ${id}, ${esc(fmtDur(l.duration))}</strong><span class="small soft">${esc([t.size, t.video, t.source].filter(Boolean).join(', '))}</span>${l.guess ? `<span class="small soft">${esc(cap(l.guess))}</span>` : ''}</div>
+        <div class="name"><strong>Title ${id}, ${esc(fmtDur(l.duration))}</strong><span class="small soft">${esc([t.size, t.video, t.source].filter(Boolean).join(', '))}</span>${l.guess ? `<span class="small soft" data-why>${esc(cap(l.guess))}</span>` : ''}</div>
         <div class="does">${playable ? playButton(id) : ''}</div>
         <div class="what"><select data-f="kind" aria-label="What title ${id} is">${options(KINDS, l.kind)}</select>
           <span data-ep class="actions"${l.kind === 'episode' ? '' : ' hidden'}>Season <input data-f="season" type="number" min="1" value="${l.season || j.identity?.season || 1}" aria-label="Season"> episode <input data-f="episode" type="number" min="1" value="${l.episode || ''}" aria-label="Episode"></span>
@@ -141,13 +141,28 @@ const labelForm = (j, previews) => {
   </form>`;
 };
 
+const FEATURE = 40 * 60; // seconds: a shorter title is no movie
+const longest = rows => rows.filter(li => +li.dataset.dur >= FEATURE).sort((a, b) => b.dataset.dur - a.dataset.dur)[0];
+
 const wireLabels = (form, j, refresh) => {
   const rows = $$('li[data-title]', form), f = (li, n) => $(`[data-f="${n}"]`, li);
-  const box = $('[data-ident-box]', form), search = wireIdentity(form, rows.map(li => +li.dataset.dur), undefined, box.open);
+  const hasMain = () => rows.some(li => f(li, 'kind').value === 'main' && f(li, 'rip').checked);
+  const offered = new Set(rows.filter(li => 'guess' in li.dataset)); // labels nobody has changed
+  const offer = (li, kind, rip, why) => { f(li, 'kind').value = kind; f(li, 'kind').onchange(); f(li, 'rip').checked = rip; $('[data-why]', li).textContent = why; };
+  const box = $('[data-ident-box]', form), search = wireIdentity(form, rows.map(li => +li.dataset.dur), x => {
+    // The offered labels were for a show: the movie is among those titles.
+    if (x.kind !== 'movie' || hasMain()) return;
+    const free = rows.filter(li => offered.has(li) && /episode|extra/.test(f(li, 'kind').value));
+    const same = longest(free.filter(li => fits('movie', x.runtime, +li.dataset.dur))), movie = same || longest(free);
+    if (!movie) return;
+    for (const li of free) if (li !== movie && f(li, 'kind').value === 'episode') offer(li, 'extra', false, 'Not selected');
+    offer(movie, 'main', true, same ? 'Length matches' : 'Longest title');
+  }, box.open);
   let searched = box.open;
   box.addEventListener('toggle', () => { if (box.open && !searched) { searched = true; search(); } });
   for (const li of rows) {
     const kind = f(li, 'kind');
+    li.addEventListener('change', () => offered.delete(li));
     kind.onchange = () => {
       const k = kind.value;
       f(li, 'rip').disabled = k === 'skip'; if (k === 'skip') f(li, 'rip').checked = false;
@@ -178,7 +193,11 @@ const wireLabels = (form, j, refresh) => {
   });
   const decide = async (action, btn) => {
     if (action === 'eject' && !await ask('Eject without ripping?', 'No titles will be ripped.', 'Eject')) return;
-    const id = readIdentity(form), body = { action, labels: labels() };
+    const id = readIdentity(form), body = { action, labels: labels() }, movie = longest(rows);
+    if (action === 'rip' && id.kind === 'movie' && movie && !hasMain()) {
+      const state = f(movie, 'rip').checked ? `is labeled ${f(movie, 'kind').selectedOptions[0].text}` : 'is not selected';
+      if (!await ask('No main movie selected', `Title ${movie.dataset.title}, ${fmtDur(movie.dataset.dur * 1e9)}, ${state}.`, 'Rip without main movie')) return;
+    }
     if (id.title) body.identity = id;
     during(btn, 'Sending…', async () => {
       await post(jobURL(j.id, '/labels'), body);
@@ -281,12 +300,15 @@ export const render = (d, s) => {
   const facts = [['Disc label', j.label], ['Disc type', j.disc_type], ['Catalog', j.catalog], ['TheDiscDB match', j.hash_matched ? 'Content hash' : j.content_hash ? 'None' : ''],
     ['Content hash', j.content_hash], ['Fingerprint', j.fingerprint], ['Backup', j.backup?.path], ['Drive', [name !== j.drive && name, j.drive].filter(Boolean).join(', ')], ['Started', fmtWhen(j.started_at)], ['Duration', j.elapsed && fmtElapsed(j.elapsed)]].filter(f => f[1]);
   const state = live ? `${o.text}${j.ejected ? '' : `, ${name}`}${pct > 0 && pct < 100 ? `, ${Math.floor(pct)}%` : ''}${at ? `, done at ${clock(at).text}` : ''}` : o.text;
+  // A movie that will not be joined here any more: that failed, or its set was removed.
+  const set = waitingPart(j) && (s.status.film_sets.find(f => f.id === j.part.set) || { id: j.part.set, title: j.identity?.title, year: j.identity?.year, error: 'removed' });
   const actions = [
     j.retry_delivery || (j.stage === 'failed' && s.history.some(h => h.id === j.id && h.retry_delivery)) ? `<button class="you" data-do="redeliver" data-id="${esc(j.id)}">Retry copy</button>` : '',
     j.stage === 'done' && contested(j).length ? `<button class="you" data-do="library" data-id="${esc(j.id)}">${chooseText(j)}</button>` : '',
     importFailed(j) && failure(j) !== 'library' ? `<button class="you" data-do="retry-import" data-id="${esc(j.id)}">Retry import</button>` : '',
     canRetitle(j) ? `<button data-do="title" data-id="${esc(j.id)}">Change title</button>` : '',
     j.stage === 'done' && !j.contribute && j.fingerprint ? `<button data-do="forget" data-fp="${esc(j.fingerprint)}">Allow re-rip</button>` : '',
+    set && set.error && !set.joining ? doneButton(set, !!set.in_radarr) : '',
     j.part ? '<a class="btn" href="#/sets">Show all discs</a>' : '',
     clearButton(s.history.find(h => h.id === j.id && h.stage === j.stage) || j, s),
     live && !j.ejected ? `<button class="danger" data-do="cancel" data-id="${esc(j.id)}" data-name="${esc(heading(j))}">Cancel</button>` : ''].join('');

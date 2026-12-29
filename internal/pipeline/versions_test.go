@@ -459,3 +459,14 @@ func TestCorrectSeasonOfVersions(t *testing.T) {
 		t.Fatalf("%v, want %v", got, want)
 	}
 }
+
+// The version set aside for another does not count as a file in the library.
+func TestSetAsideIsNotPartlyIn(t *testing.T) {
+	outs := []Output{{Import: "not imported"}, {Import: otherKept}}
+	if partlyIn(Job{Outputs: outs}) {
+		t.Error("nothing of the disc was imported")
+	}
+	if outs[0].Import = "imported"; !partlyIn(Job{Outputs: outs}) {
+		t.Error("one version was imported")
+	}
+}

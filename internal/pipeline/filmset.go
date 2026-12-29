@@ -54,6 +54,9 @@ type DiscPart struct {
 	State string `json:"state,omitempty"`
 	// Set is the film's record while its discs are being collected.
 	Set string `json:"set,omitempty"`
+	// Marked: a person said that the film is done, and Radarr has no file
+	// of it that shows so.
+	Marked bool `json:"marked,omitempty"`
 }
 
 // open reports whether the job's file is only a part of the film.
@@ -431,7 +434,11 @@ func (m *Manager) completeFilm(ctx context.Context, job *Job, set store.FilmSet)
 		job.logf("joining interrupted, will retry on restart")
 		return false
 	}
-	why := fmt.Sprintf("joining %s failed: %v", filmName(set.Title, set.Year), err)
+	var failed *postprocess.MkvmergeError
+	if errors.As(err, &failed) {
+		m.log.Warn("mkvmerge failed", "film", set.ID, "err", errors.Unwrap(failed), "output", failed.Output)
+	}
+	why := fmt.Sprintf("%s%s failed: %v", joiningWarning, filmName(set.Title, set.Year), err)
 	job.logf("%s", why)
 	job.warn(why)
 	if _, serr := m.deps.Store.UpdateFilmSet(set.ID, func(f *store.FilmSet) error { f.Error = err.Error(); return nil }); serr != nil {
@@ -624,6 +631,8 @@ type FilmSetView struct {
 	Missing []int      `json:"missing"`
 	Joining bool       `json:"joining,omitempty"`
 	Folder  string     `json:"folder"`
+	// InRadarr is Radarr's file of a film that could not be joined here.
+	InRadarr *AppFile `json:"in_radarr,omitempty"`
 }
 
 // FilmDisc is one disc of a film: there (JobID set) or still to come.
@@ -642,6 +651,9 @@ func (m *Manager) FilmSets() []FilmSetView {
 		}
 		m.mu.Lock()
 		v.Joining = m.joining[f.ID]
+		if file, ok := m.filmFiles[f.ID]; ok && f.Error != "" {
+			v.InRadarr = &file
+		}
 		m.mu.Unlock()
 		last := 0
 		for _, list := range [][]int{f.Numbers(), v.Missing} {
@@ -767,6 +779,7 @@ func (m *Manager) FinishFilmSet(id string) error {
 // resumeFilmSets puts together the films whose discs were all there when the
 // service stopped.
 func (m *Manager) resumeFilmSets() {
+	m.shortenOldErrors()
 	for _, f := range m.deps.Store.FilmSets() {
 		if f.Complete() && f.Error == "" {
 			if err := m.FinishFilmSet(f.ID); err != nil {
