@@ -168,6 +168,11 @@ func (m *Manager) checkApp(ctx context.Context, name string, c *arr.Client) Setu
 	if len(gone) > 0 {
 		return SetupItem{name, "warn", strings.Join(slices.Compact(gone), "; ")}
 	}
+	if c.Kind == arr.Radarr {
+		if n, err := c.Naming(ctx); err == nil && n.Rename && !n.HasEdition() {
+			return SetupItem{name, "warn", "movie editions are not in file names, " + noEditionToken}
+		}
+	}
 	return SetupItem{name, "ok", "version " + a.Version}
 }
 

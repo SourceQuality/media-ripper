@@ -845,10 +845,11 @@ func (s *Server) lookup(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
+		_, edition := metadata.SplitEdition(pipeline.SearchText(q))
 		if res == nil {
 			res = []pipeline.LookupResult{}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"results": res, "missing": why})
+		writeJSON(w, http.StatusOK, map[string]any{"results": res, "missing": why, "edition": edition})
 		return
 	}
 	res, err := s.Manager.Lookup(r.Context(), metadata.Kind(r.URL.Query().Get("kind")), q)

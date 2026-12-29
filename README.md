@@ -356,7 +356,7 @@ Useful knobs:
   `"LOGICAL_VOLUME_ID": "Friends S1 D2"`.
 - `output.movie_template` / `tv_template` control naming. Tokens: `{title}`
   `{year}` `{series}` `{season:02}` `{episode:02}` `{episode_title}` `{label}`
-  `{title_id}` `{resolution}` `{source}` `{date}`.
+  `{title_id}` `{resolution}` `{source}` `{date}`, and `{edition}` for movies.
 - `postprocess.mode: custom` with `custom_command` runs anything (ffmpeg with
   libx265, HandBrakeCLI) between rip and delivery. Bit rates only change if
   you put that there.

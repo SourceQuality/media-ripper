@@ -27,6 +27,7 @@ type AppFile struct {
 	Path    string `json:"path"` // as the app sees it
 	Size    int64  `json:"size"`
 	Quality string `json:"quality,omitempty"`
+	Edition string `json:"edition,omitempty"`
 	// CutOff says that the file is not whole, Unread that it could not be
 	// checked for that, and Why: this machine does not see it, or the share
 	// hangs.
@@ -119,7 +120,7 @@ func onlyHeld(s Job) bool {
 func libraryFiles(list []arr.File) []AppFile {
 	out := make([]AppFile, 0, len(list))
 	for _, f := range list {
-		out = append(out, AppFile{ID: f.ID, Path: f.Path, Size: f.Size, Quality: f.Quality})
+		out = append(out, AppFile{ID: f.ID, Path: f.Path, Size: f.Size, Quality: f.Quality, Edition: f.Edition})
 	}
 	return out
 }
@@ -188,6 +189,9 @@ func describeLibrary(list []AppFile) string {
 		what := gb(cmp.Or(f.OnDisk, f.Size))
 		if f.Quality != "" {
 			what = f.Quality + ", " + what
+		}
+		if f.Edition != "" {
+			what = f.Edition + ", " + what
 		}
 		if f.CutOff {
 			what += ", incomplete"

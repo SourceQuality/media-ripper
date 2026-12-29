@@ -620,11 +620,17 @@ func (m *Manager) afterFound(ctx context.Context, client *arr.Client, item arr.I
 			extras = extras || err == nil
 		}
 	}
-	if extras && !slices.ContainsFunc(mainOutputs(s.Outputs), func(o Output) bool { return !o.settled() }) {
-		job := m.jobOf(s)
+	job := m.jobOf(s)
+	extras = extras && !slices.ContainsFunc(mainOutputs(s.Outputs), func(o Output) bool { return !o.settled() })
+	if extras {
 		job.set(func(j *Job) { j.Warnings = withoutApp(j.Warnings, client.Kind) })
 		m.placeExtras(job, client, item)
-		s = job.Snapshot()
+	}
+	m.storeEditions(ctx, job, client, item.ID, slices.DeleteFunc(mainOutputs(s.Outputs), func(o Output) bool {
+		return o.Import != "imported" || slices.ContainsFunc(was.Outputs, func(b Output) bool { return b.Path == o.Path && b.settled() })
+	}))
+	if now := job.Snapshot(); extras || len(now.Warnings) > len(s.Warnings) {
+		s = now
 		if _, err := m.deps.Store.UpdateHistory(func(id string, raw json.RawMessage) any {
 			if id != s.ID {
 				return nil
