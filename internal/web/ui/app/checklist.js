@@ -82,7 +82,7 @@ export const render = s => {
   // What a search finds is not left folded.
   const body = view.filter !== 'check' ? list(rows, 'all') : rows.length ? `<div data-key="groups">${CHECKS.map(([key, name, why]) => {
     const part = rows.filter(r => r.check === key);
-    return part.length ? `<details class="folds group"${fold(`check-${key}${q ? '-found' : ''}`, !!q || part.length <= FEW)}><summary><h2>${name}</h2> <span class="soft">${part.length}</span></summary><p class="soft">${why}</p>${list(part, key)}</details>` : '';
+    return part.length ? `<details class="folds group"${q ? ` data-key="found-${key}-${esc(q)}" open` : fold(`check-${key}`, part.length <= FEW)}><summary><h2>${name}</h2> <span class="soft">${part.length}</span></summary><p class="soft">${why}</p>${list(part, key)}</details>` : '';
   }).join('')}</div>` : '';
   const none = hits ? `No matches in this filter. ${plural(hits, 'match', 'matches')} in All.`
     : q ? 'No matches'

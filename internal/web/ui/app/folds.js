@@ -7,7 +7,9 @@ export const FEW = 3;
 
 const KEPT = 200;
 let chosen = new Map();
-try { chosen = new Map(JSON.parse(localStorage.getItem('mr-folds') || '[]')); } catch { /* private window */ }
+// Another tab may have changed it.
+const read = () => { try { chosen = new Map(JSON.parse(localStorage.getItem('mr-folds') || '[]')); } catch { /* private window */ } };
+read();
 const starts = {};
 const isOpen = key => chosen.get(key) ?? starts[key];
 
@@ -18,9 +20,10 @@ export const fold = (key, open) => { starts[key] = open; return ` data-key="${es
 // is new on the page, which is no choice.
 export const folded = (key, open) => {
   if (open === isOpen(key)) return;
+  read();
   chosen.delete(key);
   if (open !== starts[key]) chosen.set(key, open);
-  // Discs come and go; the oldest choices are let go.
-  for (const old of chosen.keys()) { if (chosen.size <= KEPT) break; chosen.delete(old); }
+  // Discs come and go; the choices for the oldest are let go.
+  for (const old of [...chosen.keys()].filter(k => k.startsWith('titles-')).slice(0, -KEPT)) chosen.delete(old);
   try { localStorage.setItem('mr-folds', JSON.stringify([...chosen])); } catch { /* private window */ }
 };

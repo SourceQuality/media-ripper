@@ -139,7 +139,7 @@ const titleLines = j => {
   // One title alone is what the display already shows.
   const show = lines.some(l => l.busy || l.bad), list = l => l.length ? `<ul class="titles">${l.join('')}</ul>` : '';
   if (lines.length < 2) return list([...(show ? lines.map(l => l.html) : []), ...other]);
-  const [is, word] = j.stage === 'handoff' ? ['imported', 'imported'] : j.stage === 'delivering' ? ['copied', 'copied'] : ['read', 'ripped'], bad = lines.filter(l => l.bad).length;
+  const [is, word] = j.stage === 'handoff' ? ['imported', 'imported'] : j.stage === 'delivering' || j.stage === 'postprocessing' && lines.some(l => l.copied) ? ['copied', 'copied'] : ['read', 'ripped'], bad = lines.filter(l => l.bad).length;
   return `<details class="folds"${folds(`titles-${j.id}`, lines.length <= FEW)}><summary>${picks.every(p => p.episode) ? 'Episodes' : 'Titles'} <span class="dim">${lines.filter(l => l[is]).length} of ${lines.length} ${word}</span>${bad ? ` <span class="care">${bad} not imported</span>` : ''}</summary>${list(lines.map(l => l.html))}</details>${list(other)}`;
 };
 
@@ -418,7 +418,7 @@ export const render = s => {
     <div class="room" data-key="room"><div class="decks" data-key="decks">${s.status.drives.map(d => deck(d, s, wants.find(x => x.d === d)?.want)).join('')}</div>
     <div class="side" data-key="side">
       ${outside.length ? `<details class="folds"${folds('finishing', true)}><summary><h2>Finishing</h2> <span class="soft">${outside.length}</span></summary><ul class="glass jobs">${outside.map(j => finishing(j, s)).join('')}</ul></details>` : ''}
-      ${recent.length ? `<section class="beside-link" data-key="recent"><a href="#/discs">View all</a><details class="folds"${folds('recent', true)}><summary><h2>Recent</h2></summary><ul class="recent">${recent.map(recentRow).join('')}</ul></details></section>`
+      ${recent.length ? `<section class="beside-link" data-key="recent"><details class="folds"${folds('recent', true)}><summary><h2>Recent</h2></summary><ul class="recent">${recent.map(recentRow).join('')}</ul></details><a href="#/discs">View all</a></section>`
         : '<section data-key="recent"><h2>Recent</h2><p class="soft">No discs yet</p></section>'}
       ${up ? `<section class="update" data-key="update"><h2>Update available: ${esc(up.tag)}</h2><p>Installed: ${esc(s.status.version)}. <a href="${esc(up.url)}" target="_blank" rel="noopener">Release notes</a></p>${updateState(up) ? `<p class="${up.error ? 'bad' : 'soft'}">${esc(updateState(up))}</p>` : ''}${canInstall(up) ? '<div class="actions"><button data-do="install">Install</button></div>' : ''}</section>` : ''}
     </div></div>
