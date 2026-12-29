@@ -12,12 +12,12 @@ export const chooseFile = (j, imported, done) => {
   const why = [...new Set(files.filter(f => f.unread).map(f => f.unread_why || ''))].filter(Boolean).join('; ');
   const sum = (list, sizes) => { const n = list.flatMap(sizes).reduce((a, b) => a + (b || 0), 0); return n ? `, ${fmtBytes(n)}` : ''; };
   const which = o => outs.length > 1 ? `${fileName(j, o)}, ` : ''; // of several titles
-  const rips = list => list.length > 1 ? `${plural(list.length, 'new rip')}${sum(list, o => o.size)}` : `new rip, ${which(list[0])}${ripText(list[0])}`;
+  const rips = list => list.length > 1 ? `${plural(list.length, 'new rip')}${sum(list, o => o.size)}` : `new rip, ${which(list[0])}${ripText(list[0], j)}`;
   const theirs = list => list.length > 1 ? `${plural(list.flatMap(o => o.library).length, 'library file')}${sum(list, o => o.library.map(f => f.on_disk || f.size))}` : `library file, ${which(list[0])}${libraryText(list[0])}`;
   const text = x => esc(x).replace(/ ([KMGT]?B)\b/g, '&nbsp;$1');
   const option = (key, name, stays, goes) => `<button data-${key}><strong>${name}</strong><span><b class="good">Keep:</b> ${text(stays)}</span><span><b class="bad">Delete:</b> ${text(goes)}</span></button>`;
   const many = list => list.length > 1 ? 's' : '', one = outs.length === 1;
-  const rows = outs.map(o => `<tr><th scope="row">${esc(fileName(j, o))}</th><td>${esc(ripText(o))}</td><td>${esc(libraryText(o))}</td></tr>`).join('');
+  const rows = outs.map(o => `<tr><th scope="row">${esc(fileName(j, o))}</th><td>${esc(ripText(o, j))}</td><td>${esc(libraryText(o))}</td></tr>`).join('');
   const d = dialog(`<h2>${allCutOff(outs) ? 'Incomplete' : 'Already'} in library</h2>
     ${one ? `<p>${esc([isTV(j) && j.identity?.title, fileName(j, outs[0])].filter(Boolean).join(' '))}</p>` : `<div class="scroll"><table><thead><tr><th scope="col">Title</th><th scope="col">New rip</th><th scope="col">Library file</th></tr></thead><tbody>${rows}</tbody></table></div>`}
     ${files.some(f => f.unread) ? `<p class="note-box">Library file${many(files.filter(f => f.unread))} not checked${why ? `: ${esc(why)}` : ''}</p>` : ''}

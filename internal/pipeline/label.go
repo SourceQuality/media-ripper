@@ -126,7 +126,7 @@ func (m *Manager) guessLabels(job *Job, disc *makemkv.Disc, sel *selector.Select
 		case picked && p.Episode > 0:
 			l.Kind, l.Season, l.Episode, l.Name, l.Rip, l.Guess = LabelEpisode, p.Season, p.Episode, p.EpisodeTitle, true, p.Reason
 		case picked:
-			l.Kind, l.Rip, l.Guess = LabelMain, true, p.Reason
+			l.Kind, l.Name, l.Rip, l.Guess = LabelMain, p.Edition, true, p.Reason
 		case versions[t.ID].Episode > 0:
 			v := versions[t.ID]
 			l.Kind, l.Season, l.Episode, l.Name, l.Guess = LabelEpisode, v.Season, v.Episode, v.EpisodeTitle, v.Reason
@@ -388,7 +388,11 @@ func (m *Manager) applyLabels(job *Job, disc *makemkv.Disc, dec LabelDecision) (
 			extras = append(extras, selector.Pick{Title: t, Reason: "labeled manually", Extra: extraFolder(l), ExtraName: l.Name})
 			continue
 		}
-		base.Picks = append(base.Picks, selector.Pick{Title: t, Reason: "labeled manually"})
+		p := selector.Pick{Title: t, Reason: "labeled manually"}
+		if l.Kind == LabelMain {
+			p.Edition = metadata.CleanEdition(l.Name)
+		}
+		base.Picks = append(base.Picks, p)
 		edit.Episodes[t.ID] = l.Episode
 		if l.Kind == LabelEpisode {
 			if edit.Season <= 0 {
