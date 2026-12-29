@@ -411,6 +411,9 @@ The web UI on port 8080 has three pages:
   during a rip: bars that follow the read speed, a snake that grows with the
   progress, or the time it is done. Nothing moves when the system is set to
   reduce motion.
+  Long lists fold, here and on the other pages: a list of more than three
+  titles starts folded and says how many are ripped, copied or imported. Each
+  browser remembers what was opened or closed.
 - **Shelf** lists every disc, with search. A disc's page has its titles, files
   and log, and its actions: review, change title, retry import or copy, choose
   between the rip and the library's file, edit titles, allow
