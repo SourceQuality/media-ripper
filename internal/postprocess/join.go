@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -165,18 +166,53 @@ func joinArgs(inputs []string, output, title string, p joinPlan) []string {
 	return args
 }
 
+// joinStall is how long a join that has used up its timeout may go without
+// writing anything before it is stopped. Longer than a share is usually away.
+var joinStall = 30 * time.Minute
+
+// limitJoin returns a context that ends once timeout has passed and the output
+// has not grown for joinStall: 170 GB over a slow link takes longer than any
+// fixed limit, and stopping it throws all of it away. grown is to be called
+// with the output's size.
+func limitJoin(ctx context.Context, timeout time.Duration) (limited context.Context, grown func(size int64), stop func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	if timeout <= 0 {
+		return ctx, func(int64) {}, func() { cancel(nil) }
+	}
+	var mu sync.Mutex
+	size, last := int64(0), time.Now()
+	var t *time.Timer
+	check := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if left := joinStall - time.Since(last); left > 0 {
+			t.Reset(left)
+			return
+		}
+		cancel(fmt.Errorf("no progress for %.0f minutes", time.Since(last).Minutes()))
+	}
+	mu.Lock()
+	t = time.AfterFunc(timeout, check)
+	mu.Unlock()
+	return ctx, func(n int64) {
+		mu.Lock()
+		defer mu.Unlock()
+		if n > size {
+			size, last = n, time.Now()
+		}
+	}, func() { t.Stop(); cancel(nil) }
+}
+
 // Join appends inputs, in order, into one MKV without re-encoding; chapters
 // carry on from disc to disc. The inputs are left as they are. The notes name
-// tracks that do not run through the whole film.
+// tracks that do not run through the whole film. A join that takes longer than
+// timeout goes on for as long as it makes progress.
 func Join(ctx context.Context, inputs []string, output, title string, timeout time.Duration, progress func(done, total int64)) ([]string, error) {
 	if !CanJoin() {
 		return nil, errors.New("joining needs mkvmerge (mkvtoolnix), which is not installed")
 	}
-	if timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
+	ctx, grown, release := limitJoin(ctx, timeout)
+	defer release()
 	var files [][]joinTrack
 	var total int64
 	for _, in := range inputs {
@@ -195,7 +231,12 @@ func Join(ctx context.Context, inputs []string, output, title string, timeout ti
 	if err != nil {
 		return nil, err
 	}
-	stop := watchOutput(output, total, progress)
+	stop := watchOutput(output, total, func(done, total int64) {
+		grown(done)
+		if progress != nil {
+			progress(done, total)
+		}
+	})
 	cmd := exec.CommandContext(ctx, "mkvmerge", joinArgs(inputs, output, title, plan)...)
 	cmd.WaitDelay = 10 * time.Second
 	out, err := cmd.CombinedOutput()
@@ -208,7 +249,7 @@ func Join(ctx context.Context, inputs []string, output, title string, timeout ti
 	if err != nil {
 		_ = os.Remove(output)
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, context.Cause(ctx)
 		}
 		return nil, fmt.Errorf("mkvmerge: %w: %s", err, tail(string(out)))
 	}
