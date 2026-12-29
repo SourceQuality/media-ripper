@@ -5,17 +5,23 @@ import (
 	"context"
 	"errors"
 	"image/jpeg"
+	"math/bits"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// halfWritten is what a Matroska file looks like while it is written: a
-// segment of unknown size, the tracks, and a cluster 40 seconds in.
-var halfWritten = "\x1A\x45\xDF\xA3\x84EBML" + "\x18\x53\x80\x67\x01\x00\x00\x00\x00\x00\x00\x00" +
-	"\x16\x54\xAE\x6B\x86tracks" + "\x1F\x43\xB6\x75\x01\x00\x00\x00\x00\x00\x10\x00" + "\xE7\x82\x9C\x40" + "\xA3\x01\x00\x00\x00\x00\x00\x0F\xF0" + strings.Repeat("v", 2000)
+// unfinishedStart is what MakeMKV has in the place of a file's header until
+// the file is complete.
+var unfinishedStart = "This file was not properly finalized" + strings.Repeat("\n", 10) + strings.Repeat("\x00", 1161)
+
+// halfWritten is what a file looks like while MakeMKV writes it: no header
+// yet, the tracks, and a cluster without a size, 40 seconds in.
+var halfWritten = unfinishedStart +
+	"\x16\x54\xAE\x6B\x86tracks" + "\x1F\x43\xB6\x75\x10\x00\x00\x00" + "\xE7\x82\x9C\x40" + "\xA3\x01\x00\x00\x00\x00\x00\x0F\xF0" + strings.Repeat("v", 2000)
 
 // growing makes the fake rip hold on for a while with content written.
 func growing(t *testing.T, content, seconds string) {
@@ -153,19 +159,39 @@ func TestLivePictureOfAnUnreadableFile(t *testing.T) {
 	}
 }
 
-// With the real ffmpeg: pictures from files cut off anywhere.
+// unfinished is the start of a file as MakeMKV has it while it writes: no
+// header, and no size for the last cluster.
+func unfinished(t *testing.T, file []byte) []byte {
+	t.Helper()
+	info, last := bytes.Index(file, []byte("\x15\x49\xA9\x66")), bytes.LastIndex(file, []byte("\x1F\x43\xB6\x75"))
+	if info < 0 || last < info {
+		t.Fatal("the sample is not laid out as expected")
+	}
+	size := file[last+4:][:bits.LeadingZeros8(file[last+4])+1]
+	mark := byte(0x80) >> (len(size) - 1)
+	return slices.Concat([]byte(unfinishedStart), file[info:last+4], []byte{mark}, make([]byte, len(size)-1), file[last+4+len(size):])
+}
+
+// With the real ffmpeg: pictures from files cut off anywhere, as MakeMKV has
+// them while it writes and with their header.
 func TestRealLivePicture(t *testing.T) {
-	for name, file := range map[string]func(*testing.T) string{"dvd": dvdSample, "blu-ray": bluraySample} {
+	for name, tc := range map[string]struct {
+		file  func(*testing.T) string
+		whole bool
+	}{"dvd": {dvdSample, false}, "blu-ray": {bluraySample, false}, "with a header": {bluraySample, true}} {
 		t.Run(name, func(t *testing.T) {
-			whole, err := os.ReadFile(file(t))
+			whole, err := os.ReadFile(tc.file(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			e := setup(t, movieInfo, fakeProvider{matrixID()})
 			last := time.Duration(-1)
 			for _, share := range []float64{.3, .65, 1} {
-				dir := t.TempDir()
-				if err := os.WriteFile(filepath.Join(dir, "title_t00.mkv"), whole[:int(float64(len(whole))*share)], 0o644); err != nil {
+				dir, file := t.TempDir(), whole[:int(float64(len(whole))*share)]
+				if !tc.whole {
+					file = unfinished(t, file)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "title_t00.mkv"), file, 0o644); err != nil {
 					t.Fatal(err)
 				}
 				defer func(w []int64) { liveWindows = w }(liveWindows)
