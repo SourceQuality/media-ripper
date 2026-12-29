@@ -706,26 +706,7 @@ func (m *Manager) stagedCopies() ([]stagedCopy, error) {
 		return nil, err
 	}
 	rt, root := m.rt.Load(), m.stagingRoot()
-	needed := map[string]bool{}
-	m.mu.Lock()
-	live := append(append([]*Job(nil), m.finishing...), m.recent...)
-	m.mu.Unlock()
-	open := m.reviewRecords()
-	for _, j := range live {
-		if s := j.Snapshot(); !s.Stage.Terminal() {
-			open = append(open, s)
-		}
-	}
-	for _, s := range open {
-		for _, o := range s.Outputs {
-			needed[o.Path] = true
-		}
-	}
-	for _, f := range m.deps.Store.FilmSets() {
-		for _, p := range f.Parts {
-			needed[p.Path] = true
-		}
-	}
+	needed := m.unfinishedPaths()
 	for _, s := range recs {
 		for _, o := range s.Outputs {
 			if !o.settled() {
@@ -757,6 +738,32 @@ func (m *Manager) stagedCopies() ([]stagedCopy, error) {
 		}
 	}
 	return out, nil
+}
+
+// unfinishedPaths are the files of discs in progress, held for review or
+// waiting for the other discs of their film.
+func (m *Manager) unfinishedPaths() map[string]bool {
+	needed := map[string]bool{}
+	m.mu.Lock()
+	live := append(append([]*Job(nil), m.finishing...), m.recent...)
+	m.mu.Unlock()
+	open := m.reviewRecords()
+	for _, j := range live {
+		if s := j.Snapshot(); !s.Stage.Terminal() {
+			open = append(open, s)
+		}
+	}
+	for _, s := range open {
+		for _, o := range s.Outputs {
+			needed[o.Path] = true
+		}
+	}
+	for _, f := range m.deps.Store.FilmSets() {
+		for _, p := range f.Parts {
+			needed[p.Path] = true
+		}
+	}
+	return needed
 }
 
 // reviewRecords are the discs held for review, also those being imported.
