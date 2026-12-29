@@ -1,6 +1,6 @@
 // Things that take more than one disc: movies split over discs, TV seasons
 // numbered from disc to disc, and box sets.
-import { esc, get, plural, listWords, fmtDur, fmtWhen, fmtBytes, filmName, nextDisc, picksOf } from './lib.js';
+import { esc, get, plural, listWords, fmtDur, fmtWhen, fmtBytes, filmName, nextDisc, picksOf, inRadarr, doneButton } from './lib.js';
 import { tabs } from './discs.js';
 import { fold } from './folds.js';
 
@@ -13,18 +13,21 @@ const low = t => t.replace(/^[TY](?=oday|esterday)/, c => c.toLowerCase());
 const film = f => {
   const have = Object.keys(f.parts).length, there = f.discs.filter(d => d.part).reduce((n, d) => n + d.part.duration, 0);
   const rest = f.runtime > there ? (f.runtime - there) / f.missing.length : 0, usual = there / Math.max(1, have);
+  const has = inRadarr(f), whole = f.error || !f.missing.length;
   return `<section class="panel film" data-key="${esc(f.id)}">
   <div class="pagehead"><h3 class="h1s">${esc(filmName(f))}</h3><span>${have} of ${plural(f.total, 'disc')} ripped</span></div>
-  ${f.error ? `<p class="note-box bad">Joining failed: ${esc(f.error)}</p>` : ''}
+  ${has ? `<p class="note-box info">Already in Radarr: ${esc(has)}</p>` : f.error ? `<p class="note-box bad">Joining failed: ${esc(f.error)}</p>` : ''}
   <ul class="parts">${f.discs.map(d => `<li data-key="d${d.number}" class="${d.part ? 'in' : ''}" style="flex-grow:${Math.max(1, Math.round((d.part ? d.part.duration : rest || usual) / 6e10))}">${d.part
     ? `<a href="#/discs/${encodeURIComponent(d.part.job_id)}"><strong>Disc ${d.number}</strong><span>${esc([fmtDur(d.part.duration), fmtBytes(d.part.size), `ripped ${low(fmtWhen(d.part.at))}`].join(', '))}</span></a>`
     : `<strong>Disc ${d.number}</strong><span>${esc([rest > 6e10 && `~${fmtDur(rest).replace(/:\d\d$/, rest >= 36e11 ? '' : ' min')}`, (f.coming || []).includes(d.number) ? 'in progress' : d.number === nextDisc(f) ? 'insert next' : 'not ripped'].filter(Boolean).join(', '))}</span>`}</li>`).join('')}</ul>
   ${f.joining ? '<p role="status"><strong>Joining discs…</strong></p>' : `
   ${f.runtime ? `<p class="soft">Runtime ${esc(fmtDur(f.runtime))}</p>` : ''}
   <div class="actions">
-    ${f.error || !f.missing.length ? `<button class="you" data-do="film-finish" data-id="${esc(f.id)}">Retry</button>` : `<button data-do="film-finish" data-id="${esc(f.id)}" data-ask="${esc(`${filmName(f)} will contain ${plural(have, 'disc')} of ${f.total}.`)}">Finish without disc ${esc(listWords(f.missing))}</button>`}
+    ${has ? doneButton(f, true) : ''}
+    ${whole ? `<button${has ? '' : ' class="you"'} data-do="film-finish" data-id="${esc(f.id)}">Retry</button>` : `<button data-do="film-finish" data-id="${esc(f.id)}" data-ask="${esc(`${filmName(f)} will contain ${plural(have, 'disc')} of ${f.total}.`)}">Finish without disc ${esc(listWords(f.missing))}</button>`}
     <button data-do="film-more" data-id="${esc(f.id)}" data-total="${f.total + 1}">Add a disc</button>
     ${f.total - 1 > have && !f.parts[f.total] ? `<button data-do="film-more" data-id="${esc(f.id)}" data-total="${f.total - 1}">Remove a disc</button>` : ''}
+    ${whole && !has ? doneButton(f) : ''}
     <button class="plain" data-do="film-forget" data-id="${esc(f.id)}" data-name="${esc(filmName(f))}">Remove</button>
   </div>`}
 </section>`;

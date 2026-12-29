@@ -1,9 +1,11 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -58,6 +60,11 @@ type fakeApp struct {
 	listed  map[string]int64
 	ids     map[string]int
 	lastID  int
+	// editions are the ones it keeps, by file id; noEditions has it refuse
+	// new ones, and format is its movie format.
+	editions   map[int]string
+	noEditions bool
+	format     string
 }
 
 var fakeWeights = map[string]int{"DVD": 2, "Bluray-480p": 3, "WEBDL-1080p": 6, "Bluray-1080p": 8, "Remux-1080p": 9, "Bluray-1080p Remux": 9, "Remux-2160p": 15}
@@ -78,7 +85,7 @@ func (a *fakeApp) list(id int) []map[string]any {
 			a.lastID++
 			a.ids[p] = a.lastID
 		}
-		f["id"] = a.ids[p]
+		f["id"], f["edition"] = a.ids[p], a.editions[a.ids[p]]
 		if size, ok := a.listed[p]; ok {
 			f["size"] = size
 		}
@@ -422,6 +429,32 @@ func (a *fakeApp) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		a.mu.Unlock()
 		write(eps)
+	case p == "/api/v3/system/status":
+		write(map[string]any{"appName": "Radarr", "version": "7.1.2"})
+	case p == "/api/v3/rootfolder":
+		write([]map[string]any{})
+	case p == "/api/v3/config/naming":
+		a.mu.Lock()
+		format := a.format
+		a.mu.Unlock()
+		write(map[string]any{"renameMovies": true, "standardMovieFormat": cmp.Or(format, "{Movie Title} ({Release Year}) {edition-{Edition Tags}}")})
+	case strings.HasPrefix(p, "/api/v3/moviefile/"):
+		id, _ := strconv.Atoi(strings.TrimPrefix(p, "/api/v3/moviefile/"))
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if r.Method == http.MethodPut && a.noEditions {
+			w.WriteHeader(400)
+			return
+		}
+		if r.Method == http.MethodPut {
+			if a.editions == nil {
+				a.editions = map[int]string{}
+			}
+			a.editions[id], _ = body["edition"].(string)
+		}
+		write(map[string]any{"id": id, "edition": a.editions[id], "size": 1})
 	case p == "/api/v3/moviefile" || p == "/api/v3/episodefile":
 		idq := q.Get("movieId")
 		if a.sonarr {
@@ -498,10 +531,17 @@ func (a *fakeApp) serve(w http.ResponseWriter, r *http.Request) {
 		write(items)
 	case p == "/api/v3/command" && r.Method == http.MethodPost:
 		var body struct {
+			Name       string       `json:"name"`
 			ImportMode string       `json:"importMode"`
 			Files      []fakeImport `json:"files"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		data, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(data, &body)
+		if body.Name == "RenameFiles" {
+			a.rename(data)
+			write(map[string]any{"id": 9999, "name": body.Name, "status": "queued"})
+			return
+		}
 		a.mu.Lock()
 		a.modes = append(a.modes, body.ImportMode)
 		c := &fakeCommand{id: len(a.commands) + 1, status: "started", mode: body.ImportMode, files: body.Files}
@@ -528,6 +568,36 @@ func (a *fakeApp) serve(w http.ResponseWriter, r *http.Request) {
 		write(out)
 	default:
 		w.WriteHeader(404)
+	}
+}
+
+// rename names files by their edition, as a RenameFiles command does.
+func (a *fakeApp) rename(command []byte) {
+	var body struct {
+		MovieID int   `json:"movieId"`
+		Files   []int `json:"files"`
+	}
+	_ = json.Unmarshal(command, &body)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, f := range a.list(body.MovieID) {
+		id, old := f["id"].(int), f["path"].(string)
+		if !slices.Contains(body.Files, id) {
+			continue
+		}
+		name := filepath.Base(filepath.Dir(old))
+		if a.editions[id] != "" {
+			name += " {edition-" + a.editions[id] + "}"
+		}
+		now := filepath.Join(filepath.Dir(old), name+".mkv")
+		if err := os.Rename(old, now); err != nil {
+			a.t.Errorf("rename: %v", err)
+		}
+		if now != old {
+			a.ids[now], a.quality[now] = id, a.quality[old]
+			delete(a.ids, old)
+			delete(a.quality, old)
+		}
 	}
 }
 

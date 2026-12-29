@@ -205,6 +205,7 @@ func (m *Manager) records() ([]Job, error) {
 // the ones that made it, and the files that the library has only a part of.
 func (m *Manager) CheckImports(ctx context.Context) (ImportCheck, error) {
 	defer m.findStaged()
+	defer m.findFilms(ctx)
 	return m.checkImports(ctx, true)
 }
 
@@ -212,7 +213,7 @@ func (m *Manager) CheckImports(ctx context.Context) (ImportCheck, error) {
 // not be checked for being complete.
 func unread(s Job) bool {
 	return slices.ContainsFunc(s.Outputs, func(o Output) bool {
-		return o.held() && slices.ContainsFunc(o.Library, func(f AppFile) bool { return f.Unread })
+		return o.held() && o.unsure()
 	})
 }
 
@@ -229,7 +230,7 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 	}
 	rt, lib := m.rt.Load(), newAppFiles()
 	unknown := func(err error) {
-		if errors.Is(err, errUnreadable) {
+		if isNotChecked(err) {
 			res.Unread++
 		} else {
 			res.Unknown++
@@ -302,7 +303,7 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 						continue
 					}
 					have, err := cut.look(ctx, client, t, s, o)
-					if err != nil && (unsure == nil || errors.Is(unsure, errUnreadable)) {
+					if err != nil && (unsure == nil || isNotChecked(unsure)) {
 						unsure = err
 					}
 					switch have {
@@ -315,7 +316,7 @@ func (m *Manager) checkImports(ctx context.Context, all bool) (ImportCheck, erro
 			}
 		}
 		switch {
-		case part > 0 && (unsure == nil || errors.Is(unsure, errUnreadable)):
+		case part > 0 && (unsure == nil || isNotChecked(unsure)):
 			res.Incomplete++
 		case unsure != nil:
 			unknown(unsure)
@@ -449,12 +450,12 @@ func (c *cutOffFiles) look(ctx context.Context, client *arr.Client, t *heldTitle
 	case o.Replace:
 		return haveOther, nil
 	}
-	library, away := c.looks.at(client, files)
+	library, away := c.looks.at(client, t.item, files)
 	if s.DiscType == "" && hasBlurayTitles(s) {
 		s.DiscType = "Blu-ray disc"
 	}
 	now := o
-	now.hold(client.Kind, library, lacks)
+	now.hold(library, lacks)
 	now.Quality = importQuality(client.Kind, s, o)
 	is := haveOther
 	if now.libraryCutOff() {
@@ -462,15 +463,20 @@ func (c *cutOffFiles) look(ctx context.Context, client *arr.Client, t *heldTitle
 	} else if !o.held() {
 		is = haveNone // the import failed for something else
 	}
-	n := slices.IndexFunc(library, func(f AppFile) bool { return f.Unread })
-	if away == nil && (is == havePart || o.held() && (n < 0 || !o.shown(files))) && !reflect.DeepEqual(now, o) {
+	n := slices.IndexFunc(library, func(f AppFile) bool { return f.Unread && f.Size < o.Size })
+	if n < 0 {
+		n = slices.IndexFunc(library, unreadFile)
+	}
+	if away == nil && (is == havePart || o.held() && (n < 0 || o.unsure() || !o.shown(files))) && !reflect.DeepEqual(now, o) {
 		if c.rips[s.ID] == nil {
 			c.rips[s.ID] = map[string]cutOffRip{}
 		}
 		c.rips[s.ID][o.Path] = cutOffRip{was: o.Import, held: now}
 	}
-	if away == nil && is != havePart && now.unsure() {
-		return is, fmt.Errorf("%w %s", errUnreadable, client.LocalPath(library[n].Path))
+	// One that is no smaller is not the first part of this file, which is all
+	// that matters for one that does not wait for a choice.
+	if away == nil && is != havePart && now.unsure() && (o.held() || library[n].Size < o.Size) {
+		return is, notChecked(library[n].Why)
 	}
 	return is, away
 }
@@ -592,11 +598,12 @@ func importWarnings(s Job, kind arr.Kind) []string {
 	return withoutApp(s.Warnings, kind)
 }
 
-// withoutApp drops the warnings about one app, which start with its name.
+// withoutApp drops the warnings about one app, which start with its name, and
+// those about files that wait for a choice.
 func withoutApp(warnings []string, kind arr.Kind) []string {
 	var keep []string
 	for _, w := range warnings {
-		if !strings.HasPrefix(w, string(kind)+" ") && !strings.HasPrefix(w, string(kind)+":") {
+		if !strings.HasPrefix(w, string(kind)+" ") && !strings.HasPrefix(w, string(kind)+":") && !isHeldWarning(w, kind) {
 			keep = append(keep, w)
 		}
 	}
@@ -607,6 +614,34 @@ func withoutApp(warnings []string, kind arr.Kind) []string {
 // given up: the copy in memory follows, and the disc's extras go next to the
 // movie. The caller has claimed the disc; was is its record before, s now.
 func (m *Manager) afterFound(ctx context.Context, client *arr.Client, item arr.Item, was, s Job) {
+	s = m.placeStagedExtras(client, item, s)
+	job := m.jobOf(s)
+	m.storeEditions(ctx, job, client, item.ID, slices.DeleteFunc(mainOutputs(s.Outputs), func(o Output) bool {
+		return o.Import != "imported" || slices.ContainsFunc(was.Outputs, func(b Output) bool { return b.Path == o.Path && b.settled() })
+	}))
+	if now := job.Snapshot(); len(now.Warnings) > len(s.Warnings) {
+		s = now
+		if _, err := m.deps.Store.UpdateHistory(func(id string, _ json.RawMessage) any {
+			if id != s.ID {
+				return nil
+			}
+			return historyRecord(s)
+		}); err != nil {
+			m.log.Warn("write history", "err", err)
+		}
+	}
+	m.refreshRecent(s)
+	m.log.Info("import had finished after all", "job", s.ID, "title", displayTitleSnap(s), "app", client.Kind)
+	if stillImporting(was) && !importFailed(s) {
+		// People were told that it was still importing.
+		ev := m.doneEvent(m.jobOf(s))
+		m.rt.Load().notifier.Send(context.WithoutCancel(ctx), ev)
+	}
+}
+
+// placeStagedExtras puts a disc's extras that are still in staging next to its
+// movie, once all of the disc's titles are in the library, and records it.
+func (m *Manager) placeStagedExtras(client *arr.Client, item arr.Item, s Job) Job {
 	extras := false
 	for _, o := range s.Outputs {
 		if o.Extra != "" && strings.HasPrefix(o.Path, m.stagingRoot()+string(filepath.Separator)) {
@@ -628,13 +663,7 @@ func (m *Manager) afterFound(ctx context.Context, client *arr.Client, item arr.I
 			m.log.Warn("write history", "err", err)
 		}
 	}
-	m.refreshRecent(s)
-	m.log.Info("import had finished after all", "job", s.ID, "title", displayTitleSnap(s), "app", client.Kind)
-	if stillImporting(was) && !importFailed(s) {
-		// People were told that it was still importing.
-		ev := m.doneEvent(m.jobOf(s))
-		m.rt.Load().notifier.Send(context.WithoutCancel(ctx), ev)
-	}
+	return s
 }
 
 func (m *Manager) stagingRoot() string {
@@ -672,6 +701,7 @@ func (m *Manager) watchImportChecks(ctx context.Context) {
 		if err == nil && res.Unknown == 0 { // else something was away: all of them again
 			all = false
 		}
+		m.findFilms(ctx)
 		m.findStaged()
 		t.Reset(importCheckEvery)
 	}
@@ -700,26 +730,7 @@ func (m *Manager) stagedCopies() ([]stagedCopy, error) {
 		return nil, err
 	}
 	rt, root := m.rt.Load(), m.stagingRoot()
-	needed := map[string]bool{}
-	m.mu.Lock()
-	live := append(append([]*Job(nil), m.finishing...), m.recent...)
-	m.mu.Unlock()
-	open := m.reviewRecords()
-	for _, j := range live {
-		if s := j.Snapshot(); !s.Stage.Terminal() {
-			open = append(open, s)
-		}
-	}
-	for _, s := range open {
-		for _, o := range s.Outputs {
-			needed[o.Path] = true
-		}
-	}
-	for _, f := range m.deps.Store.FilmSets() {
-		for _, p := range f.Parts {
-			needed[p.Path] = true
-		}
-	}
+	needed := m.unfinishedPaths()
 	for _, s := range recs {
 		for _, o := range s.Outputs {
 			if !o.settled() {
@@ -751,6 +762,32 @@ func (m *Manager) stagedCopies() ([]stagedCopy, error) {
 		}
 	}
 	return out, nil
+}
+
+// unfinishedPaths are the files of discs in progress, held for review or
+// waiting for the other discs of their film.
+func (m *Manager) unfinishedPaths() map[string]bool {
+	needed := map[string]bool{}
+	m.mu.Lock()
+	live := append(append([]*Job(nil), m.finishing...), m.recent...)
+	m.mu.Unlock()
+	open := m.reviewRecords()
+	for _, j := range live {
+		if s := j.Snapshot(); !s.Stage.Terminal() {
+			open = append(open, s)
+		}
+	}
+	for _, s := range open {
+		for _, o := range s.Outputs {
+			needed[o.Path] = true
+		}
+	}
+	for _, f := range m.deps.Store.FilmSets() {
+		for _, p := range f.Parts {
+			needed[p.Path] = true
+		}
+	}
+	return needed
 }
 
 // reviewRecords are the discs held for review, also those being imported.

@@ -916,3 +916,68 @@ func TestDiscReplacedWhileWaitingForDiskSpace(t *testing.T) {
 	}
 	e.inLibrary(t, "Film A (2000).mkv", "Film C (2002).mkv")
 }
+
+// A correction that is taken back, or cannot be made, gives a disc no episodes
+// that the next disc has got meanwhile.
+func TestSeasonAndBackDuringTheCopy(t *testing.T) {
+	for _, how := range []string{"taken back", "failed"} {
+		t.Run(how, func(t *testing.T) {
+			e, _ := sonarrEnv(t, sonarrOpts{})
+			release := e.holdCopies()
+			e.run(t)
+			e.insertShow(t, "fp-1", "FRIENDS_S1_D1")
+			a := e.waitApart(t, "fp-1")
+			e.correct(t, a, asFriends(2))
+			e.insertShow(t, "fp-2", "FRIENDS_S1_D2")
+			e.waitApart(t, "fp-2")
+			if how == "taken back" {
+				e.correct(t, a, asFriends(1))
+				release()
+				e.wantEpisodes(t, "fp-1", 3, 4)
+				e.wantEpisodes(t, "fp-2", 1, 2)
+				return
+			}
+			s, _ := e.finishing("fp-1")
+			dest, err := destPath(e.cfg, e.m.rt.Load(), s, s.Selection.Picks[0], ".mkv", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			show := filepath.Dir(filepath.Dir(dest))
+			if err := os.MkdirAll(show, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(show, "Season 02"), nil, 0o644); err != nil { // no folder
+				t.Fatal(err)
+			}
+			release()
+			j := e.waitHistory(t, fpIs("fp-1"))
+			if w := strings.Join(j.Warnings, "|"); !strings.Contains(w, "another disc has the same episodes") {
+				t.Fatalf("%s %v %s", j.Stage, episodes(j), w)
+			}
+			for _, o := range j.Outputs {
+				if o.Import == "imported" {
+					t.Fatalf("imported %s", o.Path)
+				}
+			}
+			e.wantEpisodes(t, "fp-2", 1, 2)
+			e.wantNext(t, 3, 1)
+		})
+	}
+}
+
+// A finished film that was taken for a show leaves the show's season.
+func TestShowAndBackToAFilm(t *testing.T) {
+	e, _ := sonarrEnv(t, sonarrOpts{})
+	e.m.deps.Metadata = byLabel{"SOME_FILM": film("Some Film", 2000, 9)}
+	e.m.SetConfig(e.cfg)
+	release := e.holdCopies()
+	e.run(t)
+	e.insertShow(t, "fp-1", "SOME_FILM")
+	id := e.waitApart(t, "fp-1")
+	e.correct(t, id, asFriends(1))
+	e.wantNext(t, 3)
+	release()
+	e.waitHistory(t, fpIs("fp-1"))
+	e.correct(t, id, ReviewEdit{Kind: metadata.KindMovie, Title: "Some Film", Year: 2000, TMDBID: 9})
+	e.wantNext(t, 1)
+}

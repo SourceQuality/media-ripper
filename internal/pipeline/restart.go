@@ -486,8 +486,12 @@ func (m *Manager) completeOffline(ctx context.Context, job *Job, rs *resume, sna
 	job.set(func(j *Job) { j.cancel, j.cancelled, j.queued = cancel, false, false })
 	importing := rs.state.Importing && len(snap.Outputs) > 0
 	if !importing { // else it stays as it was saved, for another crash
-		if err := rs.begin(job.ID, job.StartedAt); err != nil {
-			m.log.Warn("resume state", "job", job.ID, "err", err)
+		// One that a restart cut short stays marked as that all the time: a
+		// crash right now would lose it.
+		if id, _, cut := rs.restarted(); !cut || id != job.ID {
+			if err := rs.begin(job.ID, job.StartedAt); err != nil {
+				m.log.Warn("resume state", "job", job.ID, "err", err)
+			}
 		}
 		job.set(func(j *Job) { j.record = rs })
 		m.carryAhead(job)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -475,5 +476,44 @@ func TestWaitReadyForNewMovie(t *testing.T) {
 		if err := c.WaitReady(context.Background(), Item{ID: 7}, 50*time.Millisecond); err != nil || tc.asked > 0 && asked != tc.asked {
 			t.Errorf("%s: %v, asked %d times", name, err, asked)
 		}
+	}
+}
+
+// A folder of the app that path_map does not cover may be next to one that it
+// does.
+func TestNearby(t *testing.T) {
+	for _, c := range []struct {
+		from, to, remote string
+		want             []string
+	}{
+		{"/mnt/Media/Rips/_incoming", "/mnt/media/Rips/_incoming", "/mnt/media/Rips/movies", []string{"/mnt/Media/Rips/movies"}},
+		{"/mnt/nas/_incoming/", "/data/_incoming", "/data/movies", []string{"/mnt/nas/movies"}},
+		{"/mnt/nas/_incoming", `D:\Media\_incoming`, `D:\Media\Movies`, []string{"/mnt/nas/Movies"}},
+		{"/mnt/nas/_incoming", "/_incoming", "/movies", []string{"/mnt/nas/movies"}},
+		{"/mnt/nas/staging", "/downloads", "/movies", nil},
+		{"/staging", "/data/staging", "/data/movies", nil},
+		{"/mnt/nas/_incoming", "/data/_incoming", "/other/movies", nil},
+		{"/", "/", "/movies", nil},
+	} {
+		client := &Client{Cfg: config.ArrApp{PathMap: map[string]string{c.from: c.to}}}
+		if got := client.Nearby(c.remote); !slices.Equal(got, c.want) {
+			t.Errorf("%s = %s, %s: %q", c.from, c.to, c.remote, got)
+		}
+	}
+}
+
+func TestLibraryRoot(t *testing.T) {
+	for want, raw := range map[string]map[string]any{
+		"/movies":   {"path": "/movies/Film (2000)"},
+		"/data":     {"path": "/data/F/Film (2000)", "rootFolderPath": "/data/"},
+		`D:\Movies`: {"path": `D:\Movies\Film (2000)\`},
+		"":          {"path": "film"},
+	} {
+		if got := parseItem(raw).Root(); got != want {
+			t.Errorf("%v: %q, want %q", raw, got, want)
+		}
+	}
+	if got := (Item{}).Root(); got != "" {
+		t.Errorf("%q", got)
 	}
 }

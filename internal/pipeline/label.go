@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -92,6 +93,9 @@ func (m *Manager) guessLabels(job *Job, disc *makemkv.Disc, sel *selector.Select
 			}
 		}
 	}
+	if p, ok := m.longestAsMovie(job, disc, sel); ok {
+		picks[p.Title.ID], main = p, p.Title.Duration
+	}
 	saved := map[int]TitleLabel{}
 	if dm, ok := m.deps.Store.DiscMatch(s.Fingerprint); ok && len(dm.Labels) > 0 {
 		var ls []TitleLabel
@@ -114,7 +118,7 @@ func (m *Manager) guessLabels(job *Job, disc *makemkv.Disc, sel *selector.Select
 		case picked && p.Episode > 0:
 			l.Kind, l.Season, l.Episode, l.Name, l.Rip, l.Guess = LabelEpisode, p.Season, p.Episode, p.EpisodeTitle, true, p.Reason
 		case picked:
-			l.Kind, l.Rip, l.Guess = LabelMain, true, p.Reason
+			l.Kind, l.Name, l.Rip, l.Guess = LabelMain, p.Edition, true, p.Reason
 		case main > 0 && t.Duration > main*9/10:
 			l.Kind, l.Guess = LabelSkip, "same length as the main movie"
 		case t.Duration <= trailerMax:
@@ -125,6 +129,31 @@ func (m *Manager) guessLabels(job *Job, disc *makemkv.Disc, sel *selector.Select
 		out = append(out, l)
 	}
 	return out
+}
+
+// longestAsMovie is the title to offer as the movie when none was selected: the
+// longest that is long enough, unless the disc is a show's or a catalogue says
+// that the title is something else.
+func (m *Manager) longestAsMovie(job *Job, disc *makemkv.Disc, sel *selector.Selection) (selector.Pick, bool) {
+	id := metadata.Identity{Kind: metadata.KindMovie}
+	if had := job.Snapshot().Identity; had != nil {
+		if had.Kind == metadata.KindTV {
+			return selector.Pick{}, false
+		}
+		id.Runtime = had.Runtime
+	}
+	if sel != nil && len(sel.Picks) > 0 {
+		return selector.Pick{}, false
+	}
+	movie, err := selector.Select(disc, &id, m.selectOptions(job.rt.cfg, job.Fingerprint, &id))
+	if err != nil {
+		return selector.Pick{}, false
+	}
+	p := movie.Picks[0]
+	if sel != nil && slices.ContainsFunc(sel.Skipped, func(s selector.Skipped) bool { return s.TitleID == p.Title.ID && s.Listed }) {
+		return selector.Pick{}, false
+	}
+	return p, true
 }
 
 func absDur(d time.Duration) time.Duration {
@@ -342,7 +371,11 @@ func (m *Manager) applyLabels(job *Job, disc *makemkv.Disc, dec LabelDecision) (
 			extras = append(extras, selector.Pick{Title: t, Reason: "labeled manually", Extra: extraFolder(l), ExtraName: l.Name})
 			continue
 		}
-		base.Picks = append(base.Picks, selector.Pick{Title: t, Reason: "labeled manually"})
+		p := selector.Pick{Title: t, Reason: "labeled manually"}
+		if l.Kind == LabelMain {
+			p.Edition = metadata.CleanEdition(l.Name)
+		}
+		base.Picks = append(base.Picks, p)
 		edit.Episodes[t.ID] = l.Episode
 		if l.Kind == LabelEpisode {
 			if edit.Season <= 0 {

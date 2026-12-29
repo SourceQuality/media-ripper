@@ -73,6 +73,9 @@ type DiscMatch struct {
 	// Labels is what a person labelled every title of the disc (extras,
 	// trailers, cuts), kept as given.
 	Labels json.RawMessage `json:"labels,omitempty"`
+	// Editions are the cuts of a movie's titles, by title id, "" for one
+	// without a name. nil: from before they were kept.
+	Editions map[int]string `json:"editions,omitempty"`
 	// Rerip: the correction needs titles that were not ripped, so the disc
 	// is ripped again when it goes back in, though it was ripped before.
 	Rerip       bool      `json:"rerip,omitempty"`
@@ -582,18 +585,7 @@ func (s *Store) RemoveHistory(drop func(id string, newest json.RawMessage) bool)
 	if err != nil {
 		return nil, err
 	}
-	needed := map[string]bool{}
-	for id := range s.pending {
-		needed[id] = true
-	}
-	for id := range s.reviews {
-		needed[id] = true
-	}
-	for _, f := range s.films {
-		for _, p := range f.Parts {
-			needed[p.JobID] = true
-		}
-	}
+	needed := s.unfinished()
 	lines := bytes.SplitAfter(data, []byte("\n"))
 	ids := make([]string, len(lines)) // "" for a line that is no record, which stays
 	newest := map[string]json.RawMessage{}
@@ -628,6 +620,29 @@ func (s *Store) RemoveHistory(drop func(id string, newest json.RawMessage) bool)
 	s.unlinkBoxSets(newest)
 	sort.Strings(gone)
 	return gone, nil
+}
+
+// Unfinished are the jobs that RemoveHistory does not offer.
+func (s *Store) Unfinished() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unfinished()
+}
+
+func (s *Store) unfinished() map[string]bool {
+	needed := map[string]bool{}
+	for id := range s.pending {
+		needed[id] = true
+	}
+	for id := range s.reviews {
+		needed[id] = true
+	}
+	for _, f := range s.films {
+		for _, p := range f.Parts {
+			needed[p.JobID] = true
+		}
+	}
+	return needed
 }
 
 // unlinkBoxSets keeps the discs of removed jobs in their box sets, without a

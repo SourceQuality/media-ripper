@@ -70,10 +70,14 @@ func editLabel(e ReviewEdit) string {
 	if e.Kind == metadata.KindTV {
 		return fmt.Sprintf("%s S%02d", e.Title, e.Season)
 	}
+	name := e.Title
 	if e.Year > 0 {
-		return fmt.Sprintf("%s (%d)", e.Title, e.Year)
+		name = fmt.Sprintf("%s (%d)", e.Title, e.Year)
 	}
-	return e.Title
+	if e.Edition != nil && *e.Edition != "" {
+		name += ", " + *e.Edition
+	}
+	return name
 }
 
 func kindName(k metadata.Kind) string {
@@ -135,6 +139,7 @@ func (m *Manager) correctRunning(job *Job, e ReviewEdit) (Job, string, error) {
 	if err != nil {
 		return Job{}, "", err
 	}
+	keepEdition(s, &e)
 	var missing []string
 	if plan != nil {
 		avail := stagedTitles(s)
@@ -340,6 +345,7 @@ func (p *titlePlan) missing(have map[int]bool) []string {
 // kind or names an unidentified disc, with the selector's rules. nil: the
 // kind stays, and so do the titles.
 func (m *Manager) planSwitch(s Job, e ReviewEdit) (*titlePlan, error) {
+	keepEdition(s, &e)
 	if len(e.Episodes) > 0 {
 		return nil, nil // a person mapped the titles by hand
 	}
@@ -357,6 +363,12 @@ func (m *Manager) planSwitch(s Job, e ReviewEdit) (*titlePlan, error) {
 	}
 	for i := range sel.Picks {
 		sel.Picks[i].Reason = fmt.Sprintf("set as %s manually: %s", kindName(e.Kind), sel.Picks[i].Reason)
+	}
+	if e.Kind == metadata.KindMovie {
+		findEdition(disc, id, sel, metadata.ParseLabel(applyOverride(m.Config(), s.Label)), s.CatalogDisc, nil)
+		if e.Edition != nil {
+			sel = withEdition(sel, *e.Edition)
+		}
 	}
 	return &titlePlan{id: id, sel: sel}, nil
 }
@@ -553,6 +565,7 @@ func (m *Manager) releaseWrongEntry(ctx context.Context, s Job) string {
 // disc's as the same episodes when the series and season stay, else
 // numbered in disc order from where that season stopped. Extras stay.
 func (m *Manager) fillEpisodes(s Job, e ReviewEdit) ReviewEdit {
+	keepEdition(s, &e)
 	if len(e.Episodes) > 0 || s.Selection == nil {
 		return e
 	}
@@ -571,7 +584,7 @@ func (m *Manager) fillEpisodes(s Job, e ReviewEdit) ReviewEdit {
 		return e
 	}
 	if id := s.Identity; id != nil && id.Kind == metadata.KindTV && id.Season == e.Season && sameSeries(id, e) {
-		keep := true
+		keep := !m.numbersTaken(s)
 		for _, p := range main {
 			keep = keep && p.Episode > 0
 		}
@@ -591,6 +604,21 @@ func (m *Manager) fillEpisodes(s Job, e ReviewEdit) ReviewEdit {
 		next++
 	}
 	return e
+}
+
+// numbersTaken reports whether another disc of the season has got the episodes
+// of a disc that is being copied: a correction had taken it out of the season.
+func (m *Manager) numbersTaken(s Job) bool {
+	if !s.ahead || s.Stage.Terminal() || s.Selection == nil || s.Identity == nil || s.Identity.Kind != metadata.KindTV {
+		return false
+	}
+	first := 0
+	for _, p := range s.Selection.Picks {
+		if p.Extra == "" && p.Episode > 0 && (first == 0 || p.Episode < first) {
+			first = p.Episode
+		}
+	}
+	return first > 0 && m.deps.Store.StartEpisode(s.Fingerprint, seriesKey(s.Identity), s.Identity.Season) > first
 }
 
 func sameSeries(id *metadata.Identity, e ReviewEdit) bool {
@@ -659,6 +687,14 @@ func (m *Manager) applyTitleChange(job *Job) bool {
 			j.Warnings, j.Part = before.Warnings, before.Part
 		})
 		job.warn(fmt.Sprintf("title not changed to %s: %v", editLabel(*e), err))
+		if m.numbersTaken(before) {
+			recount = false
+			if err := m.deps.Store.UncountAhead(before.Fingerprint); err != nil {
+				m.log.Warn("record series progress", "err", err)
+			}
+			job.warn("not imported: another disc has the same episodes, change the title again")
+			return false
+		}
 		return true
 	}
 	job.logf("title changed to %s manually", editLabel(*e))
@@ -717,6 +753,10 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 	reviewMu.Unlock()
 	if err != nil {
 		return Job{}, "", err
+	}
+	// Counted for the earlier title, when that needed the disc once more.
+	if err := m.deps.Store.UncountAhead(s.Fingerprint); err != nil {
+		m.log.Warn("record series progress", "err", err)
 	}
 	job.logf("title changed to %s manually", editLabel(e))
 	job.set(func(j *Job) {
@@ -780,7 +820,10 @@ func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit, pl
 	if s.Identity.TMDBID == 0 {
 		return Job{}, "", errors.New("Radarr movie unknown, change it in Radarr")
 	}
-	if e.TMDBID > 0 && e.TMDBID == s.Identity.TMDBID {
+	if keepEdition(s, &e); e.TMDBID > 0 && e.TMDBID == s.Identity.TMDBID {
+		if e.Edition != nil && s.Selection != nil {
+			return m.changeEdition(ctx, s, *e.Edition)
+		}
 		return Job{}, "", errors.New("title is unchanged")
 	}
 	leave := func(why string) (Job, string, error) {
@@ -916,9 +959,13 @@ func (m *Manager) moveImportedMovie(ctx context.Context, s Job, e ReviewEdit, pl
 	job.set(func(j *Job) {
 		j.Stage, j.Message = s.Stage, s.Message
 		j.Identity = newID
+		if e.Edition != nil && j.Selection != nil {
+			j.Selection = withEdition(j.Selection, *e.Edition)
+		}
 		j.Catalog, j.CatalogMatched, j.CatalogCompared = "", 0, 0
 	})
 	job.logf("moved to %s in Radarr", target.Title)
+	m.storeEditions(ctx, job, client, target.ID, []Output{out})
 	done := job.Snapshot()
 	if err := m.deps.Store.SetDiscMatch(done.Fingerprint, matchOf(done)); err != nil {
 		m.log.Warn("remember match", "err", err)

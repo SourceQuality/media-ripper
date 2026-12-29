@@ -154,6 +154,9 @@ type Manager struct {
 	guides guideCache
 	// joining are the films whose discs are being put together.
 	joining map[string]bool
+	// filmFiles are Radarr's files of films whose discs could not be joined
+	// here, as last looked up.
+	filmFiles map[string]AppFile
 	// checklist is a person's own list of discs, as last read.
 	checklist checklistCache
 	// working counts, by job, the work being done from a saved record;
@@ -1639,6 +1642,9 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 	if id == nil {
 		id = &metadata.Identity{Kind: metadata.KindUnknown, Hint: hint}
 	}
+	if id.Hint.Raw != "" {
+		hint = id.Hint // what the lookup made of the label
+	}
 	// A label that says nothing ("BD_ROM"): the disc's content still can.
 	var byHash *discdb.Match
 	if !id.Identified() {
@@ -1672,10 +1678,14 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 		sel, err = selector.Select(disc, id, opts)
 	}
 	if sel != nil {
-		job.set(func(j *Job) { j.Selection = sel })
 		var said *store.DiscMatch
 		if isConfirmed {
 			said = &confirmed
+		}
+		findEdition(disc, id, sel, hint, job.Snapshot().CatalogDisc, said)
+		job.set(func(j *Job) { j.Selection = sel })
+		if e := jobEdition(job.Snapshot()); e != "" {
+			job.logf("edition: %s", e)
 		}
 		if part := m.detectPart(job, id, sel, said); part != nil {
 			job.set(func(j *Job) { j.Part = part })
@@ -2222,7 +2232,11 @@ func (m *Manager) event(job *Job, typ string) notify.Event {
 			case p.Extra != "":
 				ev.Items = append(ev.Items, extraLabel(p))
 			default:
-				ev.Items = append(ev.Items, fmt.Sprintf("Title %d (%s)", p.Title.ID, p.Title.Duration.Round(time.Minute)))
+				name := fmt.Sprintf("Title %d", p.Title.ID)
+				if p.Edition != "" {
+					name = p.Edition
+				}
+				ev.Items = append(ev.Items, fmt.Sprintf("%s (%s)", name, p.Title.Duration.Round(time.Minute)))
 			}
 		}
 	}
@@ -2304,10 +2318,12 @@ func destPath(cfg *config.Config, rt *runtime, s Job, pick selector.Pick, ext st
 		vars.Source = "dvd"
 	}
 	var tmpl, sub string
+	tag := false // the edition goes at the end of the name
 	switch {
 	case s.Identity != nil && s.Identity.Kind == metadata.KindMovie && s.Identity.Identified():
 		tmpl, sub = cfg.Output.MovieTemplate, cfg.Output.MoviesSubdir
-		vars.Title, vars.Year = s.Identity.Title, s.Identity.Year
+		vars.Title, vars.Year, vars.Edition = s.Identity.Title, s.Identity.Year, metadata.CleanEdition(pick.Edition)
+		tag = !strings.Contains(tmpl, "{edition}")
 	case s.Identity != nil && s.Identity.Kind == metadata.KindTV && s.Identity.Identified():
 		tmpl, sub = cfg.Output.TVTemplate, cfg.Output.TVSubdir
 		vars.Series, vars.Title, vars.Year = s.Identity.Title, s.Identity.Title, s.Identity.Year
@@ -2332,6 +2348,9 @@ func destPath(cfg *config.Config, rt *runtime, s Job, pick selector.Pick, ext st
 	}
 	if ext != "" && !strings.EqualFold(filepath.Ext(rel), ext) {
 		rel = strings.TrimSuffix(rel, filepath.Ext(rel)) + ext
+	}
+	if tag && pick.Extra == "" {
+		rel = tagEdition(rel, pick.Edition)
 	}
 	if pick.Extra != "" {
 		// Next to the feature, in the folder Plex and Jellyfin read: the

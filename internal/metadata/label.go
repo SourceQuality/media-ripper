@@ -2,6 +2,7 @@
 package metadata
 
 import (
+	"context"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,24 +23,30 @@ const (
 
 // Hint is what we can learn from the label alone.
 type Hint struct {
-	Raw     string `json:"raw"`
-	Query   string `json:"query"`
-	Year    int    `json:"year,omitempty"`
-	Season  int    `json:"season,omitempty"`
-	Disc    int    `json:"disc,omitempty"`
+	Raw    string `json:"raw"`
+	Query  string `json:"query"`
+	Year   int    `json:"year,omitempty"`
+	Season int    `json:"season,omitempty"`
+	Disc   int    `json:"disc,omitempty"`
+	// Volume is a "Vol. 3" or "Part 2" taken out of Query. It is the number
+	// of the disc, or part of a movie's title.
+	Volume  string `json:"volume,omitempty"`
 	LooksTV bool   `json:"looks_tv,omitempty"`
 	Junk    bool   `json:"junk,omitempty"`
+	// Edition is the cut that the label names, which Query is without.
+	Edition string `json:"edition,omitempty"`
 }
 
 var (
 	reSeasonDisc = regexp.MustCompile(`(?i)\b(?:S|SEASON|SERIES)[ _.-]*(\d{1,2})[ _.-]*(?:D|DISC|DISK)[ _.-]*(\d{1,2})\b`)
 	reSeason     = regexp.MustCompile(`(?i)\b(?:SEASON|SERIES|SEAS|SSN|S)[ _.-]*(\d{1,2})\b`)
 	reDisc       = regexp.MustCompile(`(?i)\b(?:DISC|DISK|D|DVD|VOL|VOLUME|PART)[ _.-]*(\d{1,2})\b`)
+	reVolume     = regexp.MustCompile(`(?i)^(VOL|VOLUME|PART)[ _.-]*(\d{1,2})$`)
 	reYear       = regexp.MustCompile(`^(.*\S)[ ]+((?:19|20)\d{2})$`)
 	reJunkTokens = regexp.MustCompile(`(?i)\b(BD|BDROM|BD[ _-]?ROM|BLURAY|BLU[ _-]?RAY|DVD|DVD[ _-]?VIDEO|UHD|4K|1080P|2160P|WS|FS|NTSC|PAL|REGION[ _]?\w+|SPECIAL[ _]EDITION|COLLECTORS?[ _]EDITION|EXTENDED[ _]EDITION|LIMITED[ _]EDITION|ANNIVERSARY[ _]EDITION|DIRECTORS?[ _]CUT|THEATRICAL[ _]CUT|STEELBOOK|REMASTERED|THE[ _]COMPLETE[ _]SERIES|COMPLETE[ _]SERIES|BOX[ _]?SET|AC3|DTS|TRUEHD|ATMOS|MKV)\b`)
 	reSpace      = regexp.MustCompile(`[\s_.]+`)
 	reNonWord    = regexp.MustCompile(`[^\p{L}\p{N}' &!-]+`)
-	reRelease    = regexp.MustCompile(`(?i)^(?:WB|WDSHE|SONY|SPHE|UNIVERSAL|UNI|PARAMOUNT|PAR|FOX|TCFHE|MGM|LIONSGATE|LGF|DISNEY|BVHE|CRITERION|SHOUT|ARROW|KINO)[_ -]`)
+	reRelease    = regexp.MustCompile(`(?i)^(?:WB|WDSHE|SONY|SPHE|UNIVERSAL|UNI|PARAMOUNT|PAR|FOX|TCFHE|MGM|LIONSGATE|LGF|DISNEY|BVHE|CRITERION|SHOUT|ARROW|KINO|MARVEL[_ ]STUDIOS['’]?)[_ -]`)
 )
 
 var junkLabels = map[string]bool{
@@ -79,19 +86,30 @@ func ParseLabel(label string) Hint {
 	if m := reDisc.FindStringSubmatch(s); m != nil && h.Disc == 0 {
 		h.Disc, _ = strconv.Atoi(m[1])
 		s = strings.Replace(s, m[0], " ", 1)
+		if v := reVolume.FindStringSubmatch(m[0]); v != nil && !h.LooksTV {
+			h.Volume = TitleCase(v[1]) + " " + strconv.Itoa(h.Disc)
+		}
 		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(m[0])), "DISC") || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(m[0])), "DISK") {
 			// A bare DISC number without a season is more often a TV set
 			// than a two-disc movie, but we let the title list decide.
 		}
 	}
+	edition := func() {
+		if h.Edition == "" {
+			s, h.Edition = SplitEdition(s)
+		}
+	}
+	edition()
 	s = reJunkTokens.ReplaceAllString(s, " ")
 	s = strings.Join(strings.Fields(s), " ")
+	edition() // one word is only an edition at the end
 	// A trailing four-digit year is the release year; one at the start or in
 	// the middle ("2001 A Space Odyssey", "Blade Runner 2049") is the title.
 	if m := reYear.FindStringSubmatch(s); m != nil {
 		if y, _ := strconv.Atoi(m[2]); y <= maxYear() {
 			h.Year = y
 			s = m[1]
+			edition()
 		}
 	}
 	s = reNonWord.ReplaceAllString(s, " ")
@@ -162,6 +180,40 @@ func Similarity(query, candidate string) float64 {
 	return score
 }
 
+// numbered are the words that a number of a title follows, and numberWords
+// how that number is written.
+var (
+	numbered    = map[string]string{"vol": "vol", "volume": "vol", "part": "part", "pt": "part"}
+	numberWords = map[string]string{
+		"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6",
+		"i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6",
+	}
+)
+
+// inTitle is the hint with its volume as part of the title.
+func (h Hint) inTitle() Hint {
+	h.Query += " " + h.Volume
+	h.Volume, h.Disc = "", 0
+	return h
+}
+
+// byVolume looks for a movie that has the hint's volume in its title, such as
+// "Guardians of the Galaxy Vol. 3". It returns nil if there is none: then the
+// volume is the number of a disc.
+func byVolume(ctx context.Context, p Provider, hint Hint, disc DiscHints) (*Identity, error) {
+	if hint.Volume == "" || hint.Query == "" {
+		return nil, nil
+	}
+	id, err := p.Identify(ctx, hint.inTitle(), disc)
+	if err != nil { // not known to be another movie
+		return &Identity{Kind: KindUnknown, Hint: hint, Source: id.Source, Season: hint.Season, Disc: hint.Disc}, err
+	}
+	if id.Kind != KindMovie || !strings.Contains(" "+normalize(id.Title)+" ", " "+normalize(hint.Volume)+" ") {
+		return nil, nil
+	}
+	return id, nil
+}
+
 func normalize(s string) string {
 	s = strings.ToLower(s)
 	s = strings.ReplaceAll(s, "&", " and ")
@@ -175,7 +227,13 @@ func normalize(s string) string {
 	}
 	words := strings.Fields(b.String())
 	out := words[:0]
-	for _, w := range words {
+	for i, w := range words {
+		if v := numbered[w]; v != "" && i+1 < len(words) {
+			w = v
+			if n := numberWords[words[i+1]]; n != "" {
+				words[i+1] = n
+			}
+		}
 		if w == "the" || w == "a" || w == "an" {
 			continue
 		}

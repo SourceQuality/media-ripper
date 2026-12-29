@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -472,6 +474,39 @@ func (c *Client) LocalPath(remote string) string {
 	return best + strings.TrimPrefix(norm, bestTo)
 }
 
+// Nearby are the places on this machine where a folder of the app that no
+// path_map entry covers may be: next to those that one does cover.
+func (c *Client) Nearby(remote string) []string {
+	remote = strings.ReplaceAll(remote, "\\", "/")
+	var out []string
+	for _, from := range slices.Sorted(maps.Keys(c.Cfg.PathMap)) {
+		to := path.Clean(strings.ReplaceAll(c.Cfg.PathMap[from], "\\", "/"))
+		from = path.Clean(from)
+		for path.Base(from) == path.Base(to) && len(path.Dir(from)) > 1 && path.Dir(to) != "." {
+			from, to = path.Dir(from), path.Dir(to)
+			if rest, ok := strings.CutPrefix(remote, strings.TrimRight(to, "/")+"/"); ok && !slices.Contains(out, path.Join(from, rest)) {
+				out = append(out, path.Join(from, rest))
+			}
+		}
+	}
+	return out
+}
+
+// Root is the library folder that an item's own folder is in, as the app sees
+// it, "" when that is not known.
+func (it Item) Root() string {
+	if root, _ := it.raw["rootFolderPath"].(string); root != "" {
+		return strings.TrimRight(root, `/\`)
+	}
+	return ParentOf(it.Path)
+}
+
+// ParentOf is the folder that a path of the app is in, "" for none.
+func ParentOf(remote string) string {
+	remote = strings.TrimRight(remote, `/\`)
+	return remote[:max(strings.LastIndexAny(remote, `/\`), 0)]
+}
+
 // ImportOptions tunes Import.
 type ImportOptions struct {
 	// Wait bounds how long the app may work on the import, not counting the
@@ -493,6 +528,10 @@ type ImportOptions struct {
 	// Replace are the library's files, by id and size, that a person gave up
 	// for the new ones. Any other file only goes for one of a better quality.
 	Replace map[int]int64
+	// OtherEdition reports whether a file, by name, is of another edition of
+	// the movie than one in the library, which it then only replaces when that
+	// one was given up.
+	OtherEdition func(name, library string) bool
 }
 
 // ImportResult says what the app was given and why it left the rest.
@@ -552,6 +591,9 @@ func (c *Client) Import(ctx context.Context, dir string, opts ImportOptions) (Im
 		}
 		if res.ItemID == 0 {
 			res.ItemID = x.item
+		}
+		if opts.OtherEdition != nil {
+			x.other = func(edition string) bool { return opts.OtherEdition(name, edition) }
 		}
 		list = append(list, x)
 	}
@@ -615,6 +657,7 @@ type File struct {
 	Path    string // as the app sees it
 	Size    int64
 	Quality string // "" when the app does not say
+	Edition string // of a movie, "" for none
 }
 
 // MovieFiles lists the files Radarr holds for a movie.
@@ -636,13 +679,14 @@ func (c *Client) Files(ctx context.Context, itemID int) ([]File, error) {
 		Path    string         `json:"path"`
 		Size    int64          `json:"size"`
 		Quality map[string]any `json:"quality"`
+		Edition string         `json:"edition"`
 	}
 	if err := c.do(ctx, http.MethodGet, path, q, nil, &raw); err != nil {
 		return nil, err
 	}
 	out := make([]File, 0, len(raw))
 	for _, f := range raw {
-		out = append(out, File{ID: f.ID, Path: f.Path, Size: f.Size, Quality: qualityName(f.Quality)})
+		out = append(out, File{ID: f.ID, Path: f.Path, Size: f.Size, Quality: qualityName(f.Quality), Edition: f.Edition})
 	}
 	return out, nil
 }

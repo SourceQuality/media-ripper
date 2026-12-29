@@ -60,8 +60,8 @@ export const limit = ms => AbortSignal.timeout?.(ms);
 export const get = (url, signal) => api('GET', url, undefined, signal);
 export const post = (url, body) => api('POST', url, body);
 // untilDone starts something that may take minutes and waits for how it ends.
-export const untilDone = async (method, url) => {
-  let r = await api(method, url);
+export const untilDone = async (method, url, body) => {
+  let r = await api(method, url, body);
   while (r.running) r = await get(url);
   return r;
 };
@@ -165,15 +165,24 @@ export const terminal = s => ['done', 'failed', 'skipped', 'cancelled', 'review'
 export const isTV = j => j.identity?.kind === 'tv' && !!j.identity.title;
 export const isMovie = j => j.identity?.kind === 'movie' && !!j.identity.title;
 export const waitingPart = j => j.part?.state === 'waiting';
+// Radarr's file of a movie whose discs could not be joined here.
+export const inRadarr = f => f.in_radarr ? [f.in_radarr.quality, fmtBytes(f.in_radarr.size)].filter(Boolean).join(', ') : '';
+export const doneButton = (f, main) => `<button${main ? ' class="you"' : ''} data-do="film-done" data-id="${esc(f.id)}" data-name="${esc(filmName(f))}" data-has="${esc(inRadarr(f))}">Mark as done</button>`;
 const withYear = (t, y) => y ? `${t} (${y})` : t;
 export const filmName = f => withYear(f.title, f.year);
 // The first disc a film still needs that is not being ripped or copied.
 export const nextDisc = f => f.missing.find(n => !(f.coming || []).includes(n));
 
+// The cut of a movie with one title, e.g. Final Cut, or of one of its files.
+export const editionOf = (j, o) => {
+  if (!isMovie(j)) return '';
+  const main = (j.selection?.picks || []).filter(p => !p.extra);
+  return (main.length === 1 ? main[0] : o && main.find(p => p.title.id === o.title_id))?.edition || '';
+};
 export const heading = j => {
   const id = j.identity || {};
   if (isTV(j)) return `${id.title}, season ${id.season || 1}${id.disc ? `, disc ${id.disc}` : ''}`;
-  if (isMovie(j)) return withYear(id.title, id.year) + (j.part ? `, disc ${j.part.number}` : '');
+  if (isMovie(j)) return withYear(id.title, id.year) + (editionOf(j) ? `, ${editionOf(j)}` : '') + (j.part ? `, disc ${j.part.number}` : '');
   return j.label || 'Unidentified disc';
 };
 export const verified = j => !!(j.hash_matched || (j.catalog_matched > 0 && j.catalog_matched === j.catalog_compared) || j.identity?.source === 'manual');
@@ -195,13 +204,14 @@ export const importFailed = j => j.stage === 'done' && (j.outputs || []).some(o 
 // The library has a file as good as this one: a person chooses.
 export const held = o => !o.extra && !!o.library?.length && !o.replace && /^not imported/.test(o.import || '');
 export const kept = o => o.import === 'library file kept';
-// What the library has in a file's place, or had.
-export const libraryText = (o, now = true) => o.library.map(f => [f.quality, fmtBytes(f.on_disk || f.size), f.cut_off ? 'incomplete' : now && f.unread && 'not checked'].filter(Boolean).join(', ')).join(' and ') + (o.library_lacks?.length ? `, no ${listWords(o.library_lacks)}` : '');
+// The two files of such a title: the new rip, and what the library has in its
+// place, or had.
+export const ripText = (o, j) => [j && editionOf(j, o), o.quality, fmtBytes(o.size)].filter(Boolean).join(', ');
+export const libraryText = (o, now = true) => o.library.map(f => [f.edition, f.quality, fmtBytes(f.on_disk || f.size), f.cut_off ? 'incomplete' : now && f.unread && 'not checked'].filter(Boolean).join(', ')).join(' and ') + (o.library_lacks?.length ? `, no ${listWords(o.library_lacks)}` : '');
 // The titles that wait for a choice, or whose replacement failed.
 export const contested = j => (j.outputs || []).filter(o => !o.extra && o.library?.length && /^not imported/.test(o.import || ''));
-// The library's file can stay in place of the rip: it is whole, or at least
-// no smaller where that could not be checked.
-export const keepable = o => !o.library_lacks?.length && !o.library.some(f => f.cut_off || f.unread && f.size < o.size);
+// The library's file can stay in place of the rip: it was checked and is whole.
+export const keepable = o => !o.library_lacks?.length && !o.library.some(f => f.cut_off || f.unread);
 export const chooseText = j => { const outs = contested(j); return `${outs.some(keepable) ? 'Choose' : 'Replace'} file${outs.length > 1 ? 's' : ''}`; };
 // All that the library has of these titles is a part of the file, as an
 // interrupted import leaves it.
@@ -237,7 +247,7 @@ export const outcome = j => {
   const total = picksOf(j).length, all = j.outputs || [], outs = all.filter(o => !kept(o)), given = all.length - outs.length, unit = isTV(j) ? 'episode' : 'title';
   if (j.contribute && j.stage === 'done') return { mark: 'done', text: 'Saved for TheDiscDB, not ripped' };
   if (waitingPart(j)) return { mark: 'part', text: `Disc ${j.part.number} of ${j.part.total} ripped` };
-  if (j.part?.state === 'joined' && !all.some(o => !o.extra)) return { mark: 'done', text: 'Joined with other discs' };
+  if (j.part?.state === 'joined' && !all.some(o => !o.extra)) return { mark: 'done', text: j.part.marked ? 'Marked as done' : 'Joined with other discs' };
   switch (j.stage) {
     case 'done': {
       const bad = outs.filter(o => /^not /.test(o.import || '')).length;
