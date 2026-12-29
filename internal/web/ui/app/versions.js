@@ -2,6 +2,8 @@
 // file per episode, so the version is chosen for each.
 import { $, $$, esc, post, jobURL, dialog, during, toast, contested, keepable, fileName, heading, picksOf, plural, fmtBytes, fmtDur, libraryText, versionsOf } from './lib.js';
 
+// A size stays on one line.
+const text = x => esc(x).replace(/ ([KMGT]?B)\b/g, '&nbsp;$1');
 const WITH = 'With intro', WITHOUT = 'Without intro';
 // versionOf says which version a title's name is about, as TheDiscDB writes it.
 const versionOf = p => {
@@ -25,7 +27,7 @@ export const chooseVersions = (j, imported, done) => {
       ...rips.map(o => ({ title: o.title_id, size: o.size, version: versionOf(pick(o)), text: about(o) })),
     ] };
   });
-  const radio = (r, x, n) => `<label class="check"><input type="radio" name="${esc(r.code)}" value="${n}"${x.off ? ' disabled' : ''}${n === (r.options[0].off ? 1 : 0) ? ' checked' : ''}> ${esc(x.text)}</label>`;
+  const radio = (r, x, n) => `<label class="check"><input type="radio" name="${esc(r.code)}" value="${n}"${x.off ? ' disabled' : ''}${n === (r.options[0].off ? 1 : 0) ? ' checked' : ''}> ${text(x.text)}</label>`;
   const both = [WITH, WITHOUT].filter(v => rows.some(r => r.options.some(x => x.version === v && !x.off)));
   const why = [...new Set(files.filter(f => f.unread).map(f => f.unread_why || ''))].filter(Boolean).join('; ');
   const d = dialog(`<h2>Two versions per episode</h2>
@@ -41,7 +43,7 @@ export const chooseVersions = (j, imported, done) => {
   const sum = list => [count('library file', list.filter(x => !('title' in x))), count('new rip', list.filter(x => 'title' in x))].filter(Boolean).join(', ');
   const show = () => {
     const stay = rows.map(r => r.options[chosen(r)]), go = rows.flatMap(r => r.options.filter((x, n) => n !== chosen(r)));
-    $('[data-sum]', d).innerHTML = `<b class="good">Keep:</b> ${esc(sum(stay))}<br><b class="bad">Delete:</b> ${esc(sum(go))}`;
+    $('[data-sum]', d).innerHTML = `<b class="good">Keep:</b> ${text(sum(stay))}<br><b class="bad">Delete:</b> ${text(sum(go))}`;
   };
   d.addEventListener('change', show);
   for (const b of $$('[data-version]', d)) {
