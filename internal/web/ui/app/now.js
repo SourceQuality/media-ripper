@@ -1,7 +1,8 @@
 // The front page: the current status, a player for each drive, the picture of
 // what is being ripped, what just finished, and what needs a person.
 import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, held, incomplete, libraryState, chooseText, libraryText, fileName, importing, fileState, verification, verified, filmName, canRetitle, disc, canInstall, updateState } from './lib.js';
-import { display, player, ring, seg, clock, mini } from './display.js';
+import { display, player, powerOn, DISC, ring, changer, cassette, when, noon, spinup, count, lcd, segments, seg, clock, inTime, mini } from './display.js';
+import { calm } from './lcd.js';
 import { screenHTML } from './pictures.js';
 
 export const link = j => `#/discs/${encodeURIComponent(j.id)}`;
@@ -207,6 +208,123 @@ const restView = (d, s, want) => {
   return { ...v, title: `Insert disc ${want.number}`, lines: [filmName(want.film), `Disc ${listWords(have)} of ${want.film.total} ripped`] };
 };
 
+// ---- what moves on the displays ----
+
+// What the Display button puts on the display of a rip. This browser remembers it.
+const SCREENS = ['bars', 'snake', 'time'];
+let screen = SCREENS[0];
+try { screen = SCREENS.find(x => x === localStorage.getItem('mr-display')) || screen; } catch { /* private window */ }
+export const nextScreen = () => { screen = SCREENS[(SCREENS.indexOf(screen) + 1) % SCREENS.length]; try { localStorage.setItem('mr-display', screen); } catch { /* private window */ } };
+
+// The set a disc belongs to: which of its discs are done, and which one this
+// is. A film's discs are known from its record, a season's from TheDiscDB.
+const setOf = (j, s) => {
+  const cd = j.catalog_disc, p = j.part;
+  let discs = [], at = -1;
+  if (p?.total) {
+    // The server names the set only once the disc has been copied.
+    const id = j.identity || {}, have = s.status.film_sets.find(f => f.id === p.set || (id.tmdb_id ? f.tmdb_id === id.tmdb_id : f.title === id.title && f.year === id.year))?.parts || {};
+    discs = Array.from({ length: p.total }, (_, i) => !!have[i + 1]); at = p.number - 1;
+  } else if (cd && isTV(j)) {
+    const set = (s.boxsets || []).find(b => b.kind === cd.kind && b.title === cd.title && b.release === cd.release);
+    const group = (set?.groups || []).find(g => g.discs.some(d => d.index === cd.index));
+    if (group) { discs = group.discs.map(d => d.ripped); at = group.discs.findIndex(d => d.index === cd.index); }
+  }
+  if (discs.length < 2 || discs.length > 8 || !(at in discs)) return null;
+  discs[at] = false;
+  return { discs, at };
+};
+// seasonDisc is the disc whose set only the box sets know, for main.js to load them.
+export const seasonDisc = s => s.jobs.find(j => j.catalog_disc && isTV(j) && !j.ejected)?.id;
+
+const spinning = { panel: spinup, on: [], hunt: true };
+// dress adds the moving parts to what a display says.
+const dress = (v, j, s) => {
+  if (v.word === 'OFFLINE') return { ...v, panel: noon };
+  if (v.kind === 'load') return { ...v, ...spinning, on: v.on, hunt: !v.on.some(Boolean), big: 'LOADING', lines: [v.lines[0], j.label || j.identity?.title ? v.title : '', ...v.lines.slice(1)] };
+  if (v.kind === 'find') return { ...v, panel: spinup };
+  if (!['read', 'copy', 'join'].includes(v.kind)) return v;
+  const set = setOf(j, s), out = { ...v, lines: [...v.lines], roll: v.title.length > 22 && !calm.matches && segments(v.title) };
+  if (set) {
+    out.disc = changer(set.discs, set.at, v.pct ?? null);
+    if (v.pct != null && v.kind !== 'join') out.lines[0] += `, ${Math.floor(v.pct)}%`;
+  }
+  if (v.kind === 'read' && screen !== 'time') {
+    if (v.at) out.lines.splice(1, 0, `${v.at[0]} ${clock(v.at[1]).text}, ${inTime(v.at[1])}`);
+    out.panel = screen === 'snake' && v.pct != null ? lcd('snake', 732, 300, { id: j.id, pct: Math.floor(v.pct) }) : lcd('bars', 568, 274, { id: j.id, speed: Math.round((act(j, 'rip', 'backup') || {}).speed || 0) });
+  }
+  return out;
+};
+const dressRest = (v, d, want) => {
+  if (v.word === 'OFFLINE') return { ...v, panel: noon };
+  if (v.kind === 'load') return { ...v, ...spinning, big: 'LOADING' };
+  if (want && ['none', 'open'].includes(v.kind)) {
+    const { total, parts } = want.film, discs = Array.from({ length: total }, (_, i) => !!parts[i + 1]);
+    return { ...v, disc: total > 1 && total <= 8 ? changer(discs, want.number - 1) : undefined, panel: count('Disc', want.number, total) };
+  }
+  return v.word === 'NO DISC' ? { ...v, cls: 'sea', disc: '', panel: lcd('dolphins', 1272, 328, { id: d.path }) } : v;
+};
+
+// The displays come on once in a browser tab, and again after a restart.
+const ON = 3600;
+let cameOn = 0, redraw = () => {};
+const comeOn = s => {
+  if (cameOn || document.hidden) return;
+  cameOn = 1;
+  if (calm.matches) return;
+  try { if (sessionStorage.getItem('mr-on') === s.status.started) return; sessionStorage.setItem('mr-on', s.status.started); } catch { return; }
+  cameOn = Date.now();
+  setTimeout(() => { cameOn = 1; redraw(); }, ON + 30);
+};
+export const signedOut = () => { try { sessionStorage.removeItem('mr-on'); } catch { /* private window */ } };
+
+// When a disc is done it slows down and stops, COMPLETE blinks three times
+// and the tray comes out with the disc on it.
+const STOP = 1700, BLINK = 1900, SHOW = 14000, SLIDE = 1200;
+const seen = {}, endings = {}, opened = {};
+// follow compares each drive with what it did when the server was last asked.
+export const follow = (s, draw) => {
+  redraw = draw;
+  for (const p in seen) if (!s.status.drives.some(d => d.path === p)) delete seen[p];
+  for (const d of s.status.drives) {
+    // What a page saw before it was put to sleep is too old to go by.
+    const last = seen[d.path], was = last && Date.now() - last.at < 30000 ? last : null, now = d.job;
+    // The disc is still needed after its last title, and a drive that dropped
+    // out scans it again: the rip is over when the disc is out or the job is.
+    const rip = now && !now.ejected && (now.stage === 'ripping' || was?.rip?.id === now.id && !terminal(now.stage)) ? now : null;
+    if (was && was.status !== 'tray-open' && d.status === 'tray-open') opened[d.path] = Date.now();
+    // A disc that was moved goes on in the other drive.
+    if (was?.rip && was.rip.id !== rip?.id && !d.last_error && !s.status.drives.some(x => x !== d && x.job?.id === was.rip.id)) {
+      // The history has a job only a moment after the drive says it is done.
+      const j = now?.id === was.rip.id ? now : s.all.find(x => x.id === was.rip.id);
+      if (j && !['failed', 'cancelled', 'skipped'].includes(j.stage) && !document.hidden && !calm.matches) {
+        // The disc slows down if it was turning until now.
+        const word = was.rip.stage === 'ripping' ? 'READING' : j.ejected || d.status === 'tray-open' ? 'EJECT' : '', skip = word ? 0 : STOP;
+        endings[d.path] = { from: Date.now() - skip, word, job: was.rip, size: was.size };
+        for (const ms of [STOP, STOP + BLINK, SHOW]) setTimeout(draw, ms - skip + 30);
+      }
+    }
+    seen[d.path] = { at: Date.now(), status: d.status, rip, size: (rip && readSoFar(rip)?.total) || (rip && was?.rip?.id === rip.id ? was.size : 0) };
+  }
+};
+const ending = d => {
+  const e = endings[d.path], open = d.status === 'tray-open';
+  if (!e) return null;
+  const t = Date.now() - e.from, next = d.job && !terminal(d.job.stage) && !d.job.ejected && d.job.id !== e.job.id;
+  e.open ||= open;
+  // It is over early when the next disc goes in.
+  if (t < 0 || t >= SHOW || d.last_error || next || (e.open && !open)) { delete endings[d.path]; return null; }
+  const v = { title: heading(e.job), on: legendsOf(e.job), pct: 100, lines: [`Ripped${e.size ? `, ${fmtBytes(e.size)}` : ''}`], panel: when('Finished', e.from, '') };
+  // The titles stay until the tray comes out, so that the page moves only once.
+  const list = titleLines({ ...e.job, stage: 'postprocessing', activities: [] });
+  if (t < STOP) return { led: 'on', lamp: e.word === 'READING' ? 'Reading' : 'Done', body: display({ ...v, kind: 'halt', word: e.word }) + list, tray: null };
+  if (t < STOP + BLINK) return { led: 'on', lamp: 'Done', body: display({ ...v, kind: 'done', word: 'COMPLETE', big: 'COMPLETE', cls: 'blinks' }) + list, tray: null };
+  return { ...(open ? {} : { led: 'on', lamp: 'Done' }), body: display({ ...v, kind: 'done', word: open ? 'OPEN' : 'COMPLETE', mark: open ? 'you' : '' }), tray: open ? DISC : null, slides: Date.now() - Math.max(e.from + STOP + BLINK, opened[d.path] || 0) < SLIDE };
+};
+// onShow is a player with what it puts on for the moment, if anything. title
+// is what the display says, list the titles below it.
+const onShow = (d, p, title, list = '') => player({ ...p, body: p.body + list, slides: Date.now() - opened[d.path] < SLIDE, ...(Date.now() - cameOn < ON ? { body: powerOn(title) + list } : ending(d)) });
+
 const modelText = d => [d.model, d.path].filter(Boolean).join(', ');
 const cancelButton = j => `<button class="danger" data-do="cancel" data-id="${esc(j.id)}" data-name="${esc(heading(j))}">Cancel</button>`;
 const jobButtons = j => (j.stage === 'labelling' ? `<a class="btn you" href="${link(j)}">Label titles</a>` : `<a class="btn" href="${link(j)}">Details</a>`)
@@ -215,9 +333,9 @@ const jobButtons = j => (j.stage === 'labelling' ? `<a class="btn you" href="${l
 const deck = (d, s, want) => {
   const j = d.job && !terminal(d.job.stage) && !d.job.ejected ? d.job : null, base = { key: d.path, name: nameOf(s, d.path), model: modelText(d) };
   if (j) {
-    const lamp = d.last_error ? ['bad', 'Not responding'] : j.stage === 'labelling' ? ['you', 'Needs labels'] : ['on', 'Reading'], speed = (act(j, 'rip', 'backup') || {}).speed;
-    return player({ ...base, led: lamp[0], lamp: lamp[1], body: display(jobView(j, d, s)) + (j.contribute || j.stage === 'labelling' ? '' : titleLines(j)),
-      controls: `${jobButtons(j)}${cancelButton(j)}<span class="soft small end">${esc(fmtSpeed(speed))}</span>` });
+    const lamp = d.last_error ? ['bad', 'Not responding'] : j.stage === 'labelling' ? ['you', 'Needs labels'] : ['on', 'Reading'], speed = (act(j, 'rip', 'backup') || {}).speed, v = jobView(j, d, s);
+    return onShow(d, { ...base, led: lamp[0], lamp: lamp[1], body: display(dress(v, j, s)),
+      controls: `${jobButtons(j)}${j.stage === 'ripping' && !d.last_error ? `<button data-do="display" aria-label="Display: ${screen}" title="Display: ${screen}">Display</button>` : ''}${cancelButton(j)}<span class="soft small end">${esc(fmtSpeed(speed))}</span>` }, v.title, j.contribute || j.stage === 'labelling' ? '' : titleLines(j));
   }
   const inside = d.status === 'disc-ok', open = d.status === 'tray-open', v = restView(d, s, want);
   const lamp = d.last_error ? ['bad', 'Not responding'] : open ? ['you', 'Tray open'] : ['off', inside ? 'Idle' : 'Empty'];
@@ -225,8 +343,8 @@ const deck = (d, s, want) => {
     inside && !d.next_disc && !(d.job && !terminal(d.job.stage)) ? `<button data-do="rescan" data-drive="${esc(d.path)}">${s.status.mode === 'manual' ? 'Scan disc' : d.ignored ? 'Rip again' : 'Rip'}</button>` : '',
     open ? '' : `<button data-do="eject" data-drive="${esc(d.path)}">Open tray</button>`,
     want ? '<a class="end" href="#/sets">Show discs</a>' : ''].join('');
-  return player({ ...base, led: lamp[0], lamp: lamp[1], body: display(v), controls,
-    tray: !open ? null : want ? [`Disc ${want.number}`, filmName(want.film)] : ['Insert disc', 'DVD or Blu-ray'] });
+  return onShow(d, { ...base, led: lamp[0], lamp: lamp[1], body: display(dressRest(v, d, want)), controls,
+    tray: !open ? null : want ? [`Disc ${want.number}`, filmName(want.film)] : ['Insert disc', 'DVD or Blu-ray'] }, v.title);
 };
 
 // ---- the headline ----
@@ -265,9 +383,9 @@ const finishingOf = s => [...s.status.drives.map(d => d.job).filter(j => j && !t
   .map(j => j.stage === 'ripping' ? { ...j, stage: act(j, 'remux') ? 'postprocessing' : 'delivering' } : j);
 
 const finishing = (j, s) => {
-  const v = jobView(j, null, s);
-  return `<li data-key="${esc(j.id)}">${ring(v.kind, v.pct ?? null)}<div><p class="state"><span class="sr">${esc(cap(v.word.toLowerCase()))}</span>${seg(v.word)}</p><a href="${link(j)}"><strong>${esc(v.title)}</strong></a><span class="dim">${esc(v.lines[0])}</span>${j.pending_title ? `<span class="dim">Will be imported as ${esc(j.pending_title)}</span>` : ''}
-    ${canRetitle(j) ? `<button class="plain" data-do="title" data-id="${esc(j.id)}">Change title</button>` : ''}</div>${titleLines(j)}</li>`;
+  const v = jobView(j, null, s), tape = v.word === 'COPYING';
+  return `<li data-key="${esc(j.id)}"${tape ? ' class="tape"' : ''}>${tape ? cassette(v.pct, 'Working folder', 'Library') : ring(v.kind, v.pct ?? null)}<div><p class="state"><span class="sr">${esc(cap(v.word.toLowerCase()))}${tape && v.pct != null ? `, ${Math.floor(v.pct)}%` : ''}</span>${seg(v.word)}${tape && v.pct != null ? seg(Math.floor(v.pct) + '%') : ''}</p><a href="${link(j)}"><strong>${esc(v.title)}</strong></a><span class="dim">${esc(v.lines[0])}</span>${j.pending_title ? `<span class="dim">Will be imported as ${esc(j.pending_title)}</span>` : ''}
+    ${canRetitle(j) ? `<button class="plain" data-do="title" data-id="${esc(j.id)}">Change title</button>` : ''}</div>${tape && picksOf(j).length < 2 ? '' : titleLines(j)}</li>`;
 };
 
 export const recentRow = j => {
@@ -276,6 +394,7 @@ export const recentRow = j => {
 };
 
 export const render = s => {
+  comeOn(s);
   const list = needs(s), up = s.status.update, st = s.status.storage;
   // Each free drive is asked for a disc of its own, the open ones first.
   const asked = wanted(s), wants = s.status.drives.filter(free).sort((a, b) => (b.status === 'tray-open') - (a.status === 'tray-open')).map((d, i) => ({ d, want: asked[i] })).filter(x => x.want);

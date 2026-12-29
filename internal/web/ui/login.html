@@ -25,8 +25,12 @@
   </form>
 </main>
 <script type="module">
-import { ring, seg } from './app/display.js';
-document.getElementById('hello').innerHTML = ring('none') + seg('HELLO');
+import { ring, lcd } from './app/display.js';
+import { start } from './app/lcd.js';
+const hello = document.getElementById('hello'), bye = location.search === '?bye';
+const say = (text, after) => { hello.innerHTML = ring('none') + lcd('roll', 1400, 80, { text, once: '', after }); start(); };
+say(bye ? 'GOODBYE' : 'HELLO', .3);
+if (bye) setTimeout(say, 4500, 'HELLO', 0);
 </script>
 <script src="login.js"></script>
 </body>

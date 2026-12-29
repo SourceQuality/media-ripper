@@ -3,6 +3,7 @@
 // picture of a rip.
 import { $, $$, esc, cap, get, jobURL, fmtDur, heading, terminal, picksOf, pad } from './lib.js';
 import { readIdentity } from './identity.js';
+import { corners, calm } from './lcd.js';
 
 const uhd = (j, tid) => /2160|3840/.test((j.titles || []).find(t => t.id === +tid)?.video || '');
 const time = s => fmtDur(Math.max(0, s) * 1e9);
@@ -181,10 +182,15 @@ const caption = (j, p) => {
   return `${heading(j)}${what}. ${time(p.at)}`;
 };
 
+// With nothing to show, the logo wanders over the television (style.css, lcd.js).
+const wide = r => `<circle cx="0" cy="0" r="${r}" fill="none" stroke="currentColor" stroke-width="13" pathLength="240" stroke-dasharray="${r > 40 ? '8.2 1.8' : '17.6 2.4'}"`;
+const saver = () => `<figure class="tv" data-key="saver" aria-hidden="true"><div class="bezel"><div class="thumb saver" data-keep><div class="across"><div class="down">
+    <svg viewBox="0 0 128 74"><g transform="translate(64 24) scale(1 .42)">${wide(50)}/>${wide(33)} opacity=".55"/></g><text x="64" y="69" text-anchor="middle" textLength="122" lengthAdjust="spacingAndGlyphs">Media Ripper</text></svg></div></div></div></div>${calm.matches ? '' : `<figcaption>Corner hits: <span id="corners">${corners()}</span></figcaption>`}</figure>`;
 // screenHTML is the television above the players.
 export const screenHTML = (s, nameOf) => {
   const all = ripping(s), d = onScreen(s);
-  if (!s.status.pictures || !d) return '';
+  if (!s.status.pictures) return '';
+  if (!d) return s.status.drives.length && !s.status.drives.some(d => d.last_error) ? saver() : '';
   const p = live[d.job.id];
   return `<figure class="tv" data-key="tv"><div class="bezel"><div class="thumb">${p?.url ? `<img alt="Live picture from the rip" src="${esc(p.url)}">` : `<p>${esc(p?.why || 'Loading picture…')}</p>`}</div></div>
     <figcaption>${esc(`${nameOf(d.path)}, ${p?.url ? caption(d.job, p) : heading(d.job)}`)}</figcaption>

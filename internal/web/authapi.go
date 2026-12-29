@@ -23,7 +23,7 @@ const (
 // publicPaths work without signing in: the sign-in page and what it needs.
 var publicPaths = map[string]bool{
 	"/login.html": true, "/login.js": true, "/style.css": true, "/theme.js": true,
-	"/app/display.js": true, "/app/lib.js": true, // the display on the sign-in page
+	"/app/display.js": true, "/app/lcd.js": true, "/app/lib.js": true, // the display on the sign-in page
 	"/fonts/science-gothic-latin.woff2": true, "/fonts/science-gothic-latin-ext.woff2": true,
 	"/fonts/atkinson-hyperlegible-next-latin.woff2": true, "/fonts/atkinson-hyperlegible-next-latin-ext.woff2": true,
 	"/healthz":         true,
