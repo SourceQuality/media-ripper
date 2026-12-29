@@ -6,6 +6,7 @@ import { stageText, nameOf, readyAt } from './now.js';
 import { clearButton } from './discs.js';
 import { clock } from './display.js';
 import { stillsHTML, officialHTML, wireOfficial, wirePlay, soFarHTML } from './pictures.js';
+import { fold, FEW } from './folds.js';
 
 // ---- checking a disc held before import ----
 
@@ -261,20 +262,23 @@ const sendLog = (id, btn) => {
 
 // ---- the page ----
 
-const titleRows = j => {
+const titlesHTML = j => {
   const picks = Object.fromEntries(picksOf(j).map(p => [p.title.id, p])), outs = outputsOf(j);
   const skips = Object.fromEntries((j.selection?.skipped || []).map(s => [s.title_id, s]));
   // Records without a scan still know what was picked.
   const titles = (j.titles || []).length ? j.titles : picksOf(j).map(p => ({ id: p.title.id, duration: p.title.duration, chapters: p.title.chapters, size_bytes: p.title.size_bytes, source: p.title.source_file }));
-  const ripped = t => picks[t.id] ? 0 : 1;
-  return [...titles].sort((a, b) => ripped(a) - ripped(b)).map(t => {
+  const row = t => {
     const p = picks[t.id], o = outs[t.id], skip = skips[t.id];
     const state = !p ? `<span class="soft">Not ripped${skip ? ': ' + esc(skip.reason) : ''}</span>`
       : `<strong>${esc(pickCode(p, isMovie(j)))}${p.episode || p.extra ? ' ' + esc(pickName(p, j)) : ''}</strong><br><span class="small soft">${esc(cap(p.reason))}</span>`;
     const file = !o ? '' : `<code>${esc(o.path)}</code><br><span class="small ${/^Not /.test(fileState(j, o)) ? 'care' : 'good'}">${esc(fileState(j, o))}</span>${o.ripped_as ? `<span class="small soft">, ripped as ${esc(o.ripped_as)}</span>` : ''}`;
     return `<tr data-key="${t.id}"><td>${state}</td><td class="num">${esc(fmtDur(t.duration))}</td><td class="num">${esc(t.size || fmtBytes(t.size_bytes))}</td>
       <td class="small soft">Title ${t.id}, <code>${esc(t.source || '')}</code><br>${plural(t.chapters || 0, 'chapter')}${t.audio != null ? `, ${t.audio} audio, ${plural(t.subtitles || 0, 'subtitle')}` : ''}${t.video ? ', ' + esc(t.video) : ''}</td><td>${file}</td></tr>`;
-  }).join('');
+  };
+  const table = (key, name, list, open) => `<details class="panel"${fold(key, open)}><summary><h2>${name}</h2>${list.length ? `<span class="soft">${list.length}</span>` : ''}</summary>
+        <div class="scroll"><table><thead><tr><th scope="col">Title</th><th scope="col">Length</th><th scope="col">Size</th><th scope="col">Source</th><th scope="col">File</th></tr></thead><tbody>${list.map(row).join('') || '<tr><td colspan="5" class="soft">Not scanned yet</td></tr>'}</tbody></table></div></details>`;
+  const ripped = titles.filter(t => picks[t.id]), rest = titles.filter(t => !picks[t.id]);
+  return ripped.length && rest.length ? table('disc-titles', 'Titles', ripped, true) + table('disc-rest', 'Not ripped', rest, false) : table('disc-titles', 'Titles', titles, true);
 };
 
 export const load = async id => {
@@ -287,7 +291,7 @@ export const load = async id => {
 // The titles whose files can still be reached, to look at and to play.
 const picturesOf = j => {
   const outs = outputsOf(j), list = picksOf(j).filter(p => outs[p.title.id] && outs[p.title.id].import !== 'imported' && !kept(outs[p.title.id]));
-  return list.length ? `<section data-key="pictures" data-play-root><h2>Preview</h2><ul class="title-list seen">${list.map(p => { const id = p.title.id, dur = outs[id].duration || p.title.duration; return `<li data-key="pic-${id}" data-keep data-title="${id}" data-dur="${secs(dur)}"><div class="name"><strong>${esc([pickCode(p, isMovie(j)), pickName(p, j)].filter((x, i, a) => x && a.indexOf(x) === i).join(' '))}</strong><span class="small soft">${esc(fmtDur(dur))}</span></div><div class="does">${playButton(id)}</div><div class="pics">${stillsHTML(j, id, dur, [1, 2, 3, 4])}</div><div data-player></div></li>`; }).join('')}</ul></section>` : '';
+  return list.length ? `<details class="panel" data-play-root${fold('disc-preview', list.length <= FEW)}><summary><h2>Preview</h2><span class="soft">${list.length}</span></summary><ul class="title-list seen">${list.map(p => { const id = p.title.id, dur = outs[id].duration || p.title.duration; return `<li data-key="pic-${id}" data-keep data-title="${id}" data-dur="${secs(dur)}"><div class="name"><strong>${esc([pickCode(p, isMovie(j)), pickName(p, j)].filter((x, i, a) => x && a.indexOf(x) === i).join(' '))}</strong><span class="small soft">${esc(fmtDur(dur))}</span></div><div class="does">${playButton(id)}</div><div class="pics">${stillsHTML(j, id, dur, [1, 2, 3, 4])}</div><div data-player></div></li>`; }).join('')}</ul></details>` : '';
 };
 
 const logHTML = j => `<section class="glass log" data-key="log"><h2>Log</h2>${(j.log || []).length ? `<ol tabindex="0" aria-label="Log">${j.log.map((l, i) => `<li data-key="l${i}"><span class="dim">${esc(new Date(l.time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}</span><span>${esc(cap(l.message))}</span></li>`).join('')}</ol>` : '<p class="dim">Log cleared on restart</p>'}</section>`;
@@ -323,8 +327,7 @@ export const render = (d, s) => {
     ${review ? reviewForm(j, s.status.pictures) : ''}
     ${labelling ? labelForm(j, s.status.previews) : ''}
     <div class="room" data-key="about"><div class="decks">
-      ${labelling ? '' : `<section data-key="titles"><h2>Titles</h2>
-        <div class="scroll"><table><thead><tr><th scope="col">Title</th><th scope="col">Length</th><th scope="col">Size</th><th scope="col">Source</th><th scope="col">File</th></tr></thead><tbody>${titleRows(j) || '<tr><td colspan="5" class="soft">Not scanned yet</td></tr>'}</tbody></table></div></section>`}
+      ${labelling ? '' : titlesHTML(j)}
       ${s.status.pictures && !review && !labelling ? picturesOf(j) : ''}
       ${terminal(j.stage) || j.ejected ? discdb(j, d.folder) : ''}
       <details class="panel" data-key="facts"><summary>Details</summary><dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${k === 'Content hash' ? `<code>${esc(v)}</code> <button class="plain" data-do="copy" data-copy="${esc(v)}">Copy</button>` : esc(v)}</dd>`).join('')}</dl></details>

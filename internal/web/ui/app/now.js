@@ -4,6 +4,7 @@ import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmt
 import { display, player, powerOn, DISC, ring, changer, cassette, when, noon, spinup, count, lcd, segments, seg, clock, inTime, mini } from './display.js';
 import { calm } from './lcd.js';
 import { screenHTML, screenOf } from './pictures.js';
+import { fold as folds, FEW } from './folds.js';
 
 export const link = j => `#/discs/${encodeURIComponent(j.id)}`;
 const verbs = { rip: 'Ripping', remux: 'Processing', copy: 'Copying', backup: 'Backing up disc', join: 'Joining discs' };
@@ -135,13 +136,15 @@ const titleLines = j => {
       if (!j.waiting_space) cls = '', state = j.progress > 0 ? `Ripping ${Math.floor(j.progress)}%` : 'Ripping';
     }
     const more = [fmtDur(p.title.duration), fmtBytes(o?.size || p.title.size_bytes)].filter(Boolean).join(', ');
-    return { busy: !!live && live.kind !== 'rip', bad: cls === 'care', html: `<li data-key="${p.title.id}"><strong>${esc(pickCode(p, movie))}</strong><span>${esc(pickName(p, j))} <span class="dim">${esc(more)}</span></span><span class="state ${cls}">${esc(state)}</span>${bar}</li>` };
+    return { busy: !!live && live.kind !== 'rip', bad: cls === 'care', read: !/^(Waiting|Ripping)/.test(state), copied: !!o, imported: /^Imported/.test(state), html: `<li data-key="${p.title.id}"><strong>${esc(pickCode(p, movie))}</strong><span>${esc(pickName(p, j))} <span class="dim">${esc(more)}</span></span><span class="state ${cls}">${esc(state)}</span>${bar}</li>` };
   });
   // Steps that belong to no single title, like joining a film's discs.
   const other = (j.activities || []).filter(a => !items.has(a.item) && a.kind !== 'backup').map(a => `<li data-key="act-${esc(a.kind)}"><strong>${esc(verbs[a.kind] || cap(a.kind))}</strong><span class="dim">${esc([a.total ? `${fmtBytes(a.done)} of ${fmtBytes(a.total)}` : fmtBytes(a.done), fmtSpeed(a.speed), fmtLeft(a.eta_seconds)].filter(Boolean).join(', '))}</span>${a.percent >= 0 ? meter(a.percent) : ''}</li>`);
   // One title alone is what the display already shows.
-  const show = lines.length > 1 || lines.some(l => l.busy || l.bad);
-  return show || other.length ? `<ul class="titles">${show ? lines.map(l => l.html).join('') : ''}${other.join('')}</ul>` : '';
+  const show = lines.some(l => l.busy || l.bad), list = l => l.length ? `<ul class="titles">${l.join('')}</ul>` : '';
+  if (lines.length < 2) return list([...(show ? lines.map(l => l.html) : []), ...other]);
+  const [is, word] = j.stage === 'handoff' ? ['imported', 'imported'] : j.stage === 'delivering' || j.stage === 'postprocessing' && lines.some(l => l.copied) ? ['copied', 'copied'] : ['read', 'ripped'], bad = lines.filter(l => l.bad).length;
+  return `<details class="folds"${folds(`titles-${j.id}`, lines.length <= FEW)}><summary>${picks.every(p => p.episode) ? 'Episodes' : 'Titles'} <span class="dim">${lines.filter(l => l[is]).length} of ${lines.length} ${word}</span>${bad ? ` <span class="care">${bad} not imported</span>` : ''}</summary>${list(lines.map(l => l.html))}</details>${list(other)}`;
 };
 
 // ---- what the display says ----
@@ -460,9 +463,9 @@ export const render = s => {
     <div class="hero" data-key="hero">${tv}<div class="next-up"><h1>${esc(head.h)}</h1>${head.p ? `<p class="lead">${esc(head.p)}</p>` : ''}${head.action ? `<div class="actions">${head.action}</div>` : ''}</div></div>
     <div class="room" data-key="room"><div class="decks" data-key="decks">${s.status.drives.map(d => deck(d, s, wantOf(d))).join('')}</div>
     <div class="side" data-key="side">
-      ${outside.length ? `<section data-key="finishing"><h2>Finishing</h2><ul class="glass jobs">${outside.map(j => finishing(j, s)).join('')}</ul></section>` : ''}
-      <section data-key="recent"><div class="pagehead"><h2>Recent</h2>${recent.length ? '<a href="#/discs">View all</a>' : ''}</div>
-        ${recent.length ? `<ul class="recent">${recent.map(recentRow).join('')}</ul>` : '<p class="soft">No discs yet</p>'}</section>
+      ${outside.length ? `<details class="folds"${folds('finishing', true)}><summary><h2>Finishing</h2> <span class="soft">${outside.length}</span></summary><ul class="glass jobs">${outside.map(j => finishing(j, s)).join('')}</ul></details>` : ''}
+      ${recent.length ? `<section class="beside-link" data-key="recent"><details class="folds"${folds('recent', true)}><summary><h2>Recent</h2></summary><ul class="recent">${recent.map(recentRow).join('')}</ul></details><a href="#/discs">View all</a></section>`
+        : '<section data-key="recent"><h2>Recent</h2><p class="soft">No discs yet</p></section>'}
       ${updateHTML(s)}
     </div></div>
     ${list.length ? attention(list) : ''}
