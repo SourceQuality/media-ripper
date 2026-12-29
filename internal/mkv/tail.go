@@ -24,6 +24,8 @@ const (
 	idTimecode      = 0xE7
 )
 
+var clusterID = binary.BigEndian.AppendUint32(nil, idCluster)
+
 // ErrNotYet means the file does not hold a picture yet: it has only just
 // been started, or it is not laid out as expected.
 var ErrNotYet = errors.New("the file has no complete video data yet")
@@ -70,7 +72,29 @@ func Newest(r io.ReaderAt, size, window int64) (Tail, error) {
 	out = append(out, h.info...)
 	out = append(out, h.tracks...)
 	out = append(out, buf[at:]...)
+	openClusters(out[len(out)-(len(buf)-at):])
 	return Tail{Data: out, At: time.Duration(timecode) * h.scale}, nil
+}
+
+// openClusters gives the clusters in b without a size yet an unknown one.
+// MakeMKV writes a size of zero until a cluster is complete, and ffmpeg takes
+// that for an empty cluster and what follows for damage.
+func openClusters(b []byte) {
+	for {
+		i := bytes.Index(b, clusterID)
+		if i < 0 {
+			return
+		}
+		size, n := vint(b[i+len(clusterID):])
+		if _, ok := clusterAt(b[i:]); ok && size == 0 {
+			field := b[i+len(clusterID):][:n]
+			for k := range field {
+				field[k] = 0xFF
+			}
+			field[0] >>= n - 1
+		}
+		b = b[i+len(clusterID):]
+	}
 }
 
 type head struct {
@@ -79,7 +103,27 @@ type head struct {
 	clusters           int64         // where the first cluster starts
 }
 
+// unfinished is how a file starts that MakeMKV is still writing. The EBML
+// header, the segment and the index come in the place of it (1207 bytes, the
+// rest of them zero) when the file is complete. The description of the tracks
+// is behind it from the start.
+const unfinished = "This file was not properly finalized"
+
+// maxUnfinished is where the description has to have started by.
+const maxUnfinished = 64 << 10
+
+// matroska is an EBML header that says no more than what the file is.
+var matroska = append([]byte{0x1A, 0x45, 0xDF, 0xA3, 0x8B, 0x42, 0x82, 0x88}, "matroska"...)
+
 func readHead(r io.ReaderAt, size int64) (head, error) {
+	start := make([]byte, len(unfinished))
+	n, err := r.ReadAt(start, 0)
+	if err != nil && err != io.EOF {
+		return head{}, err
+	}
+	if n > 0 && string(start[:n]) == unfinished[:n] {
+		return unfinishedHead(r, size)
+	}
 	h := head{scale: time.Millisecond}
 	e, err := elementAt(r, 0, size)
 	if err != nil {
@@ -100,38 +144,70 @@ func readHead(r io.ReaderAt, size int64) (head, error) {
 	}
 	// The segment's own size is not to be trusted: it is filled in when the
 	// file is finished.
-	for pos := seg.data; ; {
+	err = h.describe(r, seg.data, size)
+	return h, err
+}
+
+// unfinishedHead reads the description of a file whose start MakeMKV has yet
+// to write. It is looked for, and has to lead to the first cluster.
+func unfinishedHead(r io.ReaderAt, size int64) (head, error) {
+	buf := make([]byte, min(size, maxUnfinished))
+	n, err := r.ReadAt(buf, 0)
+	if err != nil && err != io.EOF {
+		return head{}, err
+	}
+	err = ErrNotYet
+	for _, id := range []uint32{idInfo, idTracks} {
+		want := binary.BigEndian.AppendUint32(nil, id)
+		for from := 0; ; from += len(want) {
+			i := bytes.Index(buf[from:n], want)
+			if i < 0 {
+				break
+			}
+			from += i
+			h := head{ebml: matroska, scale: time.Millisecond}
+			if err = h.describe(r, int64(from), size); err == nil {
+				return h, nil
+			}
+		}
+	}
+	return head{}, err
+}
+
+// describe reads the elements from pos to the first cluster.
+func (h *head) describe(r io.ReaderAt, pos, size int64) error {
+	for {
 		e, err := elementAt(r, pos, size)
 		if err != nil {
-			return h, err
+			return err
 		}
 		if e.id == idCluster {
 			h.clusters = pos
 			break
 		}
 		if e.size < 0 {
-			return h, fmt.Errorf("element %X of unknown length before the video data", e.id)
+			return fmt.Errorf("element %X of unknown length before the video data", e.id)
 		}
 		if e.end() > size {
-			return h, ErrNotYet
+			return ErrNotYet
 		}
 		switch e.id {
 		case idInfo:
 			if h.info, err = read(r, pos, e.end()); err != nil {
-				return h, err
+				return err
 			}
 			h.scale = timecodeScale(h.info[e.data-pos:])
 		case idTracks:
 			if h.tracks, err = read(r, pos, e.end()); err != nil {
-				return h, err
+				return err
 			}
 		}
 		pos = e.end()
 	}
 	if h.tracks == nil {
-		return h, errors.New("the video data starts before the tracks are described")
+		return errors.New("the video data starts before the tracks are described")
 	}
-	return h, nil
+	return nil
 }
 
 func read(r io.ReaderAt, from, to int64) ([]byte, error) {
@@ -250,9 +326,8 @@ func uintOf(b []byte) (v uint64) {
 // its timecode; -1 when there is none. b starts anywhere in the file, so
 // the id can also turn up inside video data: what follows has to make sense.
 func findCluster(b []byte) (at int, timecode int64) {
-	id := binary.BigEndian.AppendUint32(nil, idCluster)
 	for from := 0; ; {
-		i := bytes.Index(b[from:], id)
+		i := bytes.Index(b[from:], clusterID)
 		if i < 0 {
 			return -1, 0
 		}
@@ -260,7 +335,7 @@ func findCluster(b []byte) (at int, timecode int64) {
 		if tc, ok := clusterAt(b[from:]); ok {
 			return from, tc
 		}
-		from += len(id)
+		from += len(clusterID)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -88,6 +89,78 @@ func TestNewestOfAShortFile(t *testing.T) {
 	}
 }
 
+// writing is a file as MakeMKV 2.0 has it on disk until it is complete.
+func writing(parts ...[]byte) []byte {
+	start := make([]byte, 1207)
+	copy(start, "This file was not properly finalized\n\n\n\n\n\n\n\n\n\n")
+	return cat(start, cat(parts...))
+}
+
+func TestNewestOfAFileMakeMKVIsWriting(t *testing.T) {
+	video := cat(cluster(0, make([]byte, 5000)), cluster(9000, make([]byte, 5000)))
+	for name, file := range map[string][]byte{
+		"as it is":           writing(info, tracks, el(0x1043A770, []byte("chapters")), void, el(0x1941A469, make([]byte, 278_189)), video),
+		"tracks first":       writing(tracks, info, video),
+		"an id in the start": writing(info[:4], []byte("no element"), info, tracks, video),
+	} {
+		r := &counter{Reader: bytes.NewReader(file)}
+		tail, err := Newest(r, int64(len(file)), 5500)
+		if err != nil || tail.At != 9*time.Second {
+			t.Errorf("%s: at %s, %v", name, tail.At, err)
+			continue
+		}
+		if !bytes.Contains(tail.Data, info) || !bytes.Contains(tail.Data, tracks) || bytes.Contains(tail.Data, []byte("not properly finalized")) {
+			t.Errorf("%s: the tail does not describe itself", name)
+		}
+		if r.n > 75_000 {
+			t.Errorf("%s: read %d bytes", name, r.n)
+		}
+		if again, err := Newest(bytes.NewReader(tail.Data), int64(len(tail.Data)), 1<<20); err != nil || again.At != tail.At {
+			t.Errorf("%s, read again: at %s, %v", name, again.At, err)
+		}
+	}
+	// However little of it there is, it is not an error yet.
+	file := writing(void, info, tracks, video)
+	first := bytes.Index(file, clusterID)
+	for n := range first + 4 {
+		if _, err := Newest(bytes.NewReader(file[:n]), int64(n), 1<<20); !errors.Is(err, ErrNotYet) {
+			t.Fatalf("%d bytes: %v", n, err)
+		}
+	}
+	bare := writing(info, video)
+	if _, err := Newest(bytes.NewReader(bare), int64(len(bare)), 1<<20); err == nil || errors.Is(err, ErrNotYet) {
+		t.Errorf("no tracks: %v", err)
+	}
+}
+
+// A cluster has a size of zero until MakeMKV fills it in: the last one, and
+// one before it that was cut by a write.
+func TestNewestOpensClustersWithoutASize(t *testing.T) {
+	video := el(0xA3, make([]byte, 5000))
+	open := func(timecode ...byte) []byte {
+		return cat(clusterID, []byte{0x10, 0, 0, 0}, el(idTimecode, timecode), el(0xAB, []byte{0x1F}), video)
+	}
+	whole, size := cluster(4000, video), int64(len(cluster(4000, video))-12)
+	file := writing(info, tracks, cluster(0, video), open(0x07, 0xD0), whole, open(0x23, 0x28))
+	for window, want := range map[int64][]int64{1 << 20: {size, -1, size, -1}, 17_000: {-1, size, -1}, 5500: {-1}} {
+		tail, err := Newest(bytes.NewReader(file), int64(len(file)), window)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sizes []int64
+		for _, c := range bytes.Split(tail.Data, clusterID)[1:] {
+			size, _ := vint(c)
+			sizes = append(sizes, size)
+		}
+		if !slices.Equal(sizes, want) {
+			t.Errorf("window %d: sizes %d, want %d", window, sizes, want)
+		}
+		if !bytes.Contains(tail.Data, video) {
+			t.Errorf("window %d: the video was changed", window)
+		}
+	}
+}
+
 func TestNewestSkipsAClusterIDInsideVideo(t *testing.T) {
 	fake := binary.BigEndian.AppendUint32(nil, idCluster)
 	file := segment(info, tracks, cluster(0, cat(make([]byte, 5000), fake, bytes.Repeat([]byte{0x55}, 5000))), cluster(9000, make([]byte, 100)))
@@ -140,6 +213,7 @@ func TestNewestOfSomethingElse(t *testing.T) {
 
 func FuzzNewest(f *testing.F) {
 	f.Add(segment(void, info, tracks, cluster(0, make([]byte, 50)), cluster(9, make([]byte, 50))), int64(100))
+	f.Add(writing(void, info, tracks, cluster(0, make([]byte, 50)), cluster(9, make([]byte, 50))), int64(100))
 	f.Fuzz(func(t *testing.T, file []byte, window int64) {
 		tail, err := Newest(bytes.NewReader(file), int64(len(file)), max(window, 1))
 		if err == nil && len(tail.Data) == 0 {
