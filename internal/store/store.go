@@ -73,6 +73,9 @@ type DiscMatch struct {
 	// Labels is what a person labelled every title of the disc (extras,
 	// trailers, cuts), kept as given.
 	Labels json.RawMessage `json:"labels,omitempty"`
+	// Editions are the cuts of a movie's titles, by title id, "" for one
+	// without a name. nil: from before they were kept.
+	Editions map[int]string `json:"editions,omitempty"`
 	// Rerip: the correction needs titles that were not ripped, so the disc
 	// is ripped again when it goes back in, though it was ripped before.
 	Rerip       bool      `json:"rerip,omitempty"`

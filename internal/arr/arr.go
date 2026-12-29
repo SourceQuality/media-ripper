@@ -545,6 +545,10 @@ type ImportOptions struct {
 	// Replace are the library's files, by id and size, that a person gave up
 	// for the new ones. Any other file only goes for one of a better quality.
 	Replace map[int]int64
+	// OtherEdition reports whether a file, by name, is of another edition of
+	// the movie than one in the library, which it then only replaces when that
+	// one was given up.
+	OtherEdition func(name, library string) bool
 }
 
 // ImportResult says what the app was given and why it left the rest.
@@ -604,6 +608,9 @@ func (c *Client) Import(ctx context.Context, dir string, opts ImportOptions) (Im
 		}
 		if res.ItemID == 0 {
 			res.ItemID = x.item
+		}
+		if opts.OtherEdition != nil {
+			x.other = func(edition string) bool { return opts.OtherEdition(name, edition) }
 		}
 		list = append(list, x)
 	}
@@ -667,6 +674,7 @@ type File struct {
 	Path    string // as the app sees it
 	Size    int64
 	Quality string // "" when the app does not say
+	Edition string // of a movie, "" for none
 }
 
 // MovieFiles lists the files Radarr holds for a movie.
@@ -688,13 +696,14 @@ func (c *Client) Files(ctx context.Context, itemID int) ([]File, error) {
 		Path    string         `json:"path"`
 		Size    int64          `json:"size"`
 		Quality map[string]any `json:"quality"`
+		Edition string         `json:"edition"`
 	}
 	if err := c.do(ctx, http.MethodGet, path, q, nil, &raw); err != nil {
 		return nil, err
 	}
 	out := make([]File, 0, len(raw))
 	for _, f := range raw {
-		out = append(out, File{ID: f.ID, Path: f.Path, Size: f.Size, Quality: qualityName(f.Quality)})
+		out = append(out, File{ID: f.ID, Path: f.Path, Size: f.Size, Quality: qualityName(f.Quality), Edition: f.Edition})
 	}
 	return out, nil
 }

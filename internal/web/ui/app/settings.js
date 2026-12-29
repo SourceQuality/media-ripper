@@ -45,7 +45,7 @@ const SECTIONS = [
     ] },
     { title: 'File naming', fields: [
       S('output.movies_subdir', 'Movies folder', 'text'), S('output.tv_subdir', 'TV folder', 'text'), S('output.unidentified_subdir', 'Unidentified folder', 'text'),
-      S('output.movie_template', 'Movie format', 'text', { wide: 1, hint: 'Tokens: {title} {year} {resolution} {source} {label} {date}' }),
+      S('output.movie_template', 'Movie format', 'text', { wide: 1, hint: 'Tokens: {title} {year} {edition} {resolution} {source} {label} {date}' }),
       S('output.tv_template', 'Episode format', 'text', { wide: 1, hint: 'Also: {series} {season:02} {episode:02} {episode_title}' }),
       S('output.unidentified_template', 'Unidentified format', 'text', { wide: 1, hint: 'Also: {title_id}' }),
       S('output.dir_mode', 'Folder permissions', 'mode'), S('output.file_mode', 'File permissions', 'mode'),

@@ -24,6 +24,7 @@ type Vars struct {
 	Resolution   string
 	Date         time.Time
 	Source       string // bluray / dvd
+	Edition      string // of a movie, e.g. Final Cut
 }
 
 var reToken = regexp.MustCompile(`\{([a-z_]+)(?::(\d+))?\}`)
@@ -96,6 +97,8 @@ func (v Vars) value(name string, width int) string {
 		return v.Resolution
 	case "source":
 		return v.Source
+	case "edition":
+		return v.Edition
 	case "date":
 		d := v.Date
 		if d.IsZero() {

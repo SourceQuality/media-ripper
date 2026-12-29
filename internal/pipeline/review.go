@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/sourcequality/media-ripper/internal/arr"
 	"github.com/sourcequality/media-ripper/internal/metadata"
 	"github.com/sourcequality/media-ripper/internal/selector"
 	"github.com/sourcequality/media-ripper/internal/store"
@@ -106,6 +108,9 @@ type ReviewEdit struct {
 	// leaves that as it is, -1 says the disc holds the whole movie.
 	Part  int `json:"part,omitempty"`
 	Parts int `json:"parts,omitempty"`
+	// Edition is the cut of a movie with one title, "" for none; nil keeps
+	// what is known of it.
+	Edition *string `json:"edition,omitempty"`
 	// KeepExtras keeps the disc's extras that Episodes does not list, for a
 	// correction that only names the title.
 	KeepExtras bool `json:"-"`
@@ -123,6 +128,7 @@ func (m *Manager) ApproveReview(ctx context.Context, id string, edit *ReviewEdit
 		if edit == nil {
 			return nil
 		}
+		keepEdition(job.Snapshot(), edit)
 		return applyEdit(job, edit)
 	}, func() {})
 }
@@ -270,7 +276,7 @@ func applyEdit(job *Job, e *ReviewEdit) error {
 			if ep != p.Episode || e.Season != p.Season {
 				p.EpisodeTitle = episodeName(&id, ep)
 			}
-			p.Season, p.Episode, p.EpisodeEnd = e.Season, ep, 0
+			p.Season, p.Episode, p.EpisodeEnd, p.Edition = e.Season, ep, 0, ""
 		} else {
 			p.Season, p.Episode, p.EpisodeEnd, p.EpisodeTitle = 0, 0, 0, ""
 		}
@@ -278,6 +284,9 @@ func applyEdit(job *Job, e *ReviewEdit) error {
 	}
 	sort.SliceStable(picks, func(i, j int) bool { return picks[i].Episode < picks[j].Episode })
 	sel.Picks = picks
+	if e.Kind == metadata.KindMovie && e.Edition != nil {
+		sel = *withEdition(&sel, *e.Edition)
+	}
 	job.Identity, job.Selection = &id, &sel
 	job.Catalog, job.CatalogMatched, job.CatalogCompared = "", 0, 0
 	applyPart(job, *e)
@@ -370,6 +379,12 @@ func matchOf(s Job) store.DiscMatch {
 			m.Episodes[p.Title.ID] = p.Episode
 		}
 	}
+	if id.Kind == metadata.KindMovie {
+		m.Editions = map[int]string{}
+		for _, i := range mainPickAt(s.Selection) {
+			m.Editions[s.Selection.Picks[i].Title.ID] = s.Selection.Picks[i].Edition
+		}
+	}
 	if s.Part != nil {
 		m.Part, m.Parts = s.Part.Number, s.Part.Total
 	}
@@ -411,10 +426,19 @@ type LookupResult struct {
 	Seasons int           `json:"seasons,omitempty"`
 }
 
+// SearchText is what to search for: a disc's label has no spaces.
+func SearchText(q string) string {
+	if q = strings.TrimSpace(q); !strings.Contains(q, " ") {
+		q = strings.ReplaceAll(q, "_", " ")
+	}
+	return q
+}
+
 // LookupAll searches Radarr and Sonarr at once, the titles that are exactly
 // what was typed first. An app that cannot be asked does not hide what the
 // other found: why says what is missing.
 func (m *Manager) LookupAll(ctx context.Context, q string) (out []LookupResult, why []string, err error) {
+	q = SearchText(q)
 	type answer struct {
 		list []LookupResult
 		err  error
@@ -452,9 +476,11 @@ func (m *Manager) LookupAll(ctx context.Context, q string) (out []LookupResult, 
 			out = append(out, b.list[i])
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return strings.EqualFold(out[i].Title, q) && !strings.EqualFold(out[j].Title, q)
-	})
+	base, _ := metadata.SplitEdition(q)
+	exact := func(r LookupResult) bool {
+		return strings.EqualFold(r.Title, q) || r.Kind == metadata.KindMovie && strings.EqualFold(r.Title, base)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return exact(out[i]) && !exact(out[j]) })
 	return out, why, nil
 }
 
@@ -469,6 +495,19 @@ func (m *Manager) Lookup(ctx context.Context, kind metadata.Kind, q string) ([]L
 		return nil, errors.New(name + " is not configured")
 	}
 	items, err := client.Lookup(ctx, q)
+	if base, edition := metadata.SplitEdition(q); kind == metadata.KindMovie && edition != "" && err == nil {
+		// The movie is listed without its edition, and comes first.
+		plain, err := client.Lookup(ctx, base)
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range items {
+			if !slices.ContainsFunc(plain, func(p arr.Item) bool { return p.TMDBID == it.TMDBID }) {
+				plain = append(plain, it)
+			}
+		}
+		items = plain
+	}
 	if err != nil {
 		return nil, err
 	}

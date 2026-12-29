@@ -143,6 +143,16 @@ new rip, and the app deletes the library file (into its recycling bin, if it
 has one). A library file that media-ripper can't read is marked "not checked",
 with the reason, and can only be replaced.
 
+**Editions.** A movie's edition, such as Final Cut, is read from TheDiscDB or
+the disc's label, and can be set under **Edition** when checking a disc or with
+**Change title**, also for a movie that is imported already. When labelling,
+the name of a main title is its edition. Radarr stores it and renames the file;
+nothing has to be done in Radarr, except once: its movie format needs
+`{edition-{Edition Tags}}`, which **Setup check** looks for. Plex reads the
+edition from the file name (its server needs Plex Pass for that) and takes a
+renamed file for a new one, so its watched status is lost. A rip of another
+edition than the one in the library waits for a choice, whatever its quality.
+
 An import that was interrupted can leave the first part of a film in the
 library, and the app lists it as if it was whole. media-ripper finds these when
 it checks the imports, for every rip that is still in the staging folder, and
@@ -359,7 +369,7 @@ Useful knobs:
   `"LOGICAL_VOLUME_ID": "Friends S1 D2"`.
 - `output.movie_template` / `tv_template` control naming. Tokens: `{title}`
   `{year}` `{series}` `{season:02}` `{episode:02}` `{episode_title}` `{label}`
-  `{title_id}` `{resolution}` `{source}` `{date}`.
+  `{title_id}` `{resolution}` `{source}` `{date}`, and `{edition}` for movies.
 - `postprocess.mode: custom` with `custom_command` runs anything (ffmpeg with
   libx265, HandBrakeCLI) between rip and delivery. Bit rates only change if
   you put that there.

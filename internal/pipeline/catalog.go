@@ -77,6 +77,9 @@ func (m *Manager) useMatch(job *Job, match *discdb.Match) map[int]selector.Catal
 		e := selector.CatalogEntry{}
 		if t.Item != nil {
 			e = selector.CatalogEntry{Type: t.Item.Type, Title: t.Item.Title, Season: int(t.Item.Season), Episode: int(t.Item.Episode)}
+			if s.Identity != nil && s.Identity.Kind == metadata.KindMovie {
+				e.Edition = metadata.EditionIn(e.Title, s.Identity.Title)
+			}
 		}
 		entries[tid] = e
 	}

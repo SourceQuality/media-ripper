@@ -39,6 +39,9 @@ output:
   # Naming templates (Plex / Jellyfin conventions by default).
   # Tokens: {title} {year} {series} {season} {episode} {episode_title}
   #         {label} {title_id} {resolution} {source} {date} {datetime}
+  #         {edition}, for movies
+  # Without {edition}, a movie's edition is added at the end of the file name
+  # the way Plex reads it: "Blade Runner (1982) {edition-Final Cut}.mkv".
   # A :02 suffix zero-pads numbers. Double episodes render as E03-E04.
   movie_template: "{title} ({year})/{title} ({year}).mkv"
   tv_template: "{series} ({year})/Season {season:02}/{series} - S{season:02}E{episode:02} - {episode_title}.mkv"
