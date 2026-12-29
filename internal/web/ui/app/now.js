@@ -1,6 +1,6 @@
 // The front page: the current status, a player for each drive, the picture of
 // what is being ripped, what just finished, and what needs a person.
-import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, held, incomplete, libraryState, chooseText, libraryText, ripText, fileName, importing, fileState, verification, verified, filmName, nextDisc, canRetitle, disc, canInstall, updateState } from './lib.js';
+import { esc, heading, outcome, plural, fmtBytes, fmtSpeed, fmtLeft, fmtDur, fmtWhen, fmtElapsed, listWords, cap, terminal, isMovie, isTV, shareOf, picksOf, outputsOf, pickCode, pickName, failure, held, incomplete, libraryState, chooseText, libraryText, ripText, fileName, importing, fileState, verification, verified, filmName, nextDisc, inRadarr, doneButton, canRetitle, disc, canInstall, updateState } from './lib.js';
 import { display, player, powerOn, DISC, ring, changer, cassette, when, noon, spinup, count, lcd, segments, seg, clock, inTime, mini } from './display.js';
 import { calm } from './lcd.js';
 import { screenHTML } from './pictures.js';
@@ -71,7 +71,11 @@ export const needs = s => {
     const size = (j.outputs || []).reduce((n, o) => n + (o.size || 0), 0);
     add('r' + id, `Review ${heading(j)}`, `${size ? `${fmtBytes(size)} ripped. ` : ''}Not imported yet.`, `<a class="btn you" href="${link(j)}">Review</a>`);
   }
-  for (const f of s.status.film_sets.filter(f => f.error && !f.joining)) add('f' + f.id, `Joining failed: ${filmName(f)}`, `${cap(f.error)}. Ripped discs are kept.`, `<button class="you" data-do="film-finish" data-id="${esc(f.id)}">Retry</button><a class="btn" href="#/sets">Show discs</a>`);
+  for (const f of s.status.film_sets.filter(f => f.error && !f.joining)) {
+    const has = inRadarr(f), show = '<a class="btn" href="#/sets">Show discs</a>';
+    if (has) add('f' + f.id, `Already in Radarr: ${filmName(f)}`, `${has}. Discs not joined here.`, doneButton(f, true) + show);
+    else add('f' + f.id, `Joining failed: ${filmName(f)}`, `${cap(f.error)}.${/^file of disc/.test(f.error) ? '' : ' Ripped discs are kept.'}`, `<button class="you" data-do="film-finish" data-id="${esc(f.id)}">Retry</button>${show}`);
+  }
   // More than a few of one kind take one line, or they push everything else
   // off the page. s.all has a disc being worked on again only as it runs.
   const several = (kind, what, more, action = '', filter = 'failed', only = () => true) => {

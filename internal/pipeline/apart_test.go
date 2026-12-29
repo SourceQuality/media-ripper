@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -392,6 +393,32 @@ func TestFilmOnTwoDiscsDuringTheCopy(t *testing.T) {
 	}
 	want := filepath.Join(e.out, "radarr", "Long Film (2001)", "Long Film (2001).mkv")
 	eventually(t, "the joined film", func() bool { st, err := os.Stat(want); return err == nil && st.Size() == 200000 })
+	if len(e.m.FilmSets()) != 0 {
+		t.Fatal("the film is still waiting")
+	}
+}
+
+// A film can't be marked as done while one of its discs is being copied: that
+// disc would open the film again.
+func TestMarkedAsDoneDuringTheCopy(t *testing.T) {
+	d1, d2 := halfInfo("LONG_FILM_DISC_1", "1:40:00"), halfInfo("LONG_FILM_DISC_2", "1:47:00")
+	e, _ := filmEnv(t, d1, longFilm())
+	e.run(t)
+	e.drv.insert("fp-1", "LONG_FILM_DISC_1")
+	e.waitHistory(t, fpIs("fp-1"))
+	release := e.holdCopies()
+	if err := os.WriteFile(e.info, []byte(d2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.drv.insert("fp-2", "LONG_FILM_DISC_2")
+	e.waitApart(t, "fp-2")
+	if _, err := e.m.MarkFilmDone(context.Background(), "tmdb-120"); err == nil || !strings.Contains(err.Error(), "still being") {
+		t.Fatalf("err = %v", err)
+	}
+	release()
+	if j := e.waitHistory(t, fpIs("fp-2")); j.Stage != StageDone || len(j.Warnings) != 0 {
+		t.Fatalf("%s %s %v", j.Stage, j.Error, j.Warnings)
+	}
 	if len(e.m.FilmSets()) != 0 {
 		t.Fatal("the film is still waiting")
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -92,6 +93,9 @@ func (m *Manager) guessLabels(job *Job, disc *makemkv.Disc, sel *selector.Select
 			}
 		}
 	}
+	if p, ok := m.longestAsMovie(job, disc, sel); ok {
+		picks[p.Title.ID], main = p, p.Title.Duration
+	}
 	saved := map[int]TitleLabel{}
 	if dm, ok := m.deps.Store.DiscMatch(s.Fingerprint); ok && len(dm.Labels) > 0 {
 		var ls []TitleLabel
@@ -125,6 +129,31 @@ func (m *Manager) guessLabels(job *Job, disc *makemkv.Disc, sel *selector.Select
 		out = append(out, l)
 	}
 	return out
+}
+
+// longestAsMovie is the title to offer as the movie when none was selected: the
+// longest that is long enough, unless the disc is a show's or a catalogue says
+// that the title is something else.
+func (m *Manager) longestAsMovie(job *Job, disc *makemkv.Disc, sel *selector.Selection) (selector.Pick, bool) {
+	id := metadata.Identity{Kind: metadata.KindMovie}
+	if had := job.Snapshot().Identity; had != nil {
+		if had.Kind == metadata.KindTV {
+			return selector.Pick{}, false
+		}
+		id.Runtime = had.Runtime
+	}
+	if sel != nil && len(sel.Picks) > 0 {
+		return selector.Pick{}, false
+	}
+	movie, err := selector.Select(disc, &id, m.selectOptions(job.rt.cfg, job.Fingerprint, &id))
+	if err != nil {
+		return selector.Pick{}, false
+	}
+	p := movie.Picks[0]
+	if sel != nil && slices.ContainsFunc(sel.Skipped, func(s selector.Skipped) bool { return s.TitleID == p.Title.ID && s.Listed }) {
+		return selector.Pick{}, false
+	}
+	return p, true
 }
 
 func absDur(d time.Duration) time.Duration {
