@@ -58,7 +58,7 @@ func (m *Manager) ocrIdentify(ctx context.Context, job *Job, disc *makemkv.Disc,
 	}
 	job.setStage(StageIdentifying, "reading title card")
 	start := time.Now()
-	match, err := ocr.Identify(ctx, files[best], sel.Picks[best].Title.Duration, cfg.Selection.MovieRuntimeTolerance.D(), job.rt.provider, selector.DiscHints(disc), opts)
+	match, err := ocr.Identify(ctx, files[best], sel.Picks[best].Title.Duration, cfg.Selection.MovieRuntimeTolerance.D(), job.rt.provider, discHints(job, disc), opts)
 	if err != nil {
 		job.logf("ocr failed: %v", err)
 		return

@@ -33,12 +33,15 @@ const (
 	// StageReview: delivered to staging, waiting for a person to confirm
 	// the titles before Radarr/Sonarr import them. The drive is free.
 	StageReview Stage = "review"
+	// StageDiscarded: ended by a person without an import. The files are in
+	// staging, and the disc is ripped again when it goes back in.
+	StageDiscarded Stage = "discarded"
 )
 
 // Terminal reports whether the stage is final.
 func (s Stage) Terminal() bool {
 	switch s {
-	case StageDone, StageFailed, StageSkipped, StageCancelled, StageReview:
+	case StageDone, StageFailed, StageSkipped, StageCancelled, StageReview, StageDiscarded:
 		return true
 	}
 	return false

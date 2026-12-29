@@ -5,6 +5,7 @@ package selector
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -297,6 +298,9 @@ func selectTV(disc *makemkv.Disc, id *metadata.Identity, opts Options, sel *Sele
 	ep := opts.NextEpisode
 	for _, c := range cands {
 		p := Pick{Title: c.t, Season: id.Season, Episode: ep, Reason: fmt.Sprintf("%s fits episode length %s", fmtDur(c.t.Duration), fmtDur(runtime))}
+		if id.EpisodeRuntime == 0 { // the disc fits itself
+			p.Reason = fmt.Sprintf("%s, episode length unknown", fmtDur(c.t.Duration))
+		}
 		if c.double {
 			p.EpisodeEnd = ep + 1
 			p.Reason = fmt.Sprintf("%s fits two episodes of %s", fmtDur(c.t.Duration), fmtDur(runtime))
@@ -486,6 +490,11 @@ func DiscHints(disc *makemkv.Disc) metadata.DiscHints {
 			h.LongestTitle = t.Duration
 		}
 	}
+	titles := dedupe(disc.Titles, &Selection{})
+	for _, t := range titles {
+		h.Titles = append(h.Titles, t.Duration)
+	}
+	h.Feature = feature(titles)
 	rt := guessEpisodeRuntime(disc.Titles)
 	h.MedianDuration = rt
 	if rt > 0 {
@@ -496,6 +505,46 @@ func DiscHints(disc *makemkv.Disc) metadata.DiscHints {
 		}
 	}
 	return h
+}
+
+// feature is the length of the one title that can be a movie, or 0.
+func feature(titles []*makemkv.Title) time.Duration {
+	var long time.Duration
+	for i, t := range titles {
+		if t.Duration < metadata.FeatureLength || playsOthers(t, titles, i) {
+			continue
+		}
+		if long > 0 && absDur(t.Duration-long) > time.Minute {
+			return 0 // cuts of a movie, or long episodes
+		}
+		long = max(long, t.Duration)
+	}
+	return long
+}
+
+// playsOthers reports whether a long title is the disc's episodes in a row:
+// made of the same segments, or as long as all of them together.
+func playsOthers(t *makemkv.Title, titles []*makemkv.Title, idx int) bool {
+	mine := map[int]bool{}
+	for _, s := range t.Segments {
+		mine[s] = true
+	}
+	covered, n := 0, 0
+	var total time.Duration
+	rt := guessEpisodeRuntime(titles)
+	for i, o := range titles {
+		if i == idx || o.Duration < 5*time.Minute || o.Duration >= t.Duration*9/10 {
+			continue
+		}
+		if len(o.Segments) > 0 && !slices.ContainsFunc(o.Segments, func(s int) bool { return !mine[s] }) {
+			covered++
+		}
+		if absDur(o.Duration-rt) <= rt/4 {
+			total += o.Duration
+			n++
+		}
+	}
+	return covered >= 2 || n >= 2 && absDur(total-t.Duration) <= t.Duration/20
 }
 
 func absDur(d time.Duration) time.Duration {

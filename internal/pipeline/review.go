@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sourcequality/media-ripper/internal/metadata"
@@ -24,6 +26,10 @@ const (
 	PolicyConfident = "confident" // verified discs, and movies whose runtime matched
 	PolicyVerified  = "verified"  // only discs checked title by title
 )
+
+// sureOfName is how alike a movie's title and the disc's label have to be for
+// the runtime to confirm it.
+const sureOfName = 0.6
 
 // sourceManual marks an identity a person confirmed.
 const sourceManual = "manual"
@@ -47,7 +53,7 @@ func needsReview(s Job, rt *runtime) bool {
 	if s.HashMatched || s.CatalogMatched > 0 && s.CatalogMatched == s.CatalogCompared {
 		return false
 	}
-	if policy == PolicyConfident && s.Identity.Kind == metadata.KindMovie && s.Identity.Runtime > 0 && s.Selection != nil && len(s.Selection.Picks) == 1 && len(mainOutputs(s.Outputs)) > 0 {
+	if policy == PolicyConfident && s.Identity.Kind == metadata.KindMovie && s.Identity.Confidence >= sureOfName && s.Identity.Runtime > 0 && s.Selection != nil && len(s.Selection.Picks) == 1 && len(mainOutputs(s.Outputs)) > 0 {
 		d := s.Selection.Picks[0].Title.Duration
 		if s.Part != nil && s.Part.State == partJoined {
 			d = mainOutputs(s.Outputs)[0].Duration // every disc's part
@@ -106,6 +112,10 @@ type ReviewEdit struct {
 	// leaves that as it is, -1 says the disc holds the whole movie.
 	Part  int `json:"part,omitempty"`
 	Parts int `json:"parts,omitempty"`
+	// Labels says what each title is, extras and trailers included. It goes
+	// before Episodes. A title to keep that has no file is ripped when the
+	// disc goes back in.
+	Labels []TitleLabel `json:"labels,omitempty"`
 	// KeepExtras keeps the disc's extras that Episodes does not list, for a
 	// correction that only names the title.
 	KeepExtras bool `json:"-"`
@@ -115,13 +125,21 @@ type ReviewEdit struct {
 // the staging folder. It is not held while Radarr or Sonarr imports.
 var reviewMu sync.Mutex
 
-// ApproveReview imports a held job, as it was or with a person's edit:
+var errNotWaiting = errors.New("disc is not waiting for review")
+
+// ApproveReview imports a held job, or one that is reviewable after all, as it
+// was or with a person's edit:
 // staged files are renamed to the confirmed episodes, the import runs, and
 // the match is remembered for the next time this disc goes in.
 func (m *Manager) ApproveReview(ctx context.Context, id string, edit *ReviewEdit) (Job, error) {
 	return m.approveReview(ctx, id, func(job *Job) error {
-		if edit == nil {
+		switch {
+		case edit == nil && job.Stage == StageDone:
+			return errNotWaiting // an old message's button
+		case edit == nil:
 			return nil
+		case len(edit.Labels) > 0:
+			return m.applyReviewLabels(job, *edit)
 		}
 		return applyEdit(job, edit)
 	}, func() {})
@@ -138,19 +156,23 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 	reviewMu.Lock()
 	unlock := sync.OnceFunc(reviewMu.Unlock)
 	defer unlock()
-	raw, ok := m.deps.Store.Review(id)
-	if !ok {
-		return Job{}, errors.New("disc is not waiting for review")
-	}
 	var snap Job
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		return Job{}, err
+	if raw, ok := m.deps.Store.Review(id); ok {
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			return Job{}, err
+		}
+	} else if snap, ok = m.Record(id); !ok || !reviewable(snap) {
+		return Job{}, errNotWaiting
 	}
 	rt := m.rt.Load()
 	job := new(Job)
 	*job = snap
 	job.mu, job.rt = &sync.Mutex{}, rt
 	if err := change(job); err != nil {
+		var missing needsDisc
+		if errors.As(err, &missing) {
+			return m.awaitDisc(job.Snapshot(), snap, missing)
+		}
 		return Job{}, err
 	}
 	job.set(func(j *Job) {
@@ -168,12 +190,25 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 	if err := m.restage(job, false); err != nil {
 		return Job{}, err
 	}
+	job.set(func(j *Job) {
+		j.Stage = StageReview
+		j.Renumbered = j.Renumbered || snap.Stage == StageDone && renumbered(snap, *j)
+		for i := range j.Outputs { // of the earlier title
+			o := &j.Outputs[i]
+			o.Library, o.Lacks, o.Quality, o.Replace = nil, nil, "", false
+		}
+	})
 	job.logf("approved manually")
 	s := job.Snapshot()
 	// After a crash in the middle it waits for review again, with its files
 	// where they are now.
 	if err := m.deps.Store.SaveReview(id, s); err != nil {
 		m.log.Warn("save review", "job", id, "err", err)
+	}
+	if snap.Stage != StageReview {
+		if err := m.record(s); err != nil {
+			m.log.Warn("write history", "err", err)
+		}
 	}
 	if s.Identity.Kind == metadata.KindTV && s.Selection != nil {
 		next := 0
@@ -199,6 +234,7 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 	if err := m.deps.Store.AppendHistory(historyRecord(s)); err != nil {
 		m.log.Warn("write history", "err", err)
 	}
+	m.markImported(s)
 	if s.Stage != StageReview { // held again: a film's discs do not fit together
 		_ = m.deps.Store.DeleteReview(id)
 	}
@@ -208,18 +244,20 @@ func (m *Manager) approveReview(ctx context.Context, id string, change func(job 
 	return s, nil
 }
 
-// DiscardReview forgets a held job and leaves its files where they are.
+// DiscardReview ends a held job without an import. Its files stay where they
+// are, and the disc can be ripped again.
 func (m *Manager) DiscardReview(id string) error {
 	release, err := m.claim(id)
 	if err != nil {
 		return err
 	}
 	defer release()
-	if _, ok := m.deps.Store.Review(id); !ok {
-		return errors.New("disc is not waiting for review")
+	s, ok := m.review(id)
+	if !ok {
+		return errNotWaiting
 	}
-	m.forgetStills(id)
-	return m.deps.Store.DeleteReview(id)
+	_, err = m.endReview(s, "")
+	return err
 }
 
 // applyEdit rewrites a held job's identity and picks from a person's edit.
@@ -295,6 +333,23 @@ func episodeName(id *metadata.Identity, ep int) string {
 	return ""
 }
 
+// move is a file's new name.
+type move struct{ from, to string }
+
+func onDisk(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// relocate renames a file, or copies it when its new place is on another disk.
+func relocate(from, to string, mode os.FileMode) error {
+	err := os.Rename(from, to)
+	if errors.Is(err, syscall.EXDEV) {
+		_, err = moveFile(context.Background(), from, to, mode, nil)
+	}
+	return err
+}
+
 // restage renames the job's staged files to what its picks now say and
 // drops outputs of titles that were left out (their files stay put). On an
 // error the files it renamed get their names back. keepWarnings keeps the
@@ -306,7 +361,7 @@ func (m *Manager) restage(job *Job, keepWarnings bool) (err error) {
 	defer func() {
 		if err != nil {
 			for i := len(undo) - 1; i >= 0; i-- {
-				_ = os.Rename(undo[i][1], undo[i][0])
+				_ = relocate(undo[i][1], undo[i][0], os.FileMode(job.rt.cfg.Output.FileMode))
 			}
 		}
 	}()
@@ -318,6 +373,11 @@ func (m *Manager) restage(job *Job, keepWarnings bool) (err error) {
 		byTitle[p.Title.ID] = p
 	}
 	var outs []Output
+	var moves []move
+	own, taken := map[string]bool{}, map[string]bool{}
+	for _, o := range s.Outputs {
+		own[o.Path] = true
+	}
 	for _, o := range s.Outputs {
 		p, keep := byTitle[o.TitleID]
 		if !keep {
@@ -328,23 +388,61 @@ func (m *Manager) restage(job *Job, keepWarnings bool) (err error) {
 		if err != nil {
 			return err
 		}
+		for i, first := 2, dest; taken[dest]; i++ { // two cuts of a movie
+			ext := filepath.Ext(first)
+			dest = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(first, ext), i, ext)
+		}
+		taken[dest] = true
 		if dest != o.Path {
-			if _, err := os.Stat(dest); err == nil {
+			if onDisk(dest) && !own[dest] {
 				return fmt.Errorf("%s already exists", dest)
 			}
-			if err := mkdirAll(filepath.Dir(dest), os.FileMode(cfg.Output.DirMode)); err != nil {
-				return err
+			if !onDisk(o.Path) {
+				return fmt.Errorf("title %d: file not found: %s", o.TitleID, o.Path)
 			}
-			if err := os.Rename(o.Path, dest); err != nil {
-				return fmt.Errorf("rename %s: %w", filepath.Base(o.Path), err)
-			}
-			undo = append(undo, [2]string{o.Path, dest})
-			emptied = append(emptied, filepath.Dir(o.Path))
-			job.logf("renamed %s → %s", filepath.Base(o.Path), filepath.Base(dest))
+			moves = append(moves, move{o.Path, dest})
 			o.Path = dest
 		}
-		o.Import = ""
+		o.Import, o.Extra = "", p.Extra
 		outs = append(outs, o)
+	}
+	for _, o := range s.Outputs {
+		// A file that is left out makes way for the one that gets its name.
+		if _, keep := byTitle[o.TitleID]; !keep && taken[o.Path] && onDisk(o.Path) {
+			moves = append(moves, move{o.Path, uniquePath(o.Path)})
+		}
+	}
+	rename := func(mv move) error {
+		if err := mkdirAll(filepath.Dir(mv.to), os.FileMode(cfg.Output.DirMode)); err != nil {
+			return err
+		}
+		if err := relocate(mv.from, mv.to, os.FileMode(cfg.Output.FileMode)); err != nil {
+			return fmt.Errorf("rename %s: %w", filepath.Base(mv.from), err)
+		}
+		undo = append(undo, [2]string{mv.from, mv.to})
+		return nil
+	}
+	for swapped := false; len(moves) > 0; {
+		i := slices.IndexFunc(moves, func(mv move) bool { return !onDisk(mv.to) })
+		if i < 0 { // each has the name of another: one steps aside
+			if swapped {
+				return fmt.Errorf("%s already exists", moves[0].to)
+			}
+			aside := uniquePath(moves[0].from + ".moving")
+			if err := rename(move{moves[0].from, aside}); err != nil {
+				return err
+			}
+			emptied = append(emptied, filepath.Dir(moves[0].from))
+			moves[0].from, swapped = aside, true
+			continue
+		}
+		mv := moves[i]
+		if err := rename(mv); err != nil {
+			return err
+		}
+		emptied = append(emptied, filepath.Dir(mv.from))
+		job.logf("renamed %s → %s", filepath.Base(mv.from), filepath.Base(mv.to))
+		moves, swapped = slices.Delete(moves, i, i+1), false
 	}
 	if len(outs) == 0 {
 		return errors.New("no files to import")

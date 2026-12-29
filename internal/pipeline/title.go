@@ -114,8 +114,8 @@ func (m *Manager) CorrectTitle(ctx context.Context, id string, e ReviewEdit) (Jo
 	if err := m.titleProblem(s); err != nil {
 		return Job{}, "", err
 	}
-	if s.Stage == StageReview {
-		return Job{}, "", errors.New("disc needs review, change the title there")
+	if s.Stage == StageDiscarded {
+		return m.correctReview(ctx, s, e, planned)
 	}
 	return m.correctDone(ctx, s, e, planned)
 }
@@ -186,11 +186,17 @@ func (m *Manager) correctReview(ctx context.Context, snap Job, e ReviewEdit, pla
 	}
 	if plan != nil {
 		if missing := plan.missing(stagedTitles(snap)); len(missing) > 0 {
+			release, err := m.claim(snap.ID)
+			if err != nil {
+				return Job{}, "", err
+			}
+			defer release()
 			if err := m.saveMatch(snap, plan, e, true); err != nil {
 				return Job{}, "", err
 			}
-			_ = m.deps.Store.DeleteReview(snap.ID)
-			m.forgetStills(snap.ID)
+			if snap, err = m.endReview(snap, reinsert+strings.Join(missing, ", ")+" as "+editLabel(e)); err != nil {
+				return Job{}, "", err
+			}
 			return snap, fmt.Sprintf("Saved as %s. Not imported, missing: %s. Reinsert the disc to rip them", editLabel(e), strings.Join(missing, ", ")), nil
 		}
 		j, err := m.approveReview(ctx, snap.ID, func(job *Job) error { setPlan(job, plan, e); return nil }, planned)
@@ -931,6 +937,7 @@ func (m *Manager) refreshRecent(s Job) {
 	}
 	j.set(func(x *Job) {
 		x.Stage, x.Identity, x.Selection, x.Outputs, x.Warnings, x.Part = s.Stage, s.Identity, s.Selection, s.Outputs, s.Warnings, s.Part
+		x.Labels, x.Labelled = s.Labels, s.Labelled
 		x.Catalog, x.CatalogMatched, x.CatalogCompared, x.PendingTitle, x.Renumbered = s.Catalog, s.CatalogMatched, s.CatalogCompared, "", s.Renumbered
 	})
 }

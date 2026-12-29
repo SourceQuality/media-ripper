@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -175,6 +176,7 @@ type candidate struct {
 	title string
 	year  int
 	score float64
+	rank  float64 // score, and more for a movie as long as the disc's feature
 	pop   float64
 	votes int
 }
@@ -259,6 +261,61 @@ func boolf(b bool) float64 {
 	return 0
 }
 
+// possible leaves out what the disc cannot be, and puts a movie first that is
+// as long as the disc's feature when no name is a clear match.
+func (t *TMDB) possible(ctx context.Context, kind Kind, cands []candidate, hint Hint, disc DiscHints) []candidate {
+	const look = 5 // at the details of this many
+	var out []candidate
+	for _, c := range cands {
+		if c.rank = c.score; !disc.tooNew(c.year) {
+			out = append(out, c)
+		}
+	}
+	if disc.Feature == 0 || len(out) == 0 {
+		return out
+	}
+	if kind == KindTV {
+		if hint.LooksTV || hint.Season > 0 {
+			return out
+		}
+		return slices.DeleteFunc(out[:min(len(out), look)], func(c candidate) bool {
+			return c.score < 0.4 || !disc.canBeShow(hint, t.episodeLength(ctx, c.id))
+		})
+	}
+	if out[0].score >= 0.9 {
+		return out
+	}
+	for i := range out[:min(len(out), look)] {
+		var m tmdbMovie
+		if c := &out[i]; c.score >= 0.3 && t.get(ctx, "/movie/"+strconv.Itoa(c.id), nil, &m) == nil && disc.isFeature(time.Duration(m.Runtime)*time.Minute) {
+			c.rank += fitBonus
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].rank > out[j].rank+0.001 })
+	return out
+}
+
+// episodeLength is how long a show's usual episode is, 0 when nobody says.
+func (t *TMDB) episodeLength(ctx context.Context, id int) time.Duration {
+	var tv tmdbTV
+	if t.get(ctx, "/tv/"+strconv.Itoa(id), nil, &tv) == nil && len(tv.EpisodeRunTime) > 0 {
+		return time.Duration(tv.EpisodeRunTime[0]) * time.Minute
+	}
+	eps, _ := t.season(ctx, id, 1)
+	var total time.Duration
+	n := 0
+	for _, ep := range eps {
+		if ep.Runtime > 0 {
+			total += ep.Runtime
+			n++
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return total / time.Duration(n)
+}
+
 // Identify implements Provider.
 func (t *TMDB) Identify(ctx context.Context, hint Hint, disc DiscHints) (*Identity, error) {
 	if hint.Junk || hint.Query == "" {
@@ -303,6 +360,7 @@ func (t *TMDB) Identify(ctx context.Context, hint Hint, disc DiscHints) (*Identi
 			continue
 		}
 		rank(r.cands, hint.Year)
+		r.cands = t.possible(ctx, k, r.cands, hint, disc)
 		if len(r.cands) == 0 {
 			continue
 		}
@@ -312,7 +370,7 @@ func (t *TMDB) Identify(ctx context.Context, hint Hint, disc DiscHints) (*Identi
 			best = &c
 			break
 		}
-		if best == nil || c.score > best.score+0.15 {
+		if best == nil || c.rank > best.rank+0.15 {
 			best = &c
 		}
 	}
@@ -322,7 +380,7 @@ func (t *TMDB) Identify(ctx context.Context, hint Hint, disc DiscHints) (*Identi
 		}
 		return id, nil
 	}
-	if best.score < 0.4 {
+	if best.rank < 0.4 {
 		if t.Logger != nil {
 			t.Logger.Info("tmdb: no confident match", "query", hint.Query, "best", best.title, "score", best.score)
 		}

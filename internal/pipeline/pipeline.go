@@ -310,6 +310,7 @@ func (m *Manager) Run(ctx context.Context) error {
 	m.mu.Unlock()
 	m.cleanWorkspace()
 	m.cleanStills()
+	m.closeOldReviews()
 
 	var wg sync.WaitGroup
 	m.resumeFilmSets()
@@ -1553,7 +1554,7 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 		job.logf("title confirmed manually on %s", confirmed.ConfirmedAt.Format("2 Jan 2006"))
 	} else {
 		ictx, icancel := context.WithTimeout(ctx, maxDur(cfg.Metadata.Timeout.D()*4, time.Minute))
-		id, err = job.rt.provider.Identify(ictx, hint, selector.DiscHints(disc))
+		id, err = job.rt.provider.Identify(ictx, hint, discHints(job, disc))
 		icancel()
 		if err != nil {
 			log.Warn("identify", "err", err)
@@ -1587,7 +1588,14 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 	job.setStage(StageSelecting, "selecting titles")
 	opts := m.selectOptions(cfg, id)
 	var sel *selector.Selection
-	if isConfirmed && len(confirmed.Episodes) > 0 {
+	if labels := labelsOf(confirmed); isConfirmed && confirmed.Rerip && len(labels) > 0 {
+		// Every title as it was labeled in the review, extras included.
+		dec := LabelDecision{Action: "rip", Labels: labels, Identity: editOf(confirmed)}
+		if err = m.labelSelection(job, disc, dec); err == nil {
+			s := job.Snapshot()
+			id, sel = s.Identity, s.Selection
+		}
+	} else if isConfirmed && len(confirmed.Episodes) > 0 {
 		sel, err = selector.SelectFromCatalog(disc, id, confirmedEntries(confirmed), "Confirmed")
 	} else if entries, source := m.catalogEntries(ctx, job, disc, id, byHash); entries != nil {
 		sel, err = selector.SelectFromCatalog(disc, id, entries, source)
@@ -1623,6 +1631,23 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 		return disc, sel, err
 	}
 	return disc, sel, nil
+}
+
+// discHints are the facts of a disc that help to identify it.
+func discHints(job *Job, disc *makemkv.Disc) metadata.DiscHints {
+	h := selector.DiscHints(disc)
+	first := 1996 // no disc of its kind is older
+	if strings.Contains(strings.ToLower(disc.Type), "blu-ray") {
+		first = 2006
+	}
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	for _, f := range job.discFiles {
+		if plausibleDate(f.Modified) && f.Modified.Year() >= first {
+			h.Year = max(h.Year, f.Modified.Year())
+		}
+	}
+	return h
 }
 
 func applyOverride(cfg *config.Config, label string) string {
