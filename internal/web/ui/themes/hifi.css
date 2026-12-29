@@ -73,7 +73,7 @@
 .t-hifi .login-page .face { padding: 30px 34px 34px; color: var(--ink); border: 0; border-radius: 2px; background: linear-gradient(180deg,transparent 0 12px,#7d2f12 12px 16px,transparent 16px 17.5px,#c65a1c 17.5px 21.5px,transparent 21.5px 23px,#dc9a2c 23px 27px,transparent 27px),linear-gradient(180deg,var(--card),var(--card2)); padding-top: 54px; }
 
 /* ---- the drives page and the shelf ---- */
-.t-hifi .hf-page { color: var(--metal); font-size: 17px; line-height: 1.4; display: grid; gap: 20px; } .t-hifi main:has(> .hf-page) { padding-top: 18px; } .t-hifi .hf-page a { color: inherit; } .t-hifi .hf-page :focus-visible { outline-color: var(--focus); }
+.t-hifi .hf-page { color: var(--metal); font-size: 17px; line-height: 1.4; display: grid; gap: 20px; } .t-hifi main:has(> .hf-page) { padding-top: 18px; } :where(.t-hifi .hf-page) a:not(.btn, .choice a) { color: inherit; } .t-hifi .hf-page :focus-visible { outline-color: var(--focus); }
 .t-hifi .hf-row.hf-one { grid-template-columns: minmax(0,1fr); }
 .t-hifi .hf-unit::before { content: ''; position: absolute; inset: 1px; opacity: var(--brush); z-index: -1; border-radius: 3px; pointer-events: none; background: url(img/hifi-brush.webp); }
 .t-hifi .hf-set { background-image: linear-gradient(180deg,rgba(8,3,0,.12),rgba(8,3,0,.3)),url(img/hifi-wood-dark.webp); background-position: 30% 40%; } .t-hifi[data-finish="light"] .hf-set { background-image: url(img/hifi-wood-light.webp); }
