@@ -551,7 +551,9 @@ Joining needs `mkvmerge` (mkvtoolnix; in the Docker image and installed by the
 Debian installer). Nothing is re-encoded, and chapters carry on from disc to
 disc. A sound track or subtitle that is not on every disc cannot run through
 the whole film; the disc's page names the ones that end early or were left
-out. While joining, the library needs room for the film twice.
+out. While joining, the library needs room for the film twice. A join that takes
+longer than `postprocess.timeout` goes on for as long as it keeps writing; it
+is stopped once nothing has been written for 30 minutes.
 
 With `output.split_films: parts` the discs stay separate files,
 `Film (2001) - part1.mkv` and so on, which Plex and Jellyfin play as one film.

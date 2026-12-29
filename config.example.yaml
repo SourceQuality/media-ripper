@@ -171,6 +171,7 @@ postprocess:
   #  - copy
   #  - "{output}"
   custom_extension: mkv
+  # Joining a film's discs may take longer, as long as it keeps writing.
   timeout: 6h
 
 # Radarr / Sonarr handoff. When enabled for a kind, rips are delivered into
