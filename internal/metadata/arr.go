@@ -41,6 +41,9 @@ func (p *ArrProvider) Identify(ctx context.Context, hint Hint, disc DiscHints) (
 	if hint.Junk || hint.Query == "" {
 		return id, nil
 	}
+	if id, err := byVolume(ctx, p, hint, disc); id != nil {
+		return id, err
+	}
 	tvFirst := hint.LooksTV || (hint.Disc > 0 && disc.SimilarTitles >= 3) || (disc.SimilarTitles >= 4 && disc.LongestTitle < 75*time.Minute)
 	order := []Kind{KindMovie, KindTV}
 	if tvFirst {

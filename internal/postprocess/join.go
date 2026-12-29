@@ -244,7 +244,7 @@ func Join(ctx context.Context, inputs []string, output, title string, timeout ti
 	stop()
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ee.ExitCode() == 1 { // warnings only
-		plan.notes = append(plan.notes, "mkvmerge: "+tail(string(out)))
+		plan.notes = append(plan.notes, "mkvmerge: "+mkvmergeWarnings(string(out)))
 		err = nil
 	}
 	if err != nil {
@@ -252,7 +252,7 @@ func Join(ctx context.Context, inputs []string, output, title string, timeout ti
 		if ctx.Err() != nil {
 			return nil, context.Cause(ctx)
 		}
-		return nil, fmt.Errorf("mkvmerge: %w: %s", err, tail(string(out)))
+		return nil, mkvmergeFailed(err, string(out))
 	}
 	if st, e := os.Stat(output); e != nil || st.Size() == 0 {
 		_ = os.Remove(output)

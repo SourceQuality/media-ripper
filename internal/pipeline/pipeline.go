@@ -156,6 +156,9 @@ type Manager struct {
 	art artCache
 	// joining are the films whose discs are being put together.
 	joining map[string]bool
+	// filmFiles are Radarr's files of films whose discs could not be joined
+	// here, as last looked up.
+	filmFiles map[string]AppFile
 	// checklist is a person's own list of discs, as last read.
 	checklist checklistCache
 	// working counts, by job, the work being done from a saved record;
@@ -1167,9 +1170,14 @@ func (m *Manager) runJob(ctx context.Context, d drive.Drive, job *Job) (ejected 
 			files[i] = file
 			job.hold(pick.Title, rs.processed(pick.Title.ID))
 		} else {
-			if err := m.waitForSpace(ctx, job, pick.Title, workDir, bgFailed); errors.Is(err, errCopyFailed) {
+			waited, err := m.waitForSpace(ctx, job, pick.Title, workDir, bgFailed)
+			if errors.Is(err, errCopyFailed) {
 				break
-			} else if err != nil {
+			}
+			if err == nil && waited {
+				err = stillIn(d, job)
+			}
+			if err != nil {
 				m.fail(job, err)
 				return
 			}
@@ -1636,6 +1644,9 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 	}
 	if id == nil {
 		id = &metadata.Identity{Kind: metadata.KindUnknown, Hint: hint}
+	}
+	if id.Hint.Raw != "" {
+		hint = id.Hint // what the lookup made of the label
 	}
 	// A label that says nothing ("BD_ROM"): the disc's content still can.
 	var byHash *discdb.Match
