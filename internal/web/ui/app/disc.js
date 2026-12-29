@@ -42,7 +42,7 @@ const reviewForm = (j, pictures, missing, open) => {
         <div class="name"><strong data-ep-name="${esc(source || `Title ${id}`)}">${esc(p?.episode_title || source || `Title ${id}`)}</strong><span class="small soft">${esc(about)}</span></div>
         <div class="does">${pictures && file ? playButton(id) : ''}</div>
         <div class="what">${whole ? '' : `<select data-r="kind" aria-label="Type of title ${id}">${options(kindsFor(tv), kind)}</select>`}
-          <label class="check" data-for="episode">Episode <input type="number" min="1" data-r="ep" value="${p?.episode || ''}" aria-label="Episode number of title ${id}"></label>
+          <label class="check" data-for="episode">${whole ? 'Episode' : 'Number'} <input type="number" min="1" data-r="ep" value="${p?.episode || ''}" aria-label="Episode number of title ${id}"></label>
           <select data-r="category" data-for="extra" aria-label="Category of title ${id}">${options(CATEGORIES, category)}</select>
           <input data-r="name" data-for="extra trailer" type="text" value="${esc(p?.extra_name || '')}" placeholder="Name" aria-label="Name of title ${id}"></div>
         <span class="length" aria-hidden="true"><i></i><b hidden></b></span>
@@ -324,7 +324,7 @@ const sendLog = (id, btn) => {
 
 // ---- the page ----
 
-const titleRows = j => {
+const titleRows = (j, missing) => {
   const picks = Object.fromEntries(picksOf(j).map(p => [p.title.id, p])), outs = outputsOf(j);
   const skips = Object.fromEntries((j.selection?.skipped || []).map(s => [s.title_id, s]));
   // Records without a scan still know what was picked.
@@ -334,7 +334,7 @@ const titleRows = j => {
     const p = picks[t.id], o = outs[t.id], skip = skips[t.id];
     const state = !p ? `<span class="soft">Not ripped${skip ? ': ' + esc(skip.reason) : ''}</span>`
       : `<strong>${esc(pickCode(p, isMovie(j)))}${p.episode || p.extra ? ' ' + esc(pickName(p, j)) : ''}</strong><br><span class="small soft">${esc(cap(p.reason))}</span>`;
-    const file = !o ? '' : `<code>${esc(o.path)}</code><br><span class="small ${/^Not /.test(fileState(j, o)) ? 'care' : 'good'}">${esc(fileState(j, o))}</span>${o.ripped_as ? `<span class="small soft">, ripped as ${esc(o.ripped_as)}</span>` : ''}`;
+    const file = !o ? '' : `<code>${esc(o.path)}</code><br>${missing.includes(t.id) ? '<span class="small care">File not found</span>' : `<span class="small ${/^Not /.test(fileState(j, o)) ? 'care' : 'good'}">${esc(fileState(j, o))}</span>`}${o.ripped_as ? `<span class="small soft">, ripped as ${esc(o.ripped_as)}</span>` : ''}`;
     return `<tr data-key="${t.id}"><td>${state}</td><td class="num">${esc(fmtDur(t.duration))}</td><td class="num">${esc(t.size || fmtBytes(t.size_bytes))}</td>
       <td class="small soft">Title ${t.id}, <code>${esc(t.source || '')}</code><br>${plural(t.chapters || 0, 'chapter')}${t.audio != null ? `, ${t.audio} audio, ${plural(t.subtitles || 0, 'subtitle')}` : ''}${t.video ? ', ' + esc(t.video) : ''}</td><td>${file}</td></tr>`;
   }).join('');
@@ -349,8 +349,8 @@ export const load = async id => {
 };
 
 // The titles whose files can still be reached, to look at and to play.
-const picturesOf = j => {
-  const outs = outputsOf(j), list = picksOf(j).filter(p => outs[p.title.id] && outs[p.title.id].import !== 'imported' && !kept(outs[p.title.id]));
+const picturesOf = (j, missing) => {
+  const outs = outputsOf(j), list = picksOf(j).filter(p => outs[p.title.id] && !missing.includes(p.title.id) && outs[p.title.id].import !== 'imported' && !kept(outs[p.title.id]));
   return list.length ? `<section data-key="pictures" data-play-root><h2>Preview</h2><ul class="title-list seen">${list.map(p => { const id = p.title.id, dur = outs[id].duration || p.title.duration; return `<li data-key="pic-${id}" data-keep data-title="${id}" data-dur="${secs(dur)}"><div class="name"><strong>${esc([pickCode(p, isMovie(j)), pickName(p, j)].filter((x, i, a) => x && a.indexOf(x) === i).join(' '))}</strong><span class="small soft">${esc(fmtDur(dur))}</span></div><div class="does">${playButton(id)}</div><div class="pics">${stillsHTML(j, id, dur, [1, 2, 3, 4])}</div><div data-player></div></li>`; }).join('')}</ul></section>` : '';
 };
 
@@ -389,8 +389,8 @@ export const render = (d, s) => {
     ${labelling ? labelForm(j, s.status.previews) : ''}
     <div class="room" data-key="about"><div class="decks">
       ${labelling ? '' : `<section data-key="titles"><h2>Titles</h2>
-        <div class="scroll"><table><thead><tr><th scope="col">Title</th><th scope="col">Length</th><th scope="col">Size</th><th scope="col">Source</th><th scope="col">File</th></tr></thead><tbody>${titleRows(j) || '<tr><td colspan="5" class="soft">Not scanned yet</td></tr>'}</tbody></table></div></section>`}
-      ${s.status.pictures && !review && !labelling ? picturesOf(j) : ''}
+        <div class="scroll"><table><thead><tr><th scope="col">Title</th><th scope="col">Length</th><th scope="col">Size</th><th scope="col">Source</th><th scope="col">File</th></tr></thead><tbody>${titleRows(j, d.missing || []) || '<tr><td colspan="5" class="soft">Not scanned yet</td></tr>'}</tbody></table></div></section>`}
+      ${s.status.pictures && !review && !labelling ? picturesOf(j, d.missing || []) : ''}
       ${terminal(j.stage) || j.ejected ? discdb(j, d.folder) : ''}
       <details class="panel" data-key="facts"><summary>Details</summary><dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${k === 'Content hash' ? `<code>${esc(v)}</code> <button class="plain" data-do="copy" data-copy="${esc(v)}">Copy</button>` : esc(v)}</dd>`).join('')}</dl></details>
       ${files.length ? `<details class="panel" data-key="files"><summary>Disc files<span class="soft">${plural(files.length, 'file')}, ${esc(fmtBytes(files.reduce((n, f) => n + f.size, 0)))}</span></summary>
