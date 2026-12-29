@@ -118,8 +118,11 @@ func TestImportEndpoints(t *testing.T) {
 // or asks for something that is no longer there to choose.
 func TestLibraryEndpoints(t *testing.T) {
 	lib := t.TempDir()
+	if err := os.WriteFile(filepath.Join(lib, "film.mp4"), []byte("ninebytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	radarr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		file := map[string]any{"id": 3, "path": filepath.Join(lib, "film.mkv"), "size": 9}
+		file := map[string]any{"id": 3, "path": filepath.Join(lib, "film.mp4"), "size": 9}
 		var v any
 		switch r.URL.Path {
 		case "/api/v3/movie":
@@ -149,8 +152,8 @@ func TestLibraryEndpoints(t *testing.T) {
 	}
 	if err := st.AppendHistory(pipeline.Job{ID: "one", Stage: pipeline.StageDone, FinishedAt: time.Now(),
 		Identity: &metadata.Identity{Kind: metadata.KindMovie, Title: "Film", TMDBID: 5},
-		Outputs: []pipeline.Output{{Path: staged, Size: 4, Import: "not imported: Radarr already has Remux-1080p, 0.0 GB", Quality: "Remux-1080p",
-			Library: []pipeline.AppFile{{ID: 3, Path: filepath.Join(lib, "film.mkv"), Size: 9, Quality: "Remux-1080p"}}}}}); err != nil {
+		Outputs: []pipeline.Output{{Path: staged, Size: 4, Import: "not imported: already in library as Remux-1080p, 0.0 GB", Quality: "Remux-1080p",
+			Library: []pipeline.AppFile{{ID: 3, Path: filepath.Join(lib, "film.mp4"), Size: 9, Quality: "Remux-1080p"}}}}}); err != nil {
 		t.Fatal(err)
 	}
 	shown := `{"library": [{"id": 3, "size": 9}]}`

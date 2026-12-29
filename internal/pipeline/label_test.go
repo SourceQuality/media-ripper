@@ -367,6 +367,9 @@ func TestRipOnlyExtras(t *testing.T) {
 func TestExtrasOnlyWithRadarr(t *testing.T) {
 	e := manualEnv(t, matrixWithPlaylists)
 	radarrRoot := filepath.Join(e.out, "radarr-movies")
+	if err := os.MkdirAll(radarrRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	srv, calls := fakeRadarr(t, radarrRoot, "/remote/library")
 	defer srv.Close()
 	e.cfg.Arr.Radarr = config.ArrApp{Enabled: true, URL: srv.URL, APIKey: "k", RootFolder: radarrRoot, AddMissing: true, ImportMode: "move",
