@@ -161,7 +161,7 @@ export const updateState = u => u.state === 'downloading' ? 'Downloading…' : u
 
 // ---- jobs ----
 
-export const terminal = s => ['done', 'failed', 'skipped', 'cancelled', 'review'].includes(s);
+export const terminal = s => ['done', 'failed', 'skipped', 'cancelled', 'review', 'discarded'].includes(s);
 export const isTV = j => j.identity?.kind === 'tv' && !!j.identity.title;
 export const isMovie = j => j.identity?.kind === 'movie' && !!j.identity.title;
 export const waitingPart = j => j.part?.state === 'waiting';
@@ -233,7 +233,11 @@ const partlyIn = j => {
   const outs = j.outputs || [], main = outs.filter(o => !o.extra);
   return importFailed(j) && !j.retry_delivery && (main.length ? main : outs).some(o => !/^not /.test(o.import || '') && o.import !== 'other version kept');
 };
-export const clearable = j => (failure(j) && !partlyIn(j)) || ['skipped', 'cancelled', 'review'].includes(j.stage);
+export const clearable = j => (failure(j) && !partlyIn(j)) || ['skipped', 'cancelled', 'review', 'discarded'].includes(j.stage);
+// What the titles of a finished disc are can still be changed: none of them is
+// in the library as the movie or an episode.
+export const reviewable = j => (j.stage === 'discarded' || (j.stage === 'done' && !j.contribute && !j.dry_run && !j.part && !!j.fingerprint && (j.outputs || []).every(o => o.extra || o.import)))
+  && !!j.selection && !!j.outputs?.length && !j.outputs.some(o => o.import === 'imported' || kept(o));
 export const canRetitle = j => !j.contribute && (!terminal(j.stage) ? !['labelling', 'handoff'].includes(j.stage) : j.stage === 'done' && (j.outputs || []).some(o => !o.extra) && !j.outputs.some(kept));
 
 export const pickCode = (p, movie) => p.extra ? (p.extra.replace(/s$/, ''))
@@ -272,6 +276,7 @@ export const outcome = j => {
       return { mark: 'done', text: `${isMovie(j) && outs.length === 1 ? 'Movie' : plural(outs.length, unit)} imported${given ? `, ${plural(given, 'library file')} kept` : ''}${size ? ', ' + fmtBytes(size) : ''}` };
     }
     case 'review': return { mark: 'warn', text: 'Needs review' };
+    case 'discarded': return { mark: 'skipped', text: 'Discarded' };
     case 'failed': return { mark: 'failed', text: 'Failed' + (j.error ? ': ' + j.error : '') };
     case 'cancelled': return { mark: 'skipped', text: 'Cancelled' + (outs.length ? `, ${outs.length} of ${plural(total, unit)} copied` : '') };
     case 'skipped': return { mark: 'skipped', text: cap(j.error || j.message || 'skipped') };

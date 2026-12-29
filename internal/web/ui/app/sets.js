@@ -45,7 +45,7 @@ const season = (p, s, names, redraw, open) => {
   const key = keyOf(p.series, p.season), show = names[p.series], next = view.next[key] ?? p.next_episode;
   const got = new Set();
   let top = p.next_episode;
-  for (const j of show?.discs || []) if ((j.identity.season || 1) === p.season && (j.outputs || []).length) for (const x of picksOf(j)) {
+  for (const j of show?.discs || []) if ((j.identity.season || 1) === p.season && j.stage !== 'discarded' && (j.outputs || []).length) for (const x of picksOf(j)) {
     for (let e = x.extra ? 0 : x.episode || 0; e && e <= Math.max(x.episode, x.episode_end || 0); e++) { got.add(e); top = Math.max(top, e); }
   }
   const [kind, id] = p.series.split(':');

@@ -114,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.HandleFunc("GET /api/jobs/{id}/manifest", s.discManifest)
 	mux.HandleFunc("GET /api/jobs/{id}/files", s.discFiles)
+	mux.HandleFunc("GET /api/jobs/{id}/missing", s.missingTitles)
 	mux.HandleFunc("GET /api/jobs/{id}/disc-folder", s.discFolder)
 	mux.HandleFunc("POST /api/jobs/{id}/disc-folder/read", s.discFolderRead)
 	mux.HandleFunc("DELETE /api/jobs/{id}/disc-folder/read", s.discFolderRead)
@@ -1206,6 +1207,16 @@ func (s *Server) discFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, inv)
+}
+
+// missingTitles lists the ripped titles whose files are gone.
+func (s *Server) missingTitles(w http.ResponseWriter, r *http.Request) {
+	titles, err := s.Manager.MissingTitles(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string][]int{"titles": titles})
 }
 
 func (s *Server) discManifest(w http.ResponseWriter, r *http.Request) {

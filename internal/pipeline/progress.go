@@ -166,6 +166,8 @@ func progressSummary(s Job) string {
 		return fmt.Sprintf("Done · %d of %d copied in %s", done, total, s.Elapsed)
 	case StageReview:
 		return "Needs review"
+	case StageDiscarded:
+		return "Discarded"
 	case StageFailed:
 		return "Failed: " + s.Error
 	case StageCancelled:

@@ -3,7 +3,7 @@
 import { $, $$, esc, post, untilDone, toast, dialog, during, heading, outcome, plural, needsYou, failure, importFailed, kept, clearable, fmtBytes, fmtWhen, terminal, isTV, waitingPart, shareOf, filmName, picksOf, libraryKept } from './lib.js';
 import { link, stageText, checkButton } from './now.js';
 
-const FILTERS = [['all', 'All', () => true], ['needs', 'Needs attention', needsYou], ['done', 'Ripped', j => j.stage === 'done'], ['failed', 'Failed', j => !['', 'library'].includes(failure(j))], ['other', 'Skipped', j => j.stage === 'skipped' || j.stage === 'cancelled']];
+const FILTERS = [['all', 'All', () => true], ['needs', 'Needs attention', needsYou], ['done', 'Ripped', j => j.stage === 'done'], ['failed', 'Failed', j => !['', 'library'].includes(failure(j))], ['other', 'Skipped', j => ['skipped', 'cancelled', 'discarded'].includes(j.stage)]];
 export const view = { text: '', filter: 'all', shown: 60 };
 
 export const tabs = cur => `<nav class="choice" aria-label="Shelf">${[['all', '#/discs', 'All discs'], ['sets', '#/sets', 'Sets'], ['list', '#/checklist', 'Checklist']].map(([k, to, n]) => `<a href="${to}"${k === cur ? ' aria-current="page"' : ''}>${n}</a>`).join('')}</nav>`;
@@ -22,7 +22,7 @@ const setOf = j => {
 // ---- clearing records ----
 
 const FAILURES = [['rip', 'Failed rips', ''], ['copy', 'Failed copies', 'Not in library. Reinsert the disc to finish.'], ['import', 'Failed imports', 'Can be ripped again.']];
-const noteOf = j => (FAILURES.find(f => f[0] === (j.stage === 'review' || failure(j) === 'library' ? 'import' : failure(j))) || [])[2] || '';
+const noteOf = j => (FAILURES.find(f => f[0] === (['review', 'discarded'].includes(j.stage) || failure(j) === 'library' ? 'import' : failure(j))) || [])[2] || '';
 
 // A review that is still open is finished from its record.
 export const clearButton = (j, s) => clearable(j) && !s.status.reviews.includes(j.id)

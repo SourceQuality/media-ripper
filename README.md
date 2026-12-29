@@ -421,7 +421,7 @@ The web UI on port 8080 has three pages:
   browser remembers what was opened or closed.
 - **Shelf** lists every disc, with search. A disc's page has its titles, files
   and log, and its actions: review, change title, retry import or copy, choose
-  between the rip and the library's file, allow
+  between the rip and the library's file, edit titles, allow
   re-rip, submit to TheDiscDB, clear. The **Failed** filter lists failed rips,
   copies and imports, and **Clear failed** removes their records (see below).
   **Sets** has multi-disc movies, box sets and the
@@ -442,6 +442,21 @@ the disc's own time. Each browser keeps its choice. **Display** is part of LCD.
 Movie posters and wide pictures come from TMDB, else from Radarr or Sonarr,
 and are kept in the `art` folder of the state directory. A disc without one
 shows its title instead.
+
+**Reviewing a disc.** The review lists every title of the disc and says what it
+is: main movie or episode, extra or trailer, with the kind and name of an extra.
+Titles that are not selected stay in the staging folder. A title that was not
+ripped, or whose file is gone, can be selected too: the app remembers the choices
+and rips the disc again when it goes back in. **Discard** imports nothing and
+keeps the files; the disc's page can still **Review** it, and the disc is ripped
+again when it goes back in. A finished disc whose movie or episodes did not get
+into the library, such as a movie ripped as an extra, has **Edit titles** for the
+same. `POST /api/reviews/{id}/approve` takes `labels` as `/api/jobs/{id}/labels`
+does, with `"rerip": true` to have titles without a file ripped, and `GET /api/jobs/{id}/missing` lists the titles whose files are gone.
+
+A disc with one feature-length title is not taken for a TV show by its name
+alone: the label has to give a season, or the show's episodes have to be as long
+as the disc's titles. Nothing that came out after the disc was made is matched.
 
 **Seeing what a title is.** During a review, each title has four stills from
 the ripped file and a Play button, which works for DVDs, Blu-rays and 4K alike (4K

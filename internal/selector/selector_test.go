@@ -258,3 +258,22 @@ func TestSelectFromCatalog(t *testing.T) {
 		t.Fatalf("movie: %v %+v", err, sel)
 	}
 }
+
+func TestFeatureHint(t *testing.T) {
+	min := time.Minute
+	for name, c := range map[string]struct {
+		titles []*makemkv.Title
+		want   time.Duration
+	}{
+		"movie and extras":         {[]*makemkv.Title{title(0, 161*min, 30, []int{1}, "a"), title(1, 16*min, 1, []int{2}, "b"), title(2, 17*min, 1, []int{3}, "c")}, 161 * min},
+		"movie twice":              {[]*makemkv.Title{title(0, 161*min, 30, []int{1}, "a"), title(1, 161*min, 30, []int{2}, "b")}, 161 * min},
+		"two cuts":                 {[]*makemkv.Title{title(0, 117*min, 30, []int{1}, "a"), title(1, 137*min, 30, []int{2}, "b")}, 0},
+		"episodes played in a row": {[]*makemkv.Title{title(0, 132*min, 30, []int{1, 2, 3}, "a"), title(1, 44*min, 5, []int{1}, "b"), title(2, 44*min, 5, []int{2}, "c"), title(3, 44*min, 5, []int{3}, "d")}, 0},
+		"in a row, by length":      {[]*makemkv.Title{title(0, 132*min, 30, nil, "a"), title(1, 44*min, 5, nil, "b"), title(2, 43*min, 5, nil, "c"), title(3, 45*min, 5, nil, "d")}, 0},
+		"episodes":                 {[]*makemkv.Title{title(1, 44*min, 5, []int{1}, "b"), title(2, 44*min, 5, []int{2}, "c")}, 0},
+	} {
+		if got := DiscHints(&makemkv.Disc{Titles: c.titles}).Feature; got != c.want {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+}

@@ -147,8 +147,15 @@ func TitleCase(s string) string {
 	return strings.Join(words, " ")
 }
 
+// noApostrophe writes a title as a disc's label does: "Schindlers List".
+var noApostrophe = strings.NewReplacer("'", "", "’", "")
+
 // Similarity scores how well a candidate title matches a query, 0..1.
 func Similarity(query, candidate string) float64 {
+	return max(similarity(query, candidate), similarity(noApostrophe.Replace(query), noApostrophe.Replace(candidate)))
+}
+
+func similarity(query, candidate string) float64 {
 	a := normalize(query)
 	b := normalize(candidate)
 	if a == "" || b == "" {
