@@ -615,6 +615,21 @@ func withoutApp(warnings []string, kind arr.Kind) []string {
 // movie. The caller has claimed the disc; was is its record before, s now.
 func (m *Manager) afterFound(ctx context.Context, client *arr.Client, item arr.Item, was, s Job) {
 	s = m.placeStagedExtras(client, item, s)
+	job := m.jobOf(s)
+	m.storeEditions(ctx, job, client, item.ID, slices.DeleteFunc(mainOutputs(s.Outputs), func(o Output) bool {
+		return o.Import != "imported" || slices.ContainsFunc(was.Outputs, func(b Output) bool { return b.Path == o.Path && b.settled() })
+	}))
+	if now := job.Snapshot(); len(now.Warnings) > len(s.Warnings) {
+		s = now
+		if _, err := m.deps.Store.UpdateHistory(func(id string, _ json.RawMessage) any {
+			if id != s.ID {
+				return nil
+			}
+			return historyRecord(s)
+		}); err != nil {
+			m.log.Warn("write history", "err", err)
+		}
+	}
 	m.refreshRecent(s)
 	m.log.Info("import had finished after all", "job", s.ID, "title", displayTitleSnap(s), "app", client.Kind)
 	if stillImporting(was) && !importFailed(s) {
@@ -634,17 +649,11 @@ func (m *Manager) placeStagedExtras(client *arr.Client, item arr.Item, s Job) Jo
 			extras = extras || err == nil
 		}
 	}
-	job := m.jobOf(s)
-	extras = extras && !slices.ContainsFunc(mainOutputs(s.Outputs), func(o Output) bool { return !o.settled() })
-	if extras {
+	if extras && !slices.ContainsFunc(mainOutputs(s.Outputs), func(o Output) bool { return !o.settled() }) {
+		job := m.jobOf(s)
 		job.set(func(j *Job) { j.Warnings = withoutApp(j.Warnings, client.Kind) })
 		m.placeExtras(job, client, item)
-	}
-	m.storeEditions(ctx, job, client, item.ID, slices.DeleteFunc(mainOutputs(s.Outputs), func(o Output) bool {
-		return o.Import != "imported" || slices.ContainsFunc(was.Outputs, func(b Output) bool { return b.Path == o.Path && b.settled() })
-	}))
-	if now := job.Snapshot(); extras || len(now.Warnings) > len(s.Warnings) {
-		s = now
+		s = job.Snapshot()
 		if _, err := m.deps.Store.UpdateHistory(func(id string, raw json.RawMessage) any {
 			if id != s.ID {
 				return nil
