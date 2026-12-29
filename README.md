@@ -237,10 +237,10 @@ again.
 kept in `_incoming/_extras/` until the movie or show is imported, then
 moved into its library folder, in the subfolders Plex and Jellyfin read
 (`Featurettes`, `Trailers`, `Behind The Scenes`…). That folder belongs to
-the app's user, so media-ripper needs its group to write there: for
-example, when Radarr runs as uid 1000 and its folders are group-writable,
-`sudo usermod -aG <group of uid 1000> media-ripper` and restart
-media-ripper. Until then extras stay in staging, marked "not placed", and
+the app's user, so the user media-ripper runs as needs write access to the
+movie and TV folders. Give it access to those folders only: adding it to the
+other user's group also opens everything else that group can write to. Until
+then extras stay in staging, marked "not placed" with the folder and the user, and
 **Retry import** places them later.
 
 Radarr and Sonarr also work as a metadata source: with `metadata.provider:

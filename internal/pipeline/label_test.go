@@ -470,14 +470,14 @@ func TestExtraNotPlacedThenRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := e.waitDone(t)
-	if !importFailed(done) || !strings.HasPrefix(done.Outputs[0].Import, "not placed: no write permission") || len(done.Warnings) != 1 {
+	if !importFailed(done) || done.Outputs[0].Import != "not placed: no write permission on "+movieDir+" for "+whoami() || len(done.Warnings) != 1 {
 		t.Fatalf("outputs=%+v warnings=%v", done.Outputs, done.Warnings)
 	}
 	if _, err := os.Stat(done.Outputs[0].Path); err != nil {
 		t.Fatalf("extra lost: %v", err)
 	}
 
-	_ = os.Chmod(movieDir, 0o755) // the group was given
+	_ = os.Chmod(movieDir, 0o755) // access was given
 	r, err := e.m.RetryImport(ctx, done.ID)
 	if err != nil {
 		t.Fatal(err)

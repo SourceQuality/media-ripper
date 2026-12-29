@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -388,6 +389,16 @@ func firstValue(m map[string]string) string {
 	return ""
 }
 
+// whoami names the user media-ripper runs as, with the number that a share on
+// another machine knows it by.
+func whoami() string {
+	id := strconv.Itoa(os.Geteuid())
+	if u, err := user.LookupId(id); err == nil {
+		return fmt.Sprintf("user %s (uid %s)", u.Username, id)
+	}
+	return "uid " + id
+}
+
 // mainOutputs are the outputs Radarr/Sonarr import: all but extras.
 func mainOutputs(outs []Output) []Output {
 	var main []Output
@@ -452,7 +463,7 @@ func (m *Manager) placeExtras(job *Job, client *arr.Client, item arr.Item) {
 		if err != nil {
 			why := err.Error()
 			if errors.Is(err, os.ErrPermission) {
-				why = "no write permission for " + lib
+				why = fmt.Sprintf("no write permission on %s for %s", lib, whoami())
 			}
 			failed[o.Path] = "not placed: " + why
 			continue
