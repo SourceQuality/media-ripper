@@ -11,7 +11,8 @@ export const fits = (kind, runtime, length) => runtime > 0 && (kind === 'tv' ? l
 // Editions that are offered; any other name can be typed.
 const EDITIONS = ['Final Cut', "Director's Cut", 'Extended Edition', 'Theatrical Cut', 'Unrated', 'IMAX'];
 
-// Labels name the edition of each title, so their form (uid lab) has no field.
+// The edition is asked for where there is one title it can be of. Labels name
+// that of each title in their own form (uid lab).
 export const identityHTML = (j, uid) => {
   const id = j.identity || {}, tv = id.kind === 'tv', known = (tv || id.kind === 'movie') && !!id.title;
   const part = j.part, joined = part?.state === 'joined';
@@ -24,7 +25,7 @@ export const identityHTML = (j, uid) => {
     <div class="line" data-i="hand" hidden><label class="f grow"><span>Title</span><input data-i="title" autocomplete="off"></label><label class="f"><span>Year</span><input data-i="year" type="number"></label>
       <label class="check"><input type="radio" name="kind-${uid}" value="movie"> Movie</label><label class="check"><input type="radio" name="kind-${uid}" value="tv"> TV show</label></div>
     <div class="line rule" data-tv${tv ? '' : ' hidden'}><label class="f"><span>Season</span><input data-i="season" type="number" min="1" value="${id.season || 1}"></label><span data-i="more-tv"></span></div>
-    ${uid === 'lab' ? '' : `<div class="line rule" data-movie${tv ? ' hidden' : ''}><label class="f"><span>Edition (optional)</span><input data-i="edition" list="editions-${uid}" maxlength="60" value="${esc(editionOf(j))}" autocomplete="off"></label><datalist id="editions-${uid}">${EDITIONS.map(e => `<option value="${esc(e)}">`).join('')}</datalist></div>`}
+    ${uid === 'lab' || (uid === 'dlg' && picksOf(j).filter(p => !p.extra).length > 1) ? '' : `<div class="line rule" data-movie${tv ? ' hidden' : ''}><label class="f"><span>Edition (optional)</span><input data-i="edition" list="editions-${uid}" maxlength="60" value="${esc(editionOf(j))}" autocomplete="off"></label><datalist id="editions-${uid}">${EDITIONS.map(e => `<option value="${esc(e)}">`).join('')}</datalist></div>`}
     ${joined ? '' : `<div class="line rule" data-movie${tv ? ' hidden' : ''}><label class="check"><input type="checkbox" data-i="split"${part ? ' checked' : ''}> Movie spans multiple discs</label>
       <span data-i="which"${part ? '' : ' hidden'}>Disc <input data-i="part" type="number" min="1" max="20" value="${part?.number || id.disc || 1}" aria-label="Disc number"> of <input data-i="parts" type="number" min="2" max="20" value="${part?.total || 2}" aria-label="Number of discs"></span></div>`}
   </div>`;

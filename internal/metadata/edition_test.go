@@ -41,6 +41,7 @@ func TestParseLabelEdition(t *testing.T) {
 		{"KINGDOM_OF_HEAVEN_DIRECTOR_S_CUT", "Kingdom of Heaven", "Director's Cut", 0, 0},
 		{"THE_HOBBIT_2012_EXTENDED_BD", "The Hobbit", "Extended", 2012, 0},
 		{"THE_HOBBIT_EXTENDED_2012", "The Hobbit", "Extended", 2012, 0},
+		{"BLADE_RUNNER_WORKPRINT", "Blade Runner", "Workprint", 0, 0},
 		{"HITMAN_UNCUT", "Hitman", "Uncut", 0, 0},
 		{"THE_FINAL_CUT", "The Final Cut", "", 0, 0},
 		{"UNCUT_GEMS", "Uncut Gems", "", 0, 0},

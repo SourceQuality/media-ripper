@@ -16,7 +16,7 @@ var (
 	// reCut is an edition of several words, which can be anywhere after the
 	// title; reBareCut one of a single word, which has to end the name.
 	reCut = regexp.MustCompile(`(?i)\b(?:the[\s_.]+)?((?:(?:extended|unrated|uncut|ultimate)[\s_.]+)?(?:` +
-		`(?:final|rogue|assembly|ultimate|producer['’\s_]?s?)` + editionSep + `cut` +
+		`workprint|(?:final|rogue|assembly|ultimate|producer['’\s_]?s?)` + editionSep + `cut` +
 		`|director['’\s_]?s?['’]?` + editionSep + `(?:cut|edition|version)` +
 		`|(?:extended|theatrical|unrated|uncut|uncensored)` + editionSep + `(?:cut|edition|version)))\b`)
 	reBareCut = regexp.MustCompile(`(?i)\b(extended|theatrical|unrated|uncut|redux)[\s\])]*$`)
