@@ -65,6 +65,16 @@ func TestFilmSetEndpoints(t *testing.T) {
 			t.Errorf("%s %s: %d %s", path, body, code, out)
 		}
 	}
+	if code, body := do("POST", "/api/film-sets/nope/done", ""); code != 400 || !strings.Contains(body, "set not found") {
+		t.Fatalf("done, unknown: %d %s", code, body)
+	}
+	_, err = st.UpdateFilmSet("tmdb-7", func(f *store.FilmSet) error { f.Title, f.Total = "Done Film", 2; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := do("POST", "/api/film-sets/tmdb-7/done", ""); code != 200 || strings.TrimSpace(body) != "{}" {
+		t.Fatalf("done: %d %s", code, body)
+	}
 	if code, body := do("DELETE", "/api/film-sets/tmdb-120", ""); code != 200 || !strings.Contains(body, "_parts/tmdb-120") {
 		t.Fatalf("forget: %d %s", code, body)
 	}

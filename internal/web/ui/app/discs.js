@@ -80,7 +80,7 @@ const row = (g, s) => {
   else if (waiting) { text = `${Object.keys(waiting.parts).length} of ${plural(waiting.total, 'disc')} ripped`; to = '#/sets'; }
   else if (chips && mark === 'done') {
     const files = g.flatMap(x => (x.outputs || []).filter(o => !o.extra)), given = files.filter(kept).length, n = files.length - given;
-    text = [film ? (given ? '' : `Movie imported${g.length > 1 ? `, ${g.length} discs joined` : ''}`) : n && `${plural(n, 'episode')} imported`, given && `${plural(given, 'library file')} kept`].filter(Boolean).join(', ');
+    text = g.some(x => x.part?.marked) ? 'Marked as done' : [film ? (given ? '' : `Movie imported${g.length > 1 ? `, ${g.length} discs joined` : ''}`) : n && `${plural(n, 'episode')} imported`, given && `${plural(given, 'library file')} kept`].filter(Boolean).join(', ');
   }
   else if (!chips) text = text.replace(/, [\d.]+ [KMGT]B$/, '');
   const sorted = [...g].sort((a, b) => numberOf(a) - numberOf(b)), types = [...new Set(g.map(typeOf).filter(Boolean))];

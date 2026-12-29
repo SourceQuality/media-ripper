@@ -150,6 +150,9 @@ type Manager struct {
 	guides guideCache
 	// joining are the films whose discs are being put together.
 	joining map[string]bool
+	// filmFiles are Radarr's files of films whose discs could not be joined
+	// here, as last looked up.
+	filmFiles map[string]AppFile
 	// checklist is a person's own list of discs, as last read.
 	checklist checklistCache
 	// working counts, by job, the work being done from a saved record;

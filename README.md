@@ -446,6 +446,7 @@ seconds is answered with 202 and `"running": true`, and goes on; `GET` on the
 same two addresses gives the outcome.
 `GET /api/status`, `/api/history`, `/api/series`, `/api/film-sets` and
 `/api/config` give the same as JSON (`PUT /api/config` saves);
+`POST /api/film-sets/{id}/done` marks a multi-disc movie as done;
 `POST /api/series/next` with `{"series":"tmdb:1668","season":1,"next":5}` sets
 the episode the next disc of a season starts with, and `/api/series/reset`
 starts the season over. `/api/jobs/{id}/live` is the picture of a running rip
@@ -549,6 +550,11 @@ which goes into the library (or to Radarr) like any film.
   say which disc it is.
 - **On the Sets page** you can finish a film without a missing disc, add or
   remove a disc, or remove the set (the files stay in `_parts`).
+- **Joined elsewhere:** when discs could not be joined here and you did it
+  yourself, press **Mark as done**, on the Sets page or a disc's own page. The
+  discs then count as ripped, also after the set was removed. When Radarr has
+  a file of the movie about as large as the discs together, the front page
+  offers it. Ripped discs that are still in `_parts` are not deleted.
 
 Joining needs `mkvmerge` (mkvtoolnix; in the Docker image and installed by the
 Debian installer). Nothing is re-encoded, and chapters carry on from disc to
