@@ -10,6 +10,7 @@ import { openTitle } from './identity.js';
 import { chooseFile } from './library.js';
 import { watchLive, tune } from './pictures.js';
 import { start } from './lcd.js';
+import { folded } from './folds.js';
 
 const view = $('#view');
 // What the server said last. all: running discs, then the saved history.
@@ -223,8 +224,8 @@ document.addEventListener('input', e => {
   if (e.target.id === 'find-disc') { discs.view.text = e.target.value; discs.view.shown = 60; draw(); }
   const f = e.target.closest?.('[data-season]');
   if (f) { sets.view.next[sets.keyOf(f.dataset.series, f.dataset.n)] = +e.target.value; draw(); }
-  if (e.target.id === 'find-row') { checklist.view.text = e.target.value; checklist.view.shown = 60; draw(); }
-  if (e.target.id === 'row-format') { checklist.view.format = e.target.value; checklist.view.shown = 60; draw(); }
+  if (e.target.id === 'find-row') { checklist.view.text = e.target.value; checklist.view.shown = {}; draw(); }
+  if (e.target.id === 'row-format') { checklist.view.format = e.target.value; checklist.view.shown = {}; draw(); }
 });
 // What to do with the next disc. Labelling is what a manual ripper does anyway.
 document.addEventListener('change', e => {
@@ -241,7 +242,14 @@ document.addEventListener('submit', e => {
   const next = +$('input', f).value;
   during($('button[type=submit]', f), 'Saving…', async () => { await post('/api/series/next', { series: f.dataset.series, season: +f.dataset.n, next }); delete sets.view.next[sets.keyOf(f.dataset.series, f.dataset.n)]; toast(`Next disc starts at episode ${next}`); reload(); });
 });
-document.addEventListener('toggle', e => { if (e.target.matches?.('.asks')) now.fold(!e.target.open); }, true);
+document.addEventListener('toggle', e => {
+  const d = e.target;
+  if (d.matches?.('.asks')) now.fold(!d.open);
+  if (!d.dataset?.fold) return;
+  folded(d.dataset.fold, d.open);
+  // Nothing plays on where nobody sees it.
+  if (!d.open) $('[data-shut]', d)?.click();
+}, true);
 // A picture that cannot be made says so instead of showing a broken one.
 document.addEventListener('error', e => {
   const img = e.target;

@@ -1,9 +1,12 @@
 // The person's own list of discs, read from a Google Sheet, next to what is
 // really in the library. The sheet is only ever read: ticking is done there.
 import { tabs } from './discs.js';
+import { fold, FEW } from './folds.js';
 import { $, $$, esc, disc, get, post, plural, fmtBytes, fmtWhen, filmName, dialog, toast, during } from './lib.js';
 
-export const view = { text: '', filter: 'todo', format: '', shown: 60 };
+// shown is how many rows are on the page, by list; PAGE unless more were asked for.
+export const view = { text: '', filter: 'todo', format: '', shown: {} };
+const PAGE = 60;
 
 const FILTERS = [
   ['todo', 'Not ripped', r => r.mark === 'todo' && r.check !== 'tick'],
@@ -72,12 +75,15 @@ export const render = s => {
   const rows = some.filter(FILTERS.find(f => f[0] === view.filter)[2]);
   const ticked = c.rows.filter(r => r.mark === 'ripped').length;
   const problem = (name, a) => a.state === 'bad' ? `<p class="note-box" data-key="bad-${name}">${name} unavailable: ${esc(a.error)}</p>` : '';
-  let shown = view.shown;
-  const list = part => { const now = part.slice(0, Math.max(0, shown)); shown -= now.length; return now.length ? `<ul class="rows own">${now.map(line).join('')}</ul>` : ''; };
-  const body = view.filter !== 'check' ? list(rows) : CHECKS.map(([key, name, why]) => {
-    const part = rows.filter(r => r.check === key), html = list(part);
-    return html && `<section class="stack" data-key="g-${key}"><div><h2>${name} <span class="soft">${part.length}</span></h2><p class="soft">${why}</p></div>${html}</section>`;
-  }).join('');
+  const list = (part, key) => {
+    const shown = view.shown[key] || PAGE, left = part.length - shown;
+    return part.length ? `<ul class="rows own">${part.slice(0, shown).map(line).join('')}</ul>${left > 0 ? `<div class="actions"><button data-do="list-more" data-list="${key}">Show ${Math.min(PAGE, left)} more of ${part.length}</button></div>` : ''}` : '';
+  };
+  // What a search finds is not left folded.
+  const body = view.filter !== 'check' ? list(rows, 'all') : rows.length ? `<div data-key="groups">${CHECKS.map(([key, name, why]) => {
+    const part = rows.filter(r => r.check === key);
+    return part.length ? `<details class="folds group"${fold(`check-${key}${q ? '-found' : ''}`, !!q || part.length <= FEW)}><summary><h2>${name}</h2> <span class="soft">${part.length}</span></summary><p class="soft">${why}</p>${list(part, key)}</details>` : '';
+  }).join('')}</div>` : '';
   const none = hits ? `No matches in this filter. ${plural(hits, 'match', 'matches')} in All.`
     : q ? 'No matches'
     : view.filter !== 'check' ? 'No discs'
@@ -89,8 +95,7 @@ export const render = s => {
     ${c.rows.length ? `<div class="filters"><input type="search" id="find-row" value="${esc(view.text)}" placeholder="Search checklist" aria-label="Search checklist">
       <span class="choice" role="group" aria-label="Show">${FILTERS.map(([v, n, test]) => `<button data-do="list-filter" data-filter="${v}" aria-pressed="${v === view.filter}">${n} <span class="soft">${some.filter(test).length}</span></button>`).join('')}</span>
       ${c.colours ? `<select id="row-format" aria-label="Format">${FORMATS.map(([v, n]) => `<option value="${v}"${v === format ? ' selected' : ''}>${n}</option>`).join('')}</select>` : ''}</div>
-    ${body || `<p class="panel quiet" data-key="none">${none}</p>`}
-    ${rows.length > view.shown ? `<div class="actions"><button data-do="list-more">Show ${Math.min(60, rows.length - view.shown)} more of ${rows.length}</button></div>` : ''}` : ''}
+    ${body || `<p class="panel quiet" data-key="none">${none}</p>`}` : ''}
   </div>`;
 };
 
@@ -126,8 +131,8 @@ const openMatch = (r, done) => {
 // actions are the buttons of this page: load reads the list again, draw only
 // shows it again.
 export const actions = {
-  'list-filter': (b, s, load, draw) => { view.filter = b.dataset.filter; view.shown = 60; draw(); },
-  'list-more': (b, s, load, draw) => { view.shown += 60; draw(); },
+  'list-filter': (b, s, load, draw) => { view.filter = b.dataset.filter; view.shown = {}; draw(); },
+  'list-more': (b, s, load, draw) => { const key = b.dataset.list; view.shown[key] = (view.shown[key] || PAGE) + PAGE; draw(); },
   'list-fresh': (b, s, load) => during(b, 'Refreshing…', () => load(true)),
   'list-match': (b, s, load) => { const r = s.checklist.rows.find(r => r.key === b.dataset.key); if (r) openMatch(r, load); },
   'list-pick': (b, s, load) => during(b, '', async () => {

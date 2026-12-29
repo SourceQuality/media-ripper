@@ -2,6 +2,7 @@
 // numbered from disc to disc, and box sets.
 import { esc, get, plural, listWords, fmtDur, fmtWhen, fmtBytes, filmName, nextDisc, picksOf } from './lib.js';
 import { tabs } from './discs.js';
+import { fold } from './folds.js';
 
 const low = t => t.replace(/^[TY](?=oday|esterday)/, c => c.toLowerCase());
 
@@ -37,7 +38,7 @@ export const keyOf = (series, season) => `${series}|${season}`;
 export const unsaved = s => (s.series || []).some(p => { const n = view.next[keyOf(p.series, p.season)]; return n > 0 && n !== p.next_episode; });
 const counts = {}; // how many episodes a season has, once somebody said
 
-const season = (p, s, names, redraw) => {
+const season = (p, s, names, redraw, open) => {
   const key = keyOf(p.series, p.season), show = names[p.series], next = view.next[key] ?? p.next_episode;
   const got = new Set();
   let top = p.next_episode;
@@ -51,19 +52,17 @@ const season = (p, s, names, redraw) => {
       .then(g => { counts[key] = Math.max(0, ...g.episodes.map(e => e.number)); redraw(); }, () => {});
   }
   const cells = Array.from({ length: Math.min(200, Math.max(counts[key] || 0, top, next || 0)) }, (_, i) => i + 1);
-  return `<form class="season" data-key="${esc(key)}" data-season data-series="${esc(p.series)}" data-n="${p.season}">
-    <div class="pagehead start"><h3>${esc(show?.title || p.title || p.series)}, season ${p.season}</h3><span class="soft">Last disc: ${p.last_disc ? `disc ${p.last_disc}, ` : ''}${esc(low(fmtWhen(p.updated_at)))}</span></div>
-    <div class="cells">${cells.map(n => `<button type="button" data-do="season-pick" data-ep="${n}" class="${got.has(n) ? 'in' : ''}" aria-pressed="${n === next}" aria-label="Episode ${n}${got.has(n) ? ', ripped' : ''}${n === next ? ', next disc starts here' : ''}">${n}</button>`).join('')}</div>
+  return `<details class="folds season"${fold(`season-${key}`, open)}><summary><h3>${esc(show?.title || p.title || p.series)}, season ${p.season}</h3> <span class="soft">Next episode: ${p.next_episode}. Last disc: ${p.last_disc ? `disc ${p.last_disc}, ` : ''}${esc(low(fmtWhen(p.updated_at)))}</span></summary>
+    <form class="stack-s" data-season data-series="${esc(p.series)}" data-n="${p.season}"><div class="cells">${cells.map(n => `<button type="button" data-do="season-pick" data-ep="${n}" class="${got.has(n) ? 'in' : ''}" aria-pressed="${n === next}" aria-label="Episode ${n}${got.has(n) ? ', ripped' : ''}${n === next ? ', next disc starts here' : ''}">${n}</button>`).join('')}</div>
     <div class="actions"><label class="next">Next disc starts at episode <input type="number" min="1" value="${p.next_episode}"></label>
-      ${next !== p.next_episode && next > 0 ? '<button type="submit" class="primary">Save</button>' : ''}${p.next_episode > 1 ? '<button type="button" class="plain" data-do="season-reset">Reset to 1</button>' : ''}</div></form>`;
+      ${next !== p.next_episode && next > 0 ? '<button type="submit" class="primary">Save</button>' : ''}${p.next_episode > 1 ? '<button type="button" class="plain" data-do="season-reset">Reset to 1</button>' : ''}</div></form></details>`;
 };
 
 // ---- box sets ----
 
-const boxSet = b => `<section class="boxset" data-key="${esc(b.kind + b.title + b.release)}">
-  <div class="pagehead start"><h3>${esc([filmName(b), b.release_name].filter(Boolean).join(', '))}</h3><span>${b.total ? `${b.ripped} of ${plural(b.total, 'disc')} ripped` : `${plural(b.ripped, 'disc')} ripped`}</span></div>
+const boxSet = (b, open) => `<details class="folds boxset"${fold(`box-${b.kind}|${b.title}|${b.release}`, open)}><summary><h3>${esc([filmName(b), b.release_name].filter(Boolean).join(', '))}</h3> <span class="soft">${b.total ? `${b.ripped} of ${plural(b.total, 'disc')} ripped` : `${plural(b.ripped, 'disc')} ripped`}</span></summary>
   <div class="groups">${(b.groups || []).map(g => `<div><h4>${esc(g.name)}</h4><ul>${g.discs.map(d => `<li class="${d.ripped ? 'in' : ''}">${d.ripped && d.job_id ? `<a href="#/discs/${encodeURIComponent(d.job_id)}">${esc(d.name || d.short)}</a>` : `<span>${esc(d.name || d.short)}</span>`}<span class="soft">${d.ripped ? esc(fmtWhen(d.at)) || 'Ripped' : 'Not ripped'}</span></li>`).join('')}</ul></div>`).join('')}</div>
-</section>`;
+</details>`;
 
 export const render = (s, redraw) => {
   const films = s.status.film_sets, seasons = s.series || [];
@@ -75,9 +74,9 @@ export const render = (s, redraw) => {
     <section class="stack-s" data-key="films"><h2>Multi-disc movies</h2>
     ${films.length ? films.map(film).join('') : '<p class="soft">None. To mark a disc as part of a movie, open it and select Change title.</p>'}</section>
     <section class="stack-s" data-key="seasons"><h2>TV seasons</h2>
-    ${seasons.length ? `<p class="lead">Used for discs not listed on TheDiscDB.</p>${seasons.map(p => season(p, s, names, redraw)).join('')}
+    ${seasons.length ? `<p class="lead">Used for discs not listed on TheDiscDB.</p>${seasons.map(p => season(p, s, names, redraw, seasons.length === 1)).join('')}
       <p class="soft key"><span class="in">Ripped</span><span class="at">Next disc</span></p>` : '<p class="lead">No seasons yet</p>'}</section>
     <section class="stack-s" data-key="boxes"><h2>Box sets</h2>
-    ${s.boxsets === null ? '<p class="soft">Loading…</p>' : s.boxsets.length ? s.boxsets.map(boxSet).join('') : '<p class="lead">No box sets yet</p>'}</section>
+    ${s.boxsets === null ? '<p class="soft">Loading…</p>' : s.boxsets.length ? s.boxsets.map(b => boxSet(b, s.boxsets.length === 1)).join('') : '<p class="lead">No box sets yet</p>'}</section>
   </div>`;
 };
