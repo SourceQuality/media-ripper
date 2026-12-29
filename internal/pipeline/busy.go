@@ -11,7 +11,9 @@ import (
 )
 
 // An update restarts the service. A rip would survive that, but starts its
-// title over, so an update waits until a restart goes unnoticed.
+// title over, so an update waits until a restart goes unnoticed. It does not
+// wait for Radarr and Sonarr: they go on importing meanwhile, and the next start
+// waits for the same import.
 
 // previewPaused is how long a preview that sends nothing still counts: it may
 // be one that was paused in a forgotten tab.
@@ -49,16 +51,32 @@ func (m *Manager) Finish() {
 // Busy says what a restart would interrupt or forget, "" for nothing.
 func (m *Manager) Busy() string {
 	// First: a request that ends now has left its traces for what follows.
-	asked := m.asked.Load() > 0
+	asked := m.asked.Load()
 	m.mu.Lock()
 	runners := append([]*runner(nil), m.runners...)
-	copying, importing, joining := false, len(m.claimed) > 0, len(m.joining) > 0
+	copying, importing, joining := false, false, len(m.joining) > 0
+	redelivering := m.redelivering.Load()
+	atApp := map[string]bool{}
 	for _, j := range m.finishing {
-		if j.Snapshot().Stage == StageHandoff {
-			importing = true
-		} else {
+		var id string
+		var stage Stage
+		var waits, retried bool
+		j.set(func(j *Job) { id, stage, waits, retried = j.ID, j.Stage, j.atApp, j.retried })
+		switch {
+		case stage != StageHandoff:
 			copying = true
+		case !waits:
+			importing = true
+		default:
+			atApp[id] = true
+			asked -= int32(m.answering[id])
+			if retried { // the next kept rip can be copied after a restart too
+				redelivering = false
+			}
 		}
+	}
+	for id := range m.claimed {
+		importing = importing || !atApp[id]
 	}
 	reading := len(m.folderReading) > 0 ||
 		len(m.fileReads)+len(m.previews) > 0 && time.Since(time.Unix(0, m.previewed.Load())) < previewPaused
@@ -72,7 +90,7 @@ func (m *Manager) Busy() string {
 		}
 	}
 	switch {
-	case copying || m.redelivering.Load():
+	case copying || redelivering:
 		return "copying"
 	case joining:
 		return "joining discs"
@@ -83,7 +101,7 @@ func (m *Manager) Busy() string {
 	switch {
 	case reading:
 		return "loading previews"
-	case asked:
+	case asked > 0:
 		return "task running"
 	}
 	return ""

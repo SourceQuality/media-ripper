@@ -53,25 +53,29 @@ func (m *Manager) arrHandoff(ctx context.Context, job *Job) {
 	}
 	job.setStage(StageHandoff, "importing to "+string(client.Kind))
 	// Marked before the import starts, so even a crash leaves it to retry.
-	if err := m.deps.Store.SetImportPending(job.ID, true); err != nil {
-		m.log.Warn("mark import pending", "job", job.ID, "err", err)
+	saved := m.deps.Store.SetImportPending(job.ID, true)
+	if saved != nil {
+		m.log.Warn("mark import pending", "job", job.ID, "err", saved)
 	}
-	err := m.doHandoff(ctx, job, client, s)
+	atApp := func(on bool) { job.set(func(j *Job) { j.atApp = on && saved == nil }) }
+	defer atApp(false)
+	err := m.doHandoff(ctx, job, client, s, atApp)
 	for i := 0; err != nil && ctx.Err() == nil && transientImport(err.Error()) && i < len(handoffRetryWaits); i++ {
 		wait := handoffRetryWaits[i]
 		job.logf("%s: %v; trying again in %s", client.Kind, err, wait)
 		select {
 		case <-ctx.Done():
 		case <-time.After(wait):
-			err = m.doHandoff(ctx, job, client, job.Snapshot())
+			err = m.doHandoff(ctx, job, client, job.Snapshot(), atApp)
 		}
 	}
 	if err != nil && ctx.Err() != nil {
 		job.logf("%s import interrupted, will retry on restart", client.Kind)
 		job.warn(fmt.Sprintf("%s import interrupted, will retry on restart", client.Kind))
-		markFailed(job, "interrupted")
+		markFailed(job, strings.TrimPrefix(importInterrupted, "not imported: "))
 		return
 	}
+	atApp(false)
 	_ = m.deps.Store.SetImportPending(job.ID, false)
 	if err != nil {
 		job.logf("%s: %v (files kept in staging)", client.Kind, err)
@@ -102,7 +106,10 @@ func transientImport(msg string) bool {
 	return false
 }
 
-func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s Job) error {
+// doHandoff is one try of an import. It says by atApp while a restart would do
+// no harm: until the app has the files. What follows is work on the files.
+func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s Job, atApp func(bool)) error {
+	atApp(true)
 	cfg := job.rt.cfg
 	id := s.Identity
 	item, err := m.ensureInLibrary(ctx, job, client, id)
@@ -156,13 +163,15 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 		if err != nil {
 			return err
 		}
+		// Also when there was none: it may have ended a moment ago, after the
+		// files were looked up.
+		if send, err = missing(); err != nil {
+			return err
+		}
 		if !found {
 			break
 		}
 		job.logf("%s was already importing", client.Kind)
-		if send, err = missing(); err != nil {
-			return err
-		}
 	}
 	aside := setAside(s, send, cfg.Selection.EpisodeVersion)
 	if len(aside) > 0 {
@@ -239,6 +248,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 	if err != nil {
 		return err
 	}
+	atApp(false)
 	m.storeEditions(ctx, job, client, itemID, slices.DeleteFunc(slices.Clone(expect), func(o Output) bool { return !held[o.Path] }))
 	move := strings.EqualFold(client.Cfg.ImportMode, "move")
 	inPlace := map[string]bool{}
@@ -639,6 +649,9 @@ func markImports(job *Job, mark func(o *Output)) {
 		}
 	})
 }
+
+// importInterrupted is the state of a file whose import a stop cut short.
+const importInterrupted = "not imported: interrupted"
 
 // markFailed records why the files that are not in yet did not go in. Those
 // that wait for a person's choice still do, and a choice stands for the next

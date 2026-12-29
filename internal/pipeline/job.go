@@ -205,6 +205,9 @@ type Job struct {
 	// queued: it is carried on once the jobs before it are copied
 	// (finishEjected).
 	rewriteWaits, copiesLast, queued bool
+	// atApp: only Radarr or Sonarr is at work on it, or keeps it waiting. The
+	// import is marked pending, so a restart carries on with it.
+	atApp bool
 	// retried: the library is back and the kept rips are copied one after the
 	// other, this one now (retryFailedDeliveries).
 	retried bool

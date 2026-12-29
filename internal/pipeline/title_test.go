@@ -44,7 +44,10 @@ type fakeApp struct {
 	// refuses has it leave out files with this in their name, and away stops
 	// it from answering once it has imported.
 	hold, down, away bool
-	refuses          string
+	// endsAsked has the imports under way end just before it says what it is
+	// working on.
+	endsAsked bool
+	refuses   string
 	// spells is how it names its files in the file browser, when it does so
 	// in another way than in its list.
 	spells *strings.Replacer
@@ -553,6 +556,13 @@ func (a *fakeApp) serve(w http.ResponseWriter, r *http.Request) {
 		a.mu.Unlock()
 		write(out)
 	case p == "/api/v3/command":
+		if a.endsAsked {
+			for _, c := range a.commands {
+				if c.status == "started" {
+					a.run(c)
+				}
+			}
+		}
 		out := []map[string]any{}
 		a.mu.Lock()
 		for _, c := range a.commands {

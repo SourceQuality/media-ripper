@@ -207,14 +207,10 @@ func (m *Manager) setStorage(next StorageStatus) {
 	st.mu.Unlock()
 	if next.OK() && !prev.OK() {
 		m.mu.Lock()
-		ctx := m.runCtx
+		running := m.runCtx != nil
 		m.mu.Unlock()
-		if ctx != nil {
-			m.running.Add(1)
-			go func() {
-				defer m.running.Done()
-				m.retryFailedDeliveries(ctx)
-			}()
+		if running {
+			m.redeliverAll()
 		}
 	}
 	switch {

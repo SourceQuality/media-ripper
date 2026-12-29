@@ -87,7 +87,7 @@ func (m *Manager) retryImport(ctx context.Context, id string, announce bool, pre
 	if err := m.deps.Store.AppendHistory(historyRecord(s)); err != nil {
 		m.log.Warn("write history", "err", err)
 	}
-	if !announce && importFailed(s) {
+	if !announce && importFailed(s) || m.importCutShort(s) {
 		return s, nil
 	}
 	ev := m.event(job, "done")
@@ -204,38 +204,29 @@ func hasBlurayTitles(j Job) bool {
 	return false
 }
 
-// resumeImports finishes the imports that a restart cut short, each app's one
-// after another.
+// resumeImports finishes the imports that a restart cut short: all at once, as
+// before the restart. Radarr and Sonarr have most of them in their queues still.
 func (m *Manager) resumeImports(ctx context.Context) {
-	pending := map[arr.Kind][]string{}
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	for _, id := range m.deps.Store.PendingImports() {
-		s, ok := m.Record(id)
-		if !ok {
+		if _, ok := m.Record(id); !ok {
 			// Stopped before the job was recorded (a crash mid-import):
 			// nothing to go on; the files stay in staging.
 			_ = m.deps.Store.SetImportPending(id, false)
 			continue
 		}
-		pending[m.importer(s)] = append(pending[m.importer(s)], id)
-	}
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	for _, ids := range pending {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for _, id := range ids {
-				if ctx.Err() != nil {
-					return
-				}
-				m.log.Info("resuming interrupted import", "job", id)
-				if _, err := m.RetryImport(ctx, id); err != nil {
-					if errors.Is(err, errImporting) {
-						continue // someone was quicker
-					}
-					m.log.Warn("resume import", "job", id, "err", err)
-					_ = m.deps.Store.SetImportPending(id, false)
-				}
+			if ctx.Err() != nil {
+				return
+			}
+			m.log.Info("resuming interrupted import", "job", id)
+			// One that somebody else was quicker with stays marked.
+			if _, err := m.RetryImport(ctx, id); err != nil && !errors.Is(err, errImporting) && ctx.Err() == nil {
+				m.log.Warn("resume import", "job", id, "err", err)
+				_ = m.deps.Store.SetImportPending(id, false)
 			}
 		}()
 	}

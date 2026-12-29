@@ -631,6 +631,21 @@ func (m *Manager) Lookup(ctx context.Context, kind metadata.Kind, q string) ([]L
 // says what happened, for the message. An import can take hours; the message
 // says until then that it is being processed.
 func (m *Manager) DiscordAction(_ context.Context, customID string, values ...string) string {
+	if p := strings.Split(customID, ":"); len(p) > 2 {
+		id := p[2]
+		count := func(n int) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if m.answering == nil {
+				m.answering = map[string]int{}
+			}
+			if m.answering[id] += n; m.answering[id] == 0 {
+				delete(m.answering, id)
+			}
+		}
+		count(1)
+		defer count(-1)
+	}
 	out := ""
 	if _, err := m.Background(-1, func(ctx context.Context) { out = m.discordAction(ctx, customID, values...) }); err != nil {
 		return "Failed: " + err.Error()
