@@ -61,12 +61,22 @@ type DiscHints struct {
 // FeatureLength is the least a movie takes in the hints.
 const FeatureLength = 75 * time.Minute
 
-// tooNew says that something came out only after the disc was made.
-func (d DiscHints) tooNew(year int) bool { return d.Year > 0 && year > d.Year+1 }
+// sameName is the least a name scores that is the label's own.
+const sameName = 0.99
+
+// tooNew says that something came out only after the disc was made. A label
+// that names it, or its year, counts for more than the clock of whoever made
+// the disc.
+func (d DiscHints) tooNew(hint Hint, name float64, year int) bool {
+	return d.Year > 0 && year > d.Year+1 && name < sameName && (hint.Year == 0 || abs(hint.Year-year) > 1)
+}
 
 // fitBonus is how much a movie as long as the disc's feature goes before
 // others in the ranking. The name alone still makes the confidence.
 const fitBonus = 0.3
+
+// clearName is a name that no length outdoes.
+const clearName = 0.9
 
 // isFeature reports whether a movie is as long as the disc's feature.
 func (d DiscHints) isFeature(runtime time.Duration) bool {
@@ -74,10 +84,11 @@ func (d DiscHints) isFeature(runtime time.Duration) bool {
 }
 
 // canBeShow reports whether a disc can hold a show that only its name speaks
-// for. With a feature on it, the label has to say that it is a season, or the
-// titles have to be as long as the show's episodes (0 when not known).
-func (d DiscHints) canBeShow(hint Hint, episode time.Duration) bool {
-	if d.Feature == 0 || hint.LooksTV || hint.Season > 0 {
+// for. With a feature on it, the label has to be that name or to say that it is
+// a season, or the titles have to be as long as the show's episodes (0 when not
+// known).
+func (d DiscHints) canBeShow(hint Hint, name float64, episode time.Duration) bool {
+	if d.Feature == 0 || hint.LooksTV || hint.Season > 0 || name >= sameName {
 		return true
 	}
 	if episode <= 0 {
@@ -90,7 +101,7 @@ func (d DiscHints) canBeShow(hint Hint, episode time.Duration) bool {
 			n++
 		}
 	}
-	return n >= 2 || near(d.Feature, episode)
+	return n >= 2 || near(d.Feature, episode) || n == 1 && near(d.Feature, 2*episode) // a double-length pilot
 }
 
 // NoneProvider never identifies anything; the pipeline falls back to the

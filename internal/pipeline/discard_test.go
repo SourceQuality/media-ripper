@@ -99,6 +99,7 @@ func TestReviewWantsTitleNotRipped(t *testing.T) {
 			}
 		}
 		edit := toMovie
+		edit.Rerip = true
 		edit.Labels = []TitleLabel{
 			{TitleID: 0, Kind: LabelMain, Rip: true},
 			{TitleID: 1, Kind: LabelExtra, Category: "interview", Name: "The cast", Rip: true},
@@ -171,13 +172,72 @@ func TestReviewRenames(t *testing.T) {
 		write(t, inTheWay, 7)
 		edit := toTV
 		edit.Labels = episodes(1, 2, 2, 3)
-		if _, err := e.m.ApproveReview(ctx, j.ID, &edit); err == nil || !strings.Contains(err.Error(), "already exists") {
-			t.Fatal(err)
+		done, err := e.m.ApproveReview(ctx, j.ID, &edit)
+		if err != nil || len(done.Outputs) != 2 || done.Outputs[1].Import != "imported" {
+			t.Fatalf("%v %+v", err, done.Outputs)
 		}
-		if !exists(j.Outputs[0].Path) || !exists(j.Outputs[1].Path) {
-			t.Fatal("files were renamed")
+		if st, err := os.Stat(inTheWay); err != nil || st.Size() != 7 {
+			t.Fatal("the other file is gone")
 		}
 	})
+}
+
+// A discarded disc is ripped again while the files of its first rip are there.
+func TestDiscardedDiscAgain(t *testing.T) {
+	e, _, sonarr, j := heldFriends(t)
+	if err := e.m.DiscardReview(j.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The button of an old message, with the title that was not right.
+	if _, err := e.m.ApproveReview(context.Background(), j.ID, nil); err == nil {
+		t.Fatal("imported by an old button")
+	}
+	e.drv.insert("fp-friends", "FRIENDS_S1_D1")
+	again := e.waitHistory(t, func(x Job) bool { return x.ID != j.ID && x.Stage == StageReview })
+	eventually(t, "the review", func() bool { return len(e.m.Reviews()) == 1 })
+	done, err := e.m.ApproveReview(context.Background(), again.ID, nil)
+	if err != nil || done.Stage != StageDone || len(importedOutputs(done)) != 2 {
+		t.Fatalf("%v: %s %+v", err, done.Stage, done.Outputs)
+	}
+	if got := held(t, sonarr.item(79168)["path"].(string)); len(got) != 2 || !exists(j.Outputs[0].Path) || !exists(j.Outputs[1].Path) {
+		t.Fatalf("sonarr holds %v", got)
+	}
+}
+
+// Files that cannot be found do not close a review unless a person asked to
+// rip them again, and the season keeps the episodes this disc was given.
+func TestReripIsAsked(t *testing.T) {
+	ctx := context.Background()
+	e, _, _, j := heldFriends(t)
+	edit := toTV
+	edit.Labels = append(episodes(1, 1, 2, 2), TitleLabel{TitleID: 0, Kind: LabelEpisode, Episode: 3, EpisodeEnd: 4, Rip: true})
+	if _, err := e.m.ApproveReview(ctx, j.ID, &edit); err == nil || err.Error() != "file not found: title 0" || len(e.m.Reviews()) != 1 {
+		t.Fatal(err)
+	}
+	edit.Rerip = true
+	got, err := e.m.ApproveReview(ctx, j.ID, &edit)
+	if err != nil || got.Stage != StageDiscarded {
+		t.Fatalf("%v %s", err, got.Stage)
+	}
+	if n := e.st.NextEpisode("Friends", 1); n != 5 {
+		t.Fatalf("next episode %d", n)
+	}
+	e.drv.insert("fp-friends", "FRIENDS_S1_D1")
+	done := e.waitHistory(t, func(x Job) bool { return x.ID != j.ID && x.Stage.Terminal() })
+	if picks := done.Selection.Picks; len(picks) != 3 || picks[2].Episode != 3 || picks[2].EpisodeEnd != 4 {
+		t.Fatalf("picks %+v", picks)
+	}
+}
+
+// Titles that nobody labelled are not saved as labels.
+func TestSaidLabels(t *testing.T) {
+	s := Job{Labels: []TitleLabel{{TitleID: 3, Kind: LabelExtra, Name: "Making of", Rip: true}, {TitleID: 4, Kind: LabelTrailer, Name: "Teaser"}},
+		Selection: &selector.Selection{Picks: []selector.Pick{{Title: &makemkv.Title{ID: 1}}}}}
+	got := saidLabels(s, []TitleLabel{{TitleID: 0, Kind: LabelMain, Rip: true}, {TitleID: 1, Kind: LabelExtra}, {TitleID: 2, Kind: LabelEpisode}, {TitleID: 3, Kind: LabelExtra}})
+	want := []TitleLabel{{TitleID: 0, Kind: LabelMain, Rip: true}, {TitleID: 1, Kind: LabelSkip}, {TitleID: 3, Kind: LabelExtra, Name: "Making of"}, {TitleID: 4, Kind: LabelTrailer, Name: "Teaser"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%+v", got)
+	}
 }
 
 func asideName(p string) string {

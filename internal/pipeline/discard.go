@@ -32,7 +32,7 @@ func reviewable(s Job) bool {
 		return false
 	}
 	return s.Selection != nil && len(s.Outputs) > 0 &&
-		!slices.ContainsFunc(s.Outputs, func(o Output) bool { return o.Import == "imported" || o.Import == libraryKept })
+		!slices.ContainsFunc(s.Outputs, func(o Output) bool { return o.settled() })
 }
 
 // titlesOnDisk are the titles whose files are still where the job has them,
@@ -40,10 +40,10 @@ func reviewable(s Job) bool {
 func titlesOnDisk(s Job) map[int]bool {
 	out := map[int]bool{}
 	for _, o := range s.Outputs {
-		if o.Import == "imported" || o.Import == libraryKept {
+		if o.settled() {
 			continue
 		}
-		if _, err := os.Stat(o.Path); err == nil {
+		if _, err := os.Stat(o.Path); !errors.Is(err, os.ErrNotExist) {
 			out[o.TitleID] = true
 		}
 	}
@@ -91,15 +91,26 @@ func (m *Manager) awaitDisc(now, was Job, missing needsDisc) (Job, error) {
 	if err := m.deps.Store.SetDiscMatch(was.Fingerprint, dm); err != nil {
 		return Job{}, err
 	}
-	return m.endReview(was, fmt.Sprintf("%s%s as %s", reinsert, strings.Join(missing, ", "), displayTitleSnap(now)))
+	a, b := was.Identity, now.Identity
+	same := a != nil && a.Kind == metadata.KindTV && b.Kind == metadata.KindTV && seriesKey(a) == seriesKey(b) && a.Season == b.Season
+	s, err := m.endReview(was, fmt.Sprintf("%s%s as %s", reinsert, strings.Join(missing, ", "), displayTitleSnap(now)), !same)
+	if err != nil {
+		return Job{}, err
+	}
+	// The season goes on after the episodes that this disc was just given.
+	if next := now.Selection.NextEpisode; b.Kind == metadata.KindTV && next > m.deps.Store.NextEpisode(seriesKey(b), b.Season) {
+		if err := m.deps.Store.SetNextEpisode(seriesKey(b), b.Season, next, b.Disc); err != nil {
+			m.log.Warn("record series progress", "job", s.ID, "err", err)
+		}
+	}
+	return s, nil
 }
 
 // endReview records that a disc was not imported, with a warning if there is
-// more to say, and accepts the disc again. The caller has claimed the job.
-func (m *Manager) endReview(s Job, warning string) (Job, error) {
-	if s.Stage != StageDone {
-		s.Stage, s.Message = StageDiscarded, "discarded"
-	}
+// more to say, and accepts the disc again. uncount: its episodes are not that.
+// The caller has claimed the job.
+func (m *Manager) endReview(s Job, warning string, uncount bool) (Job, error) {
+	s.Stage, s.Message = StageDiscarded, "discarded" // nor is its import tried again
 	s.Warnings = slices.DeleteFunc(slices.Clone(s.Warnings), func(w string) bool { return strings.HasPrefix(w, reinsert) })
 	if warning != "" {
 		s.Warnings = append(s.Warnings, warning)
@@ -112,9 +123,7 @@ func (m *Manager) endReview(s Job, warning string) (Job, error) {
 	}
 	m.forgetStills(s.ID)
 	m.refreshRecent(s)
-	if s.Stage == StageDiscarded {
-		m.takeAgain([]Job{s})
-	}
+	m.takeAgain([]Job{s}, uncount)
 	return s, nil
 }
 
@@ -133,8 +142,8 @@ func (m *Manager) record(s Job) error {
 }
 
 // takeAgain has discarded discs ripped when they go back in, and their
-// seasons go on where they did before them. Newest first.
-func (m *Manager) takeAgain(discs []Job) {
+// seasons go on where they did before them if uncount is set. Newest first.
+func (m *Manager) takeAgain(discs []Job, uncount bool) {
 	h, err := m.deps.Store.History(0)
 	if err != nil {
 		m.log.Warn("accept discarded discs again", "err", err)
@@ -153,7 +162,9 @@ func (m *Manager) takeAgain(discs []Job) {
 			continue
 		}
 		fps = append(fps, s.Fingerprint)
-		m.uncountEpisodes(s)
+		if uncount {
+			m.uncountEpisodes(s)
+		}
 	}
 	if len(fps) == 0 {
 		return
@@ -208,7 +219,7 @@ func (m *Manager) closeOldReviews() {
 		return
 	}
 	slices.SortFunc(closed, func(a, b Job) int { return b.StartedAt.Compare(a.StartedAt) })
-	m.takeAgain(closed)
+	m.takeAgain(closed, true)
 	for _, j := range closed {
 		m.log.Info("review was discarded; the disc can be ripped again", "job", j.ID, "title", displayTitleSnap(j))
 	}
@@ -229,7 +240,7 @@ func (m *Manager) applyReviewLabels(job *Job, e ReviewEdit) error {
 	for _, t := range disc.Titles {
 		known.Labels = append(known.Labels, TitleLabel{TitleID: t.ID})
 	}
-	dec := LabelDecision{Action: "rip", Labels: slices.Clone(e.Labels), Identity: &e}
+	dec := LabelDecision{Action: "rip", Labels: saidLabels(s, e.Labels), Identity: &e}
 	for i := range dec.Labels {
 		if dec.Labels[i].Kind == LabelEpisode {
 			dec.Labels[i].Season = e.Season // the disc's
@@ -262,10 +273,51 @@ func (m *Manager) applyReviewLabels(job *Job, e ReviewEdit) error {
 			missing = append(missing, fmt.Sprintf("title %d", p.Title.ID))
 		}
 	}
-	if len(missing) > 0 {
-		return missing
+	switch {
+	case len(missing) == 0:
+		return nil
+	case !e.Rerip:
+		return fmt.Errorf("file not found: %s", strings.Join(missing, ", "))
 	}
-	return nil
+	return missing
+}
+
+// saidLabels are the labels that say something. The form lists every title:
+// one that is left out without a name or a number keeps the label it had.
+func saidLabels(s Job, labels []TitleLabel) []TitleLabel {
+	had, picked := map[int]TitleLabel{}, map[int]bool{}
+	for _, l := range s.Labels {
+		l.Rip = false
+		had[l.TitleID] = l
+	}
+	if s.Selection != nil {
+		for _, p := range s.Selection.Picks {
+			picked[p.Title.ID] = true
+		}
+	}
+	var out []TitleLabel
+	listed := map[int]bool{}
+	for _, l := range labels {
+		listed[l.TitleID] = true
+		if !l.Rip && strings.TrimSpace(l.Name) == "" && l.Episode == 0 {
+			old, ok := had[l.TitleID]
+			switch {
+			case ok:
+				l = old
+			case picked[l.TitleID]:
+				l = TitleLabel{TitleID: l.TitleID, Kind: LabelSkip}
+			default:
+				continue
+			}
+		}
+		out = append(out, l)
+	}
+	for _, l := range s.Labels {
+		if !listed[l.TitleID] {
+			out = append(out, had[l.TitleID])
+		}
+	}
+	return out
 }
 
 // keepReasons is why titles were left out: as was said before, where nobody
@@ -310,6 +362,9 @@ func (m *Manager) markImported(s Job) {
 	}
 	if _, known := m.deps.Store.Disc(s.Fingerprint); known {
 		return
+	}
+	if len(titlesOnDisk(s)) == 0 && !slices.ContainsFunc(s.Outputs, Output.settled) {
+		return // nothing of it is left: it can be ripped again
 	}
 	var outs []string
 	for _, o := range s.Outputs {

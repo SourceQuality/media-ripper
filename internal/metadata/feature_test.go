@@ -32,6 +32,8 @@ func TestMovieDiscIsNoShow(t *testing.T) {
 		{Title: "Harry Potter and the Philosopher's Stone", Year: 2001, Runtime: 152 * min, TMDBID: 671},
 		{Title: "Harry Potter and the Chamber of Secrets", Year: 2002, Runtime: 161 * min, TMDBID: 672},
 	}
+	matrix := []ArrItem{{Title: "The Matrix", Year: 1999, Runtime: 136 * min}, {Title: "The Matrix Revolutions", Year: 2003, Runtime: 129 * min}}
+	league := []ArrItem{{Title: "Justice League", Year: 2017, Runtime: 120 * min}, {Title: "Zack Snyder's Justice League", Year: 2021, Runtime: 242 * min}}
 	potter := DiscHints{Feature: 9656 * time.Second, Titles: minutes(5, 161, 8, 9, 16, 17, 16, 2, 3), Year: 2007}
 	for name, c := range map[string]struct {
 		label  string
@@ -46,6 +48,12 @@ func TestMovieDiscIsNoShow(t *testing.T) {
 		"episodes and a long one":    {"FIREFLY", DiscHints{Feature: 86 * min, Titles: minutes(86, 44, 43, 44)}, nil, ArrItem{Title: "Firefly", Runtime: 45 * min}, "Firefly"},
 		"one episode as long":        {"SHERLOCK", DiscHints{Feature: 88 * min, Titles: minutes(88, 30)}, nil, ArrItem{Title: "Sherlock", Runtime: 90 * min}, "Sherlock"},
 		"the label gives the season": {"FIREFLY_S1_D1", DiscHints{Feature: 86 * min, Titles: minutes(86)}, nil, ArrItem{Title: "Firefly"}, "Firefly"},
+		"double pilot":               {"FIREFLY_1", DiscHints{Feature: 86 * min, Titles: minutes(86, 44)}, nil, ArrItem{Title: "Firefly", Runtime: 45 * min}, "Firefly"},
+		"its very name":              {"BATTLESTAR", DiscHints{Feature: 183 * min, Titles: minutes(183)}, nil, ArrItem{Title: "Battlestar", Runtime: 90 * min}, "Battlestar"},
+		"sequel of that length":      {"THE_MATRIX", DiscHints{Feature: 131 * min, Titles: minutes(131)}, matrix, ArrItem{Title: "Other"}, "The Matrix"},
+		"wrong clock":                {"THE_MATRIX", DiscHints{Feature: 136 * min, Titles: minutes(136), Year: 1996}, matrix, ArrItem{Title: "Other"}, "The Matrix"},
+		"length alone":               {"HP5_PHOENIX_YR5", DiscHints{Feature: 138 * min, Titles: minutes(138)}, []ArrItem{{Title: "Rise of a Phoenix", Year: 2005, Runtime: 137 * min}}, ArrItem{Title: "Other"}, ""},
+		"year on the label":          {"JUSTICE_LEAGUE_SNYDER_2020", DiscHints{Feature: 100 * min, Titles: minutes(100)}, league, ArrItem{Title: "Other"}, "Zack Snyder's Justice League"},
 		"no feature":                 {"FIREFLY", DiscHints{Titles: minutes(44, 43, 44)}, nil, ArrItem{Title: "Firefly"}, "Firefly"},
 	} {
 		p := &ArrProvider{Radarr: shelf{c.movies}, Sonarr: shelf{[]ArrItem{c.show}}}
@@ -86,6 +94,14 @@ func TestMovieDiscIsNoShow(t *testing.T) {
 		srv.Close()
 		if err != nil || id.Title != c.want {
 			t.Errorf("tmdb, %s: %v %+v", name, err, id)
+		}
+	}
+}
+
+func TestPossessive(t *testing.T) {
+	for label, title := range map[string]string{"SCHINDLERS_LIST": "Schindler's List", "OCEANS_ELEVEN": "Ocean’s Eleven"} {
+		if s := Similarity(ParseLabel(label).Query, title); s != 1 {
+			t.Errorf("%s: %.2f", label, s)
 		}
 	}
 }

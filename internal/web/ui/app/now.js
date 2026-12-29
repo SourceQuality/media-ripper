@@ -90,7 +90,7 @@ export const needs = s => {
   }
   for (const j of [...several('library', 'discs incomplete in library', 'Not imported. Rips are in the staging folder.', '', 'needs', incomplete), ...several('library', 'discs already in library', 'Not imported. Choose which files to keep.', '', 'needs', j => !incomplete(j))]) {
     const files = j.outputs.filter(held), one = files.length === 1 && files[0];
-    add('b' + j.id, `${libraryState(j)}: ${heading(j)}`, one ? `${isTV(j) ? fileName(j, one) + '. ' : ''}New rip: ${ripText(one)}. Library file: ${libraryText(one)}.` : `${plural(files.length, isTV(j) ? 'episode' : 'title')}. Not imported.`, `<button class="you" data-do="library" data-id="${esc(j.id)}">${chooseText(j)}</button><a class="btn" href="${link(j)}">Details</a>`);
+    add('b' + j.id, `${libraryState(j)}: ${heading(j)}`, one ? `${isTV(j) ? fileName(j, one) + '. ' : ''}New rip: ${ripText(one, j)}. Library file: ${libraryText(one)}.` : `${plural(files.length, isTV(j) ? 'episode' : 'title')}. Not imported.`, `<button class="you" data-do="library" data-id="${esc(j.id)}">${chooseText(j)}</button><a class="btn" href="${link(j)}">Details</a>`);
   }
   const staged = s.status.staged;
   if (staged?.files) add('staged', `${plural(staged.files, 'staged copy', 'staged copies')} left over`, `Already imported.${staged.bytes ? ` ${fmtBytes(staged.bytes)} in the staging folder.` : ''}`, `<button data-do="delete-staged" data-files="${staged.files}" data-bytes="${staged.bytes}">Delete</button>`);

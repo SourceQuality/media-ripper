@@ -475,6 +475,9 @@ func checkTools(ctx context.Context, cfg *config.Config, log *slog.Logger) error
 			log.Warn("postprocess.mode is remux but neither mkvmerge nor ffmpeg is installed; files will be delivered as MakeMKV wrote them")
 		}
 	}
+	if ctx.Err() != nil {
+		return ctx.Err() // the daemon has ended meanwhile: leave nothing behind
+	}
 	if err := os.MkdirAll(cfg.Workspace, 0o775); err != nil {
 		errs = append(errs, fmt.Errorf("workspace: %w", err))
 	}

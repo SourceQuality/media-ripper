@@ -267,7 +267,8 @@ func (t *TMDB) possible(ctx context.Context, kind Kind, cands []candidate, hint 
 	const look = 5 // at the details of this many
 	var out []candidate
 	for _, c := range cands {
-		if c.rank = c.score; !disc.tooNew(c.year) {
+		c.rank = c.score + boolf(hint.Year > 0 && abs(c.year-hint.Year) <= 1)*0.25
+		if !disc.tooNew(hint, c.score, c.year) {
 			out = append(out, c)
 		}
 	}
@@ -275,19 +276,16 @@ func (t *TMDB) possible(ctx context.Context, kind Kind, cands []candidate, hint 
 		return out
 	}
 	if kind == KindTV {
-		if hint.LooksTV || hint.Season > 0 {
-			return out
-		}
 		return slices.DeleteFunc(out[:min(len(out), look)], func(c candidate) bool {
-			return c.score < 0.4 || !disc.canBeShow(hint, t.episodeLength(ctx, c.id))
+			return c.score < 0.4 || !disc.canBeShow(hint, c.score, 0) && !disc.canBeShow(hint, c.score, t.episodeLength(ctx, c.id))
 		})
 	}
-	if out[0].score >= 0.9 {
+	if out[0].score >= clearName || hint.LooksTV || hint.Season > 0 {
 		return out
 	}
 	for i := range out[:min(len(out), look)] {
 		var m tmdbMovie
-		if c := &out[i]; c.score >= 0.3 && t.get(ctx, "/movie/"+strconv.Itoa(c.id), nil, &m) == nil && disc.isFeature(time.Duration(m.Runtime)*time.Minute) {
+		if c := &out[i]; c.score >= 0.4 && t.get(ctx, "/movie/"+strconv.Itoa(c.id), nil, &m) == nil && disc.isFeature(time.Duration(m.Runtime)*time.Minute) {
 			c.rank += fitBonus
 		}
 	}
@@ -383,7 +381,7 @@ func (t *TMDB) Identify(ctx context.Context, hint Hint, disc DiscHints) (*Identi
 		}
 		return id, nil
 	}
-	if best.rank < 0.4 {
+	if best.score < 0.4 {
 		if t.Logger != nil {
 			t.Logger.Info("tmdb: no confident match", "query", hint.Query, "best", best.title, "score", best.score)
 		}

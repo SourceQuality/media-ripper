@@ -33,6 +33,8 @@ type Hint struct {
 	Volume  string `json:"volume,omitempty"`
 	LooksTV bool   `json:"looks_tv,omitempty"`
 	Junk    bool   `json:"junk,omitempty"`
+	// Edition is the cut that the label names, which Query is without.
+	Edition string `json:"edition,omitempty"`
 }
 
 var (
@@ -92,14 +94,22 @@ func ParseLabel(label string) Hint {
 			// than a two-disc movie, but we let the title list decide.
 		}
 	}
+	edition := func() {
+		if h.Edition == "" {
+			s, h.Edition = SplitEdition(s)
+		}
+	}
+	edition()
 	s = reJunkTokens.ReplaceAllString(s, " ")
 	s = strings.Join(strings.Fields(s), " ")
+	edition() // one word is only an edition at the end
 	// A trailing four-digit year is the release year; one at the start or in
 	// the middle ("2001 A Space Odyssey", "Blade Runner 2049") is the title.
 	if m := reYear.FindStringSubmatch(s); m != nil {
 		if y, _ := strconv.Atoi(m[2]); y <= maxYear() {
 			h.Year = y
 			s = m[1]
+			edition()
 		}
 	}
 	s = reNonWord.ReplaceAllString(s, " ")
@@ -137,8 +147,15 @@ func TitleCase(s string) string {
 	return strings.Join(words, " ")
 }
 
+// noApostrophe writes a title as a disc's label does: "Schindlers List".
+var noApostrophe = strings.NewReplacer("'", "", "’", "")
+
 // Similarity scores how well a candidate title matches a query, 0..1.
 func Similarity(query, candidate string) float64 {
+	return max(similarity(query, candidate), similarity(noApostrophe.Replace(query), noApostrophe.Replace(candidate)))
+}
+
+func similarity(query, candidate string) float64 {
 	a := normalize(query)
 	b := normalize(candidate)
 	if a == "" || b == "" {

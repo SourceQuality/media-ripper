@@ -60,6 +60,8 @@ type Pick struct {
 	// is called; empty for the feature and episodes.
 	Extra     string `json:"extra,omitempty"`
 	ExtraName string `json:"extra_name,omitempty"`
+	// Edition is a movie's cut, e.g. "Final Cut"; empty when it has no name.
+	Edition string `json:"edition,omitempty"`
 }
 
 // Selection is the outcome for one disc.
@@ -573,6 +575,7 @@ type CatalogEntry struct {
 	Title   string
 	Season  int
 	Episode int
+	Edition string // of a main movie
 }
 
 // SelectFromCatalog picks titles from a catalogue entry for every title of
@@ -622,7 +625,7 @@ func SelectFromCatalog(disc *makemkv.Disc, id *metadata.Identity, entries map[in
 		}
 	}
 	if feature != nil {
-		sel.Picks = append(sel.Picks, Pick{Title: feature, Reason: source + ": main movie"})
+		sel.Picks = append(sel.Picks, Pick{Title: feature, Reason: source + ": main movie", Edition: entries[feature.ID].Edition})
 	}
 	sort.SliceStable(sel.Picks, func(i, j int) bool {
 		a, b := sel.Picks[i], sel.Picks[j]

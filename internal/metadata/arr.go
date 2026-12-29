@@ -53,9 +53,8 @@ func (p *ArrProvider) Identify(ctx context.Context, hint Hint, disc DiscHints) (
 		kind  Kind
 		item  ArrItem
 		score float64
-		rank  float64 // score, and more for a movie as long as the feature
 	}
-	var top *best
+	var top, fit *best // fit: the best movie as long as the feature
 	var firstErr error
 	for i, k := range order {
 		var src ArrLookup
@@ -75,20 +74,23 @@ func (p *ArrProvider) Identify(ctx context.Context, hint Hint, disc DiscHints) (
 			continue
 		}
 		for _, it := range items {
-			if disc.tooNew(it.Year) || k == KindTV && !disc.canBeShow(hint, it.Runtime) {
+			s := Similarity(hint.Query, it.Title)
+			if disc.tooNew(hint, s, it.Year) || k == KindTV && !disc.canBeShow(hint, s, it.Runtime) {
 				continue
 			}
-			s := Similarity(hint.Query, it.Title)
 			if hint.Year > 0 && abs(it.Year-hint.Year) <= 1 {
 				s += 0.25
 			}
-			rank := s
-			if k == KindMovie && s >= 0.3 && disc.isFeature(it.Runtime) {
-				rank += fitBonus
+			if top == nil || s > top.score+0.001 {
+				top = &best{kind: k, item: it, score: s}
 			}
-			if top == nil || rank > top.rank+0.001 {
-				top = &best{kind: k, item: it, score: s, rank: rank}
+			if k == KindMovie && disc.isFeature(it.Runtime) && (fit == nil || s > fit.score+0.001) {
+				fit = &best{kind: k, item: it, score: s}
 			}
+		}
+		// The length decides where no name is a clear match.
+		if fit != nil && !hint.LooksTV && hint.Season == 0 && fit.score >= 0.4 && top.score < clearName && fit.score+fitBonus > top.score {
+			top = fit
 		}
 		if i == 0 && top != nil && top.score >= 0.8 {
 			break
@@ -100,7 +102,7 @@ func (p *ArrProvider) Identify(ctx context.Context, hint Hint, disc DiscHints) (
 		}
 		return id, nil
 	}
-	if top.rank < 0.4 {
+	if top.score < 0.4 {
 		return id, nil
 	}
 	if top.score > 1 {

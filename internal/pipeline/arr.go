@@ -173,6 +173,10 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 		for _, o := range outs {
 			opts.Qualities[filepath.Base(o.Path)] = importQuality(client.Kind, s, o)
 		}
+		opts.OtherEdition = func(name, theirs string) bool {
+			at := slices.IndexFunc(outs, func(o Output) bool { return filepath.Base(o.Path) == name })
+			return at >= 0 && otherEdition(editionOf(s, outs[at]), theirs)
+		}
 		if knownTitle(client.Kind, id) {
 			opts.Item = item.ID
 		}
@@ -229,6 +233,7 @@ func (m *Manager) doHandoff(ctx context.Context, job *Job, client *arr.Client, s
 	if err != nil {
 		return err
 	}
+	m.storeEditions(ctx, job, client, itemID, slices.DeleteFunc(slices.Clone(expect), func(o Output) bool { return !held[o.Path] }))
 	move := strings.EqualFold(client.Cfg.ImportMode, "move")
 	inPlace := map[string]bool{}
 	if move {

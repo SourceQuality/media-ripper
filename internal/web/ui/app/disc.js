@@ -34,17 +34,18 @@ const reviewForm = (j, pictures, missing, open) => {
   const size = picks.reduce((n, p) => n + (outs[p.title.id]?.size || p.title.size_bytes || 0), 0);
   const row = (t, p) => {
     const id = t.id, o = outs[id], gone = missing.includes(id), file = !!o && !gone, dur = o?.duration || t.duration, source = t.source_file || t.source || '';
-    const kind = !p ? (tv ? 'episode' : 'extra') : p.extra === 'Trailers' ? 'trailer' : p.extra ? 'extra' : tv ? 'episode' : 'main';
-    const category = CATEGORIES.find(([c]) => folderKey(p?.extra || '') === folderKey(c))?.[0] || 'featurette';
+    const said = p ? null : (j.labels || []).find(l => l.title_id === id && kindsFor(tv).some(([k]) => k === l.kind)); // a title labeled but not ripped
+    const kind = said ? said.kind : !p ? (tv ? 'episode' : 'extra') : p.extra === 'Trailers' ? 'trailer' : p.extra ? 'extra' : tv ? 'episode' : 'main';
+    const category = CATEGORIES.find(([c]) => folderKey(p?.extra || '') === folderKey(c))?.[0] || said?.category || 'featurette';
     const about = [`Title ${id}`, fmtDur(t.duration), fmtBytes(o?.size || t.size_bytes) || t.size, !p && t.video, source].filter(Boolean).join(', ');
-    return `<li data-title="${id}" data-dur="${secs(dur)}"${file || whole ? ' data-file' : ''}>
+    return `<li data-title="${id}" data-dur="${secs(dur)}"${file || whole ? ' data-file' : ''} data-cut="${esc(p?.edition || (said?.kind === 'main' && said.name) || '')}">
         <input type="checkbox" data-r="keep"${p && (file || whole) ? ' checked' : ''} aria-label="Import title ${id}">
         <div class="name"><strong data-ep-name="${esc(source || `Title ${id}`)}">${esc(p?.episode_title || source || `Title ${id}`)}</strong><span class="small soft">${esc(about)}</span></div>
         <div class="does">${pictures && file ? playButton(id) : ''}</div>
         <div class="what">${whole ? '' : `<select data-r="kind" aria-label="Type of title ${id}">${options(kindsFor(tv), kind)}</select>`}
-          <label class="check" data-for="episode">${whole ? 'Episode' : 'Number'} <input type="number" min="1" data-r="ep" value="${p?.episode || ''}" aria-label="Episode number of title ${id}"></label>
+          <label class="check" data-for="episode">${whole ? 'Episode' : 'Number'} <input type="number" min="1" data-r="ep" value="${p?.episode || said?.episode || ''}" aria-label="Episode number of title ${id}"></label>
           <select data-r="category" data-for="extra" aria-label="Category of title ${id}">${options(CATEGORIES, category)}</select>
-          <input data-r="name" data-for="extra trailer" type="text" value="${esc(p?.extra_name || '')}" placeholder="Name" aria-label="Name of title ${id}"></div>
+          <input data-r="name" data-for="extra trailer" type="text" value="${esc(p?.extra_name || (said && said.kind !== 'main' && said.name) || '')}" placeholder="Name" aria-label="Name of title ${id}"></div>
         <span class="length" aria-hidden="true"><i></i><b hidden></b></span>
         <div class="pics">${officialHTML}${!p ? '' : !file ? '<p class="small care">File not found</p>' : pictures ? stillsHTML(j, id, dur, [1, 2, 3, 4]) : ''}</div><div data-player></div></li>`;
   };
@@ -95,6 +96,8 @@ const wireReview = (form, j, refresh) => {
 
   const show = () => {
     follow();
+    const cut = $('[data-i="edition"]', form); // of the only movie
+    cut.disabled = rows.filter(li => isKept(li) && kindOf(li) === 'main').length > 1; cut.closest('label').hidden = cut.disabled;
     const id = readIdentity(form), tv = id.kind === 'tv', run = runtimeOf(form), name = nameOfIdentity(id);
     const longest = Math.max(run, ...rows.map(li => +li.dataset.dur), 1), kept = rows.filter(isKept), left = rows.filter(li => hasFile(li) && !isKept(li)).length, need = kept.filter(li => !hasFile(li));
     for (const li of rows) {
@@ -110,7 +113,7 @@ const wireReview = (form, j, refresh) => {
     $('[data-head]', form).textContent = name || 'No title selected';
     $('[data-files]', form).innerHTML = kept.map(li => {
       const k = kindOf(li), n = $('[data-ep-name]', li), known = n.textContent !== n.dataset.epName, own = f(li, 'name').value.trim() || `Title ${li.dataset.title}`;
-      const what = k === 'episode' ? `S${pad(id.season)}E${pad(episode(li))}${known ? ' ' + n.textContent : ''}` : k !== 'main' ? own : mains > 1 ? `Title ${li.dataset.title}, ${length(li)}` : filmName(id);
+      const what = k === 'episode' ? `S${pad(id.season)}E${pad(episode(li))}${known ? ' ' + n.textContent : ''}` : k !== 'main' ? own : mains > 1 ? `Title ${li.dataset.title}, ${length(li)}` : name;
       return `<li><span>${esc(what)}</span>${/extra|trailer/.test(k) ? `<span class="dim">${esc(k === 'extra' ? f(li, 'category').selectedOptions[0].text : 'Trailer')}</span>` : ''}</li>`;
     }).join('');
     const waits = Array.from({ length: id.parts }, (_, i) => i + 1).filter(n => n !== id.part);
@@ -152,12 +155,13 @@ const wireReview = (form, j, refresh) => {
   form.onsubmit = async e => {
     e.preventDefault();
     if (go.disabled) return;
-    const id = readIdentity(form), tv = id.kind === 'tv', body = { ...id };
+    const id = readIdentity(form), tv = id.kind === 'tv', body = { ...id }, cut = $('[data-i="edition"]', form);
     if (whole) body.episodes = Object.fromEntries(rows.filter(isKept).map(li => [li.dataset.title, tv ? episode(li) : 0]));
     else body.labels = rows.map(li => {
       const kind = kindOf(li), extra = /extra|trailer/.test(kind);
-      return { title_id: +li.dataset.title, kind, rip: isKept(li), name: extra ? f(li, 'name').value.trim() : '', category: kind === 'extra' ? f(li, 'category').value : '', season: kind === 'episode' ? id.season : 0, episode: episode(li) };
+      return { title_id: +li.dataset.title, kind, rip: isKept(li), name: extra ? f(li, 'name').value.trim() : kind !== 'main' ? '' : isKept(li) && !cut.disabled ? cut.value.trim() : li.dataset.cut, category: kind === 'extra' ? f(li, 'category').value : '', season: kind === 'episode' ? id.season : 0, episode: episode(li) };
     });
+    body.rerip = rows.some(li => isKept(li) && !hasFile(li)); // what the button said
     if (!whole && !tv && !rows.some(li => isKept(li) && kindOf(li) === 'main') && !await ask('No main movie selected', 'Only extras will be imported.', 'Import')) return;
     during(go, go.textContent === 'Save and rip again' ? 'Saving…' : 'Importing…', async () => {
       const r = await post(`/api/reviews/${encodeURIComponent(j.id)}/approve`, body);
@@ -333,7 +337,7 @@ const titleRows = (j, missing) => {
   return [...titles].sort((a, b) => ripped(a) - ripped(b)).map(t => {
     const p = picks[t.id], o = outs[t.id], skip = skips[t.id];
     const state = !p ? `<span class="soft">Not ripped${skip ? ': ' + esc(skip.reason) : ''}</span>`
-      : `<strong>${esc(pickCode(p, isMovie(j)))}${p.episode || p.extra ? ' ' + esc(pickName(p, j)) : ''}</strong><br><span class="small soft">${esc(cap(p.reason))}</span>`;
+      : `<strong>${esc(pickCode(p, isMovie(j)))}${p.episode || p.extra ? ' ' + esc(pickName(p, j)) : p.edition ? ', ' + esc(p.edition) : ''}</strong><br><span class="small soft">${esc(cap(p.reason))}</span>`;
     const file = !o ? '' : `<code>${esc(o.path)}</code><br>${missing.includes(t.id) ? '<span class="small care">File not found</span>' : `<span class="small ${/^Not /.test(fileState(j, o)) ? 'care' : 'good'}">${esc(fileState(j, o))}</span>`}${o.ripped_as ? `<span class="small soft">, ripped as ${esc(o.ripped_as)}</span>` : ''}`;
     return `<tr data-key="${t.id}"><td>${state}</td><td class="num">${esc(fmtDur(t.duration))}</td><td class="num">${esc(t.size || fmtBytes(t.size_bytes))}</td>
       <td class="small soft">Title ${t.id}, <code>${esc(t.source || '')}</code><br>${plural(t.chapters || 0, 'chapter')}${t.audio != null ? `, ${t.audio} audio, ${plural(t.subtitles || 0, 'subtitle')}` : ''}${t.video ? ', ' + esc(t.video) : ''}</td><td>${file}</td></tr>`;

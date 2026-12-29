@@ -41,7 +41,9 @@ type TitleLabel struct {
 	Category string `json:"category,omitempty"`
 	Season   int    `json:"season,omitempty"`
 	Episode  int    `json:"episode,omitempty"`
-	Rip      bool   `json:"rip"`
+	// EpisodeEnd is the last episode of a title that holds several.
+	EpisodeEnd int  `json:"episode_end,omitempty"`
+	Rip        bool `json:"rip"`
 	// Guess says where an offered label came from; empty once a person
 	// has labelled the title.
 	Guess string `json:"guess,omitempty"`
@@ -130,7 +132,7 @@ func (m *Manager) guessLabels(job *Job, disc *makemkv.Disc, sel *selector.Select
 		case picked && p.Episode > 0:
 			l.Kind, l.Season, l.Episode, l.Name, l.Rip, l.Guess = LabelEpisode, p.Season, p.Episode, p.EpisodeTitle, true, p.Reason
 		case picked:
-			l.Kind, l.Rip, l.Guess = LabelMain, true, p.Reason
+			l.Kind, l.Name, l.Rip, l.Guess = LabelMain, p.Edition, true, p.Reason
 		case main > 0 && t.Duration > main*9/10:
 			l.Kind, l.Guess = LabelSkip, "same length as the main movie"
 		case t.Duration <= trailerMax:
@@ -390,6 +392,7 @@ func (m *Manager) labelSelection(job *Job, disc *makemkv.Disc, dec LabelDecision
 	base := selector.Selection{Kind: edit.Kind}
 	edit.Episodes = map[int]int{}
 	next := 0
+	ends := map[int]int{} // by title
 	var extras []selector.Pick
 	for i, l := range labels {
 		t := byID[l.TitleID]
@@ -409,13 +412,23 @@ func (m *Manager) labelSelection(job *Job, disc *makemkv.Disc, dec LabelDecision
 			extras = append(extras, selector.Pick{Title: t, Reason: "labeled manually", Extra: extraFolder(l), ExtraName: l.Name})
 			continue
 		}
-		base.Picks = append(base.Picks, selector.Pick{Title: t, Reason: "labeled manually"})
+		p := selector.Pick{Title: t, Reason: "labeled manually"}
+		if l.Kind == LabelMain {
+			p.Edition = metadata.CleanEdition(l.Name)
+		}
+		base.Picks = append(base.Picks, p)
 		edit.Episodes[t.ID] = l.Episode
 		if l.Kind == LabelEpisode {
 			if edit.Season <= 0 {
 				edit.Season = l.Season
 			}
-			next = max(next, l.Episode+1)
+			if was := before[t.ID]; was.Season == l.Season && was.Episode == l.Episode {
+				labels[i].EpisodeEnd = was.EpisodeEnd
+			}
+			if labels[i].EpisodeEnd > l.Episode {
+				ends[t.ID] = labels[i].EpisodeEnd
+			}
+			next = max(next, l.Episode+1, ends[t.ID]+1)
 		}
 	}
 	if len(base.Picks) == 0 && len(extras) == 0 {
@@ -452,8 +465,8 @@ func (m *Manager) labelSelection(job *Job, disc *makemkv.Disc, dec LabelDecision
 		}
 		sort.SliceStable(j.Selection.Picks, func(a, b int) bool { return j.Selection.Picks[a].Episode < j.Selection.Picks[b].Episode })
 		for i, p := range j.Selection.Picks {
+			j.Selection.Picks[i].EpisodeEnd = ends[p.Title.ID]
 			if was := before[p.Title.ID]; was.Episode > 0 && was.Season == p.Season && was.Episode == p.Episode {
-				j.Selection.Picks[i].EpisodeEnd = was.EpisodeEnd
 				if was.EpisodeTitle != "" {
 					j.Selection.Picks[i].EpisodeTitle = was.EpisodeTitle
 				}
