@@ -84,7 +84,7 @@ const row = (g, s) => {
   }
   else if (!chips) text = text.replace(/, [\d.]+ [KMGT]B$/, '');
   const sorted = [...g].sort((a, b) => numberOf(a) - numberOf(b)), types = [...new Set(g.map(typeOf).filter(Boolean))];
-  return `<tr data-key="${esc(j.id)}"><th scope="row"><a href="${to}">${esc(name)}</a>${chips ? `<span class="chips">${sorted.map(x => `<a class="chip" href="${link(x)}">${numberOf(x) ? `Disc ${numberOf(x)}` : esc(x.label || 'Disc')}</a>`).join('')}${(waiting?.missing || []).map(n => `<span class="chip gone">Disc ${n} missing</span>`).join('')}</span>` : ''}</th>
+  return `<tr data-key="${esc(j.id)}"><th scope="row"><a href="${to}">${esc(name)}</a>${chips ? `<span class="chips">${sorted.map(x => `<a class="chip" href="${link(x)}">${numberOf(x) ? `Disc ${numberOf(x)}` : esc(x.label || 'Disc')}</a>`).join('')}${(waiting?.missing || []).filter(n => !waiting.coming?.includes(n)).map(n => `<span class="chip gone">Disc ${n} missing</span>`).join('')}</span>` : ''}</th>
     <td class="what ${needsYou(j) ? 'you' : mark === 'warn' ? 'care' : mark === 'failed' ? 'bad' : ''}">${esc(text)}</td><td class="wide">${esc(types.join(', '))}</td><td class="num wide">${esc(fmtBytes(g.reduce((n, x) => n + sizeOf(x), 0)))}</td>
     <td class="num when${view.filter === 'failed' ? ' wide' : ''}">${live ? 'Now' : esc(fmtWhen(j.finished_at || j.started_at))}</td>${view.filter === 'failed' ? `<td class="num">${clearButton(j, s)}</td>` : ''}</tr>`;
 };

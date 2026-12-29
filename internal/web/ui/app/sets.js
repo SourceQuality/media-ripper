@@ -1,6 +1,6 @@
 // Things that take more than one disc: movies split over discs, TV seasons
 // numbered from disc to disc, and box sets.
-import { esc, get, plural, listWords, fmtDur, fmtWhen, fmtBytes, filmName, picksOf } from './lib.js';
+import { esc, get, plural, listWords, fmtDur, fmtWhen, fmtBytes, filmName, nextDisc, picksOf } from './lib.js';
 import { tabs } from './discs.js';
 
 const low = t => t.replace(/^[TY](?=oday|esterday)/, c => c.toLowerCase());
@@ -17,7 +17,7 @@ const film = f => {
   ${f.error ? `<p class="note-box bad">Joining failed: ${esc(f.error)}</p>` : ''}
   <ul class="parts">${f.discs.map(d => `<li data-key="d${d.number}" class="${d.part ? 'in' : ''}" style="flex-grow:${Math.max(1, Math.round((d.part ? d.part.duration : rest || usual) / 6e10))}">${d.part
     ? `<a href="#/discs/${encodeURIComponent(d.part.job_id)}"><strong>Disc ${d.number}</strong><span>${esc([fmtDur(d.part.duration), fmtBytes(d.part.size), `ripped ${low(fmtWhen(d.part.at))}`].join(', '))}</span></a>`
-    : `<strong>Disc ${d.number}</strong><span>${esc([rest > 6e10 && `~${fmtDur(rest).replace(/:\d\d$/, rest >= 36e11 ? '' : ' min')}`, d.number === f.missing[0] ? 'insert next' : 'not ripped'].filter(Boolean).join(', '))}</span>`}</li>`).join('')}</ul>
+    : `<strong>Disc ${d.number}</strong><span>${esc([rest > 6e10 && `~${fmtDur(rest).replace(/:\d\d$/, rest >= 36e11 ? '' : ' min')}`, (f.coming || []).includes(d.number) ? 'in progress' : d.number === nextDisc(f) ? 'insert next' : 'not ripped'].filter(Boolean).join(', '))}</span>`}</li>`).join('')}</ul>
   ${f.joining ? '<p role="status"><strong>Joining discs…</strong></p>' : `
   ${f.runtime ? `<p class="soft">Runtime ${esc(fmtDur(f.runtime))}</p>` : ''}
   <div class="actions">

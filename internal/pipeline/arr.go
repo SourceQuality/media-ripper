@@ -405,12 +405,9 @@ func (m *Manager) placeExtras(job *Job, client *arr.Client, item arr.Item) {
 			continue // placed before
 		}
 		dst := filepath.Join(lib, o.Extra, filepath.Base(o.Path))
-		if !cfg.Output.Overwrite {
-			dst = uniquePath(dst)
-		}
 		err := mkdirAll(filepath.Dir(dst), os.FileMode(cfg.Output.DirMode))
 		if err == nil {
-			_, err = moveFile(context.Background(), o.Path, dst, os.FileMode(cfg.Output.FileMode), nil)
+			dst, _, err = moveFree(context.Background(), o.Path, dst, os.FileMode(cfg.Output.FileMode), cfg.Output.Overwrite)
 		}
 		if err != nil {
 			why := err.Error()

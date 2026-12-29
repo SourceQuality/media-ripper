@@ -86,7 +86,7 @@ func (m *Manager) ocrIdentify(ctx context.Context, job *Job, disc *makemkv.Disc,
 	// Picks were made without an identity; give TV episodes their numbers
 	// and titles now that the series is known.
 	if id.Kind == metadata.KindTV {
-		next := m.deps.Store.NextEpisode(seriesKey(id), id.Season)
+		next := m.deps.Store.StartEpisode(s.Fingerprint, seriesKey(id), id.Season)
 		for i := range sel.Picks {
 			p := &sel.Picks[i]
 			p.Season = id.Season

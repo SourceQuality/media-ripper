@@ -755,13 +755,11 @@ func TestDriveStatusLiveDuringJob(t *testing.T) {
 	e.drv.insert("fp-friends-1", "FRIENDS_S1_D1")
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		for _, d := range e.m.Snapshot().Drives {
-			if d.Job != nil && d.Job.Ejected && !d.Job.Stage.Terminal() {
-				if d.Status != drive.TrayOpen.String() {
-					t.Fatalf("drive status = %s after eject, want tray-open", d.Status)
-				}
-				return
+		if s := e.m.Snapshot(); len(s.Finishing) > 0 {
+			if d := s.Drives[0]; d.Status != drive.TrayOpen.String() {
+				t.Fatalf("drive status = %s after eject, want tray-open", d.Status)
 			}
+			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -781,11 +779,8 @@ func TestRemuxActivity(t *testing.T) {
 	e.drv.insert("fp-friends-1", "FRIENDS_S1_D1")
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		for _, d := range e.m.Snapshot().Drives {
-			if d.Job == nil {
-				continue
-			}
-			for _, a := range d.Job.Activities {
+		for _, j := range e.m.atWork() {
+			for _, a := range j.Activities {
 				if a.Kind == "remux" && a.Done > 0 {
 					if a.Total != 0 || a.Item != "S01E01" {
 						t.Fatalf("custom command activity = %+v (total should be unknown)", a)

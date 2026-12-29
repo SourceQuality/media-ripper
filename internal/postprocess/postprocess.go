@@ -30,6 +30,16 @@ type Options struct {
 	// written so far and the expected final size (0 when unknown, as for
 	// a transcode).
 	Progress func(done, total int64)
+	// Written, if set, is called with a new file once it is complete, before
+	// the input is deleted.
+	Written func(output string)
+}
+
+func (o Options) replace(input, output string) {
+	if o.Written != nil {
+		o.Written(output)
+	}
+	_ = os.Remove(input)
 }
 
 // watchOutput reports the growing size of output until stop is closed.
@@ -130,8 +140,25 @@ func Run(ctx context.Context, input, title string, opts Options) (Result, error)
 		_ = os.Remove(output)
 		return Result{}, errors.New(tool + " produced no output")
 	}
-	_ = os.Remove(input)
+	opts.replace(input, output)
 	return Result{Output: output, Tool: tool}, nil
+}
+
+// Rewrites reports whether Run writes a second file next to its input, which
+// needs room for both.
+func Rewrites(opts Options) bool {
+	switch opts.Mode {
+	case "", "none":
+		return false
+	case "custom":
+		return true
+	}
+	merge := opts.Tool == "mkvmerge" || (opts.Tool == "" || opts.Tool == "auto") && has("mkvmerge")
+	switch {
+	case !merge && !has("ffmpeg"), len(opts.Languages) == 0 && !opts.SetTitle:
+		return false
+	}
+	return len(opts.Languages) > 0 || !merge || !has("mkvpropedit")
 }
 
 func has(bin string) bool {
@@ -381,7 +408,7 @@ func runCustom(ctx context.Context, input, title string, opts Options) (Result, 
 	if st, e := os.Stat(output); e != nil || st.Size() == 0 {
 		return Result{}, errors.New("custom command produced no output")
 	}
-	_ = os.Remove(input)
+	opts.replace(input, output)
 	return Result{Output: output, Tool: args[0]}, nil
 }
 

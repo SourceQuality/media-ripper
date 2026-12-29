@@ -194,10 +194,7 @@ func TestClearRecordsSparesUnfinishedWork(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	go e.m.Run(ctx)
-	eventually(t, "the first one to be carried on", func() bool { return e.m.finishingDisc("fp-paused1") })
-	if e.m.finishingDisc("fp-paused2") {
-		t.Fatal("both at once: the second one is to wait")
-	}
+	eventually(t, "both to be carried on", func() bool { return e.m.finishingDisc("fp-paused1") && e.m.finishingDisc("fp-paused2") })
 	e.clear(t, 0, ids...)
 	<-e.m.deliverSlot
 	for _, id := range ids {

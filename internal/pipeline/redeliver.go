@@ -117,17 +117,18 @@ func (m *Manager) claimRedelivery(id string) (*Job, *resume, Job, error) {
 		return nil, nil, Job{}, err
 	}
 	rt := m.rt.Load()
+	st, saved := readResumeState(dir)
 	job := m.recentJob(id)
 	known := job != nil
 	if !known {
 		job = new(Job)
 		*job = s
 		job.mu, job.rt = &sync.Mutex{}, rt
-		if st, ok := readResumeState(dir); ok {
+		if saved {
 			job.titleChange = st.TitleChange
 		}
 	}
-	if needsOCR(rt, job.Snapshot()) {
+	if !st.TitleCard && needsOCR(rt, job.Snapshot()) {
 		return nil, nil, Job{}, errors.New("title card OCR needs the disc, reinsert it")
 	}
 	m.mu.Lock()

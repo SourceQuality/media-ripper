@@ -160,6 +160,10 @@ func (m *Manager) correctRunning(job *Job, e ReviewEdit) (Job, string, error) {
 			err = errors.New("import in progress, try again when it finishes")
 			return
 		}
+		if j.Stage.Terminal() { // meanwhile
+			err = errors.New("disc just finished, try again")
+			return
+		}
 		c := e
 		j.titleChange, j.PendingTitle = &c, editLabel(e)
 		msg = fmt.Sprintf("Will be imported as %s", editLabel(e))
@@ -172,6 +176,8 @@ func (m *Manager) correctRunning(job *Job, e ReviewEdit) (Job, string, error) {
 		return Job{}, "", err
 	}
 	job.logf("title changed to %s, applied after copying", editLabel(e))
+	m.keepCopy(job)
+	m.recount(job)
 	return job.Snapshot(), msg, nil
 }
 
@@ -345,7 +351,7 @@ func (m *Manager) planSwitch(s Job, e ReviewEdit) (*titlePlan, error) {
 		return nil, errors.New("title list missing, change it on the review page")
 	}
 	id := correctedIdentity(s, e)
-	sel, err := selector.Select(disc, id, m.selectOptions(m.Config(), id))
+	sel, err := selector.Select(disc, id, m.selectOptions(m.Config(), s.Fingerprint, id))
 	if err != nil || sel == nil || len(sel.Picks) == 0 {
 		return nil, fmt.Errorf("no matching %s title on the disc", kindName(e.Kind))
 	}
@@ -403,7 +409,7 @@ func (m *Manager) discOf(s Job) *makemkv.Disc {
 
 // selectOptions are the selection rules from the configuration; for a TV
 // disc numbering starts where its season stopped.
-func (m *Manager) selectOptions(cfg *config.Config, id *metadata.Identity) selector.Options {
+func (m *Manager) selectOptions(cfg *config.Config, fp string, id *metadata.Identity) selector.Options {
 	opts := selector.Options{
 		MovieRuntimeTolerance: cfg.Selection.MovieRuntimeTolerance.D(),
 		TVEpisodeTolerance:    cfg.Selection.TVEpisodeTolerance,
@@ -413,7 +419,7 @@ func (m *Manager) selectOptions(cfg *config.Config, id *metadata.Identity) selec
 		AllowDoubleEpisodes:   cfg.Selection.AllowDoubleEpisodes,
 	}
 	if id != nil && id.Kind == metadata.KindTV {
-		opts.NextEpisode = m.deps.Store.NextEpisode(seriesKey(id), id.Season)
+		opts.NextEpisode = m.deps.Store.StartEpisode(fp, seriesKey(id), id.Season)
 	}
 	return opts
 }
@@ -576,7 +582,7 @@ func (m *Manager) fillEpisodes(s Job, e ReviewEdit) ReviewEdit {
 			return e
 		}
 	}
-	next := m.deps.Store.NextEpisode(seriesKey(&metadata.Identity{Title: e.Title, TMDBID: e.TMDBID}), e.Season)
+	next := m.deps.Store.StartEpisode(s.Fingerprint, seriesKey(&metadata.Identity{Title: e.Title, TMDBID: e.TMDBID}), e.Season)
 	if next <= 0 {
 		next = 1
 	}
@@ -606,12 +612,19 @@ func (m *Manager) applyTitleChange(job *Job) bool {
 	var e *ReviewEdit
 	job.set(func(j *Job) { e, j.titleChange, j.titleFixed, j.PendingTitle = j.titleChange, nil, true, "" })
 	before := job.Snapshot()
+	recount := e != nil // whether it can be applied or not
+	defer func() {
+		if recount {
+			m.recount(job)
+		}
+	}()
 	if e == nil {
 		if before.Identity != nil && before.Identity.Source == sourceManual && before.Selection != nil && len(before.Outputs) > 0 {
 			if err := m.restage(job, true); err != nil {
 				job.logf("renaming to the confirmed title: %v", err)
 			}
 		}
+		m.plainNames(job)
 		return true
 	}
 	plan, err := m.planSwitch(before, *e)
@@ -625,6 +638,7 @@ func (m *Manager) applyTitleChange(job *Job) bool {
 				job.warn(fmt.Sprintf("title not changed to %s: %v", editLabel(*e), err))
 				return true
 			}
+			recount = false // it holds its episodes for when it is ripped again
 			job.set(func(j *Job) { j.reripLeft = true })
 			job.warn(fmt.Sprintf("not imported: changed to %s, missing %s. Reinsert the disc to rip them", editLabel(*e), strings.Join(missing, ", ")))
 			return false
@@ -717,9 +731,7 @@ func (m *Manager) reimportStaged(ctx context.Context, s Job, e ReviewEdit, plan 
 		m.endPause(workDir(m.Config(), &out), nil)
 	}
 	if out.Selection != nil && out.Identity.Kind == metadata.KindTV && out.Selection.NextEpisode > 0 {
-		if out.Selection.NextEpisode > m.deps.Store.NextEpisode(seriesKey(out.Identity), out.Identity.Season) {
-			_ = m.deps.Store.SetNextEpisode(seriesKey(out.Identity), out.Identity.Season, out.Selection.NextEpisode, out.Identity.Disc)
-		}
+		_ = m.deps.Store.Advance(seriesKey(out.Identity), out.Identity.Season, out.Selection.NextEpisode, out.Identity.Disc)
 	}
 	// Recorded before the import too: after a crash in the middle it is
 	// resumed with the new title and file names.

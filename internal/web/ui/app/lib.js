@@ -166,6 +166,8 @@ export const isMovie = j => j.identity?.kind === 'movie' && !!j.identity.title;
 export const waitingPart = j => j.part?.state === 'waiting';
 const withYear = (t, y) => y ? `${t} (${y})` : t;
 export const filmName = f => withYear(f.title, f.year);
+// The first disc a film still needs that is not being ripped or copied.
+export const nextDisc = f => f.missing.find(n => !(f.coming || []).includes(n));
 
 export const heading = j => {
   const id = j.identity || {};

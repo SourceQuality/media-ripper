@@ -219,6 +219,20 @@ func TestDriveLostAndBackAreReported(t *testing.T) {
 	l.wait(t, "drive_back")
 }
 
+// waitingToCopy waits until a job without its drive waits for another's copy.
+func (e *env) waitingToCopy(t *testing.T) (id string) {
+	t.Helper()
+	eventually(t, "a job to wait for the copy", func() bool {
+		for _, j := range e.m.Snapshot().Finishing {
+			if j.Message == waitingForCopy {
+				id = j.ID
+			}
+		}
+		return id != ""
+	})
+	return id
+}
+
 // A job waits for another's copy, says so, and can be cancelled meanwhile.
 func TestOneCopyAtATime(t *testing.T) {
 	e := setup(t, movieInfo, fakeProvider{matrix()})
@@ -227,17 +241,7 @@ func TestOneCopyAtATime(t *testing.T) {
 	defer stop()
 	go e.m.Run(ctx)
 	e.drv.insert("fp-matrix", "THE_MATRIX")
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if d := e.m.Snapshot().Drives; len(d) > 0 && d[0].Job != nil && d[0].Job.Message == "waiting to copy" {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	d := e.m.Snapshot().Drives[0]
-	if d.Job == nil || d.Job.Message != "waiting to copy" {
-		t.Fatalf("job = %+v", d.Job)
-	}
+	e.waitingToCopy(t)
 	<-e.m.deliverSlot
 	if j := e.waitDone(t); j.Stage != StageDone {
 		t.Fatalf("stage = %s err %s", j.Stage, j.Error)
@@ -251,17 +255,7 @@ func TestWaitingForACopyCanBeCancelled(t *testing.T) {
 	defer stop()
 	go e.m.Run(ctx)
 	e.drv.insert("fp-matrix", "THE_MATRIX")
-	deadline := time.Now().Add(5 * time.Second)
-	var id string
-	for time.Now().Before(deadline) && id == "" {
-		if d := e.m.Snapshot().Drives; len(d) > 0 && d[0].Job != nil && d[0].Job.Message == "waiting to copy" {
-			id = d[0].Job.ID
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if id == "" {
-		t.Fatal("never waited")
-	}
+	id := e.waitingToCopy(t)
 	if err := e.m.Cancel(id); err != nil {
 		t.Fatal(err)
 	}
