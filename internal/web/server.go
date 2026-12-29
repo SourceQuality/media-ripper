@@ -142,7 +142,7 @@ func (s *Server) count(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		restarts := r.URL.Path == "/api/restart" || strings.HasPrefix(r.URL.Path, "/api/update/")
 		// Anyone can keep a request to a public path open.
-		counts := !publicPaths[r.URL.Path] && (r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, ".zip"))
+		counts := !isPublic(r.URL.Path) && (r.Method != http.MethodGet || strings.HasSuffix(r.URL.Path, ".zip"))
 		if counts && s.Stopping != nil && s.Stopping() {
 			writeErr(w, http.StatusServiceUnavailable, errors.New("Media Ripper is restarting"))
 			return

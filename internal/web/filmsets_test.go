@@ -137,7 +137,7 @@ func TestPagesServed(t *testing.T) {
 	for path, typ := range map[string]string{"/": "text/html", "/style.css": "text/css", "/theme.js": "javascript", "/history.html": "text/html", "/settings.html": "text/html",
 		"/app/main.js": "javascript", "/app/lib.js": "javascript", "/app/now.js": "javascript", "/app/disc.js": "javascript", "/app/discs.js": "javascript",
 		"/app/sets.js": "javascript", "/app/checklist.js": "javascript", "/app/settings.js": "javascript", "/app/identity.js": "javascript",
-		"/app/display.js": "javascript", "/app/lcd.js": "javascript", "/app/pictures.js": "javascript", "/fonts/science-gothic-latin.woff2": "font/woff2"} {
+		"/app/display.js": "javascript", "/app/lcd.js": "javascript", "/app/pictures.js": "javascript", "/app/art.js": "javascript", "/themes/lcd.css": "text/css", "/fonts/science-gothic-latin.woff2": "font/woff2"} {
 		resp, err := http.Get(srv.URL + path)
 		if err != nil {
 			t.Fatal(err)
