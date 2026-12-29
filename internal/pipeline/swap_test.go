@@ -340,8 +340,9 @@ func TestFailedRipWithResumeOff(t *testing.T) {
 }
 
 // waitStorageCheck waits for the check of the library made at the start. Were
-// the library taken away under it, it could report an error after the test
-// has said the library is back, and the copy would wait for the next check.
+// the library taken away under it, it could create the folder again, or report
+// an error after the test has said the library is back, and the copy would
+// wait for the next check.
 func (e *env) waitStorageCheck(t *testing.T) {
 	t.Helper()
 	eventually(t, "the first storage check", func() bool { return e.m.storage.get().State != "" })
@@ -357,7 +358,6 @@ func TestFailedCopySurvivesTheDiscPutInAgain(t *testing.T) {
 			e.cfg.Metadata.TheDiscDB.DiscFolder = "off"
 			e.m.SetConfig(e.cfg)
 			e.start(t)
-			e.waitStorageCheck(t)
 			j, unblock := failedCopy(t, e)
 			e.nextDisc(t, "label")
 			e.reinsert(t, "fp-matrix", "THE_MATRIX")
@@ -385,7 +385,6 @@ func TestFailedCopySurvivesTheDiscPutInAgain(t *testing.T) {
 func TestCopyRetriedWhileTheDiscIsReadAgain(t *testing.T) {
 	e := setup(t, movieInfo, fakeProvider{matrix()})
 	e.start(t)
-	e.waitStorageCheck(t)
 	j, unblock := failedCopy(t, e)
 	e.nextDisc(t, "label")
 	e.reinsert(t, "fp-matrix", "THE_MATRIX")
