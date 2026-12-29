@@ -19,13 +19,13 @@ import (
 // again when it goes back in.
 
 // reviewable reports whether a finished disc's titles can be sorted out from
-// its record: it was discarded, or none of its files went into Radarr or
-// Sonarr as the movie or an episode.
+// its record: it was discarded, or none of its files went into the library as
+// the movie or an episode.
 func reviewable(s Job) bool {
 	switch s.Stage {
 	case StageDiscarded:
 	case StageDone:
-		if s.Contribute || s.DryRun || s.Part != nil || s.Fingerprint == "" {
+		if s.Contribute || s.DryRun || s.Part != nil || s.Fingerprint == "" || slices.ContainsFunc(s.Outputs, func(o Output) bool { return o.Extra == "" && o.Import == "" }) {
 			return false
 		}
 	default:
