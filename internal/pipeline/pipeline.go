@@ -1673,9 +1673,9 @@ func (m *Manager) scanIdentifySelect(ctx context.Context, job *Job) (*makemkv.Di
 	opts := m.selectOptions(cfg, job.Fingerprint, id)
 	var sel *selector.Selection
 	if isConfirmed && len(confirmed.Episodes) > 0 {
-		sel, err = selector.SelectFromCatalog(disc, id, confirmedEntries(confirmed), "Confirmed")
+		sel, err = selector.SelectFromCatalog(disc, id, confirmedEntries(confirmed), "Confirmed", cfg.Selection.EpisodeVersion)
 	} else if entries, source := m.catalogEntries(ctx, job, disc, id, byHash); entries != nil {
-		sel, err = selector.SelectFromCatalog(disc, id, entries, source)
+		sel, err = selector.SelectFromCatalog(disc, id, entries, source, cfg.Selection.EpisodeVersion)
 		adoptCatalogSeason(job, id, sel)
 	} else {
 		sel, err = selector.Select(disc, id, opts)

@@ -128,6 +128,9 @@ func (m *Manager) ApproveReview(ctx context.Context, id string, edit *ReviewEdit
 		if edit == nil {
 			return nil
 		}
+		if err := uniqueEpisodes(edit); err != nil {
+			return err
+		}
 		keepEdition(job.Snapshot(), edit)
 		return applyEdit(job, edit)
 	}, func() {})

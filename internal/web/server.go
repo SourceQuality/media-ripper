@@ -76,6 +76,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/jobs/{id}/retry-import", s.retryImport)
 	mux.HandleFunc("POST /api/jobs/{id}/replace-library", s.replaceLibrary)
 	mux.HandleFunc("POST /api/jobs/{id}/keep-library", s.keepLibrary)
+	mux.HandleFunc("POST /api/jobs/{id}/choose-files", s.chooseFiles)
 	mux.HandleFunc("POST /api/imports/check", s.checkImports)
 	mux.HandleFunc("GET /api/imports/check", s.importCheck.answer)
 	mux.HandleFunc("DELETE /api/imports/staged", s.deleteStaged)
@@ -793,7 +794,7 @@ func (s *Server) retryImport(w http.ResponseWriter, r *http.Request) {
 // Radarr/Sonarr has.
 func (s *Server) replaceLibrary(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	shown, ok := shownFiles(w, r)
+	shown, _, ok := shownFiles(w, r)
 	if !ok {
 		return
 	}
@@ -805,7 +806,7 @@ func (s *Server) replaceLibrary(w http.ResponseWriter, r *http.Request) {
 // ones Radarr/Sonarr has.
 func (s *Server) keepLibrary(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	shown, ok := shownFiles(w, r)
+	shown, _, ok := shownFiles(w, r)
 	if !ok {
 		return
 	}
@@ -813,16 +814,30 @@ func (s *Server) keepLibrary(w http.ResponseWriter, r *http.Request) {
 		func() any { return s.running(id) })
 }
 
-// shownFiles reads the library files that a person chose about.
-func shownFiles(w http.ResponseWriter, r *http.Request) ([]pipeline.AppFile, bool) {
+// chooseFiles does either for each file of a disc that has several versions of
+// an episode: the rips of the titles go in, the others are deleted.
+func (s *Server) chooseFiles(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	shown, titles, ok := shownFiles(w, r)
+	if !ok {
+		return
+	}
+	s.importing(w, func(ctx context.Context) (any, error) { return s.Manager.ChooseFiles(ctx, id, shown, titles) },
+		func() any { return s.running(id) })
+}
+
+// shownFiles reads the library files that a person chose about, and the titles
+// to import where the choice is made for each.
+func shownFiles(w http.ResponseWriter, r *http.Request) ([]pipeline.AppFile, []int, bool) {
 	var in struct {
 		Library []pipeline.AppFile `json:"library"`
+		Titles  []int              `json:"titles"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
 		writeErr(w, http.StatusBadRequest, errors.New("invalid library files"))
-		return nil, false
+		return nil, nil, false
 	}
-	return in.Library, true
+	return in.Library, in.Titles, true
 }
 
 // checkImports compares the failed imports with Radarr and Sonarr and marks

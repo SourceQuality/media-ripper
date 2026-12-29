@@ -63,7 +63,7 @@ type Output struct {
 	RippedAs string `json:"ripped_as,omitempty"`
 	// Import is what Radarr/Sonarr did with the file: "imported", or
 	// "not imported: <reason>". Empty when no app takes the files.
-	// libraryKept is a file that a person did not want imported.
+	// libraryKept or otherKept is a file that a person did not want imported.
 	Import string `json:"import,omitempty"`
 	// Library is what Radarr/Sonarr had in this file's place: why it was not
 	// imported, or what it replaced. Quality is this file's own then.

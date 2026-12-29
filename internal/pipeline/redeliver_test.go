@@ -22,8 +22,10 @@ func matrix() *metadata.Identity {
 
 // failedCopy runs a disc whose copy to the library fails, as when the share
 // is not mounted, and returns the failed job and how to unblock the library.
+// The service has to run already.
 func failedCopy(t *testing.T, e *env) (Job, func()) {
 	t.Helper()
+	e.waitStorageCheck(t)
 	out := e.cfg.Output.Path
 	if err := os.RemoveAll(out); err != nil {
 		t.Fatal(err)
